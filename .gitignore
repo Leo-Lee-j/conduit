@@ -11,3 +11,8 @@ bash.exe.stackdump
 .tmp*
 __pycache__/
 *.py[cod]
+
+# Keep design documentation; ignore prototypes and generated assets.
+/docs/design/**/*
+!/docs/design/**/
+!/docs/design/**/*.md
