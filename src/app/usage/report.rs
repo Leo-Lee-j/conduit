@@ -1,6 +1,6 @@
 //! Aggregation keys are stable identities, never editable display names.
 use crate::{
-    domain::Provider,
+    domain::{CacheHitStats, Provider},
     providers::ModelProvider,
     usage_ledger::{self, Observation, Totals},
 };
@@ -49,8 +49,7 @@ pub(super) struct Report {
     pub daily: BTreeMap<String, Totals>,
     /// Indices into the source ledger, newest first; avoids copying observations per frame.
     pub records: Vec<usize>,
-    cache_input: u128,
-    cache_hits: u128,
+    pub cache_hit: CacheHitStats,
 }
 
 impl Report {
@@ -94,12 +93,7 @@ impl Report {
             }
             report.filtered.add(row);
             report.records.push(index);
-            if let (Some(input), Some(cached)) = (row.input, row.cached)
-                && cached <= input
-            {
-                report.cache_input += u128::from(input);
-                report.cache_hits += u128::from(cached);
-            }
+            report.cache_hit.add(row.input, row.cached, row.cache_write);
             let model = row
                 .model
                 .as_deref()
@@ -133,7 +127,7 @@ impl Report {
     }
 
     pub fn cache_hit_rate(&self) -> Option<f64> {
-        (self.cache_input > 0).then(|| self.cache_hits as f64 * 100. / self.cache_input as f64)
+        self.cache_hit.rate()
     }
 }
 
@@ -257,6 +251,29 @@ mod tests {
         assert!(incompatible.cache_hit_rate().is_none());
         let unknown = Report::build(&records[1..2], root, &month, &[], None, None);
         assert!(unknown.cache_hit_rate().is_none());
+        assert_eq!(unknown.cache_hit.coverage(), Some(0.));
+
+        let mut invalid_write = records[0].clone();
+        invalid_write.cache_write = Some(30); // 80 reads + 30 writes > 100 input.
+        let mut known = records[0].clone();
+        known.cached = Some(20);
+        let report = Report::build(
+            &[invalid_write, known.clone()],
+            root,
+            &month,
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(report.cache_hit_rate(), Some(20.));
+        assert_eq!(report.cache_hit.coverage(), Some(50.));
+
+        known.cached = Some(80);
+        let mut missing = records[1].clone();
+        missing.input = Some(900);
+        let report = Report::build(&[known, missing], root, &month, &[], None, None);
+        assert_eq!(report.cache_hit_rate(), Some(80.));
+        assert_eq!(report.cache_hit.coverage(), Some(10.));
     }
 
     #[test]

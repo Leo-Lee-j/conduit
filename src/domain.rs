@@ -128,6 +128,53 @@ pub struct RequestUsage {
     pub output: Option<u64>,
 }
 
+/// Inclusive input minus both cache categories. Missing or inconsistent counts
+/// cannot establish an ordinary-input count, including a known zero.
+pub fn ordinary_input_tokens(
+    input: Option<u64>,
+    cached: Option<u64>,
+    cache_write: Option<u64>,
+) -> Option<u64> {
+    input?.checked_sub(cached?)?.checked_sub(cache_write?)
+}
+
+/// Token-weighted cache reads and coverage of reported inclusive input.
+/// Missing writes do not prevent a hit rate, but contradictory known writes do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheHitStats {
+    known_input: u128,
+    eligible_input: u128,
+    cached: u128,
+    pub has_unknown_input: bool,
+}
+
+impl CacheHitStats {
+    pub fn add(&mut self, input: Option<u64>, cached: Option<u64>, cache_write: Option<u64>) {
+        let Some(input) = input else {
+            self.has_unknown_input = true;
+            return;
+        };
+        self.known_input += u128::from(input);
+        let Some(cached) = cached else { return };
+        let Some(remaining) = input.checked_sub(cached) else {
+            return;
+        };
+        if cache_write.is_some_and(|written| written > remaining) {
+            return;
+        }
+        self.eligible_input += u128::from(input);
+        self.cached += u128::from(cached);
+    }
+
+    pub fn rate(self) -> Option<f64> {
+        (self.eligible_input > 0).then(|| self.cached as f64 * 100. / self.eligible_input as f64)
+    }
+
+    pub fn coverage(self) -> Option<f64> {
+        (self.known_input > 0).then(|| self.eligible_input as f64 * 100. / self.known_input as f64)
+    }
+}
+
 /// Cumulative consumption and an independent latest-request context snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -169,6 +216,42 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Input includes cache reads and writes. A cumulative provider needs a
+    /// trustworthy baseline for each component; missing/reset counts stay unknown.
+    pub fn turn_usage(self, cumulative_baseline: Option<RequestUsage>) -> RequestUsage {
+        if self.turn_elapsed_ms.is_none() {
+            return RequestUsage::default();
+        }
+        let delta = |current: Option<u64>, baseline: Option<u64>| {
+            if cumulative_baseline.is_some() {
+                current
+                    .zip(baseline)
+                    .and_then(|(now, before)| now.checked_sub(before))
+            } else {
+                current
+            }
+        };
+        RequestUsage {
+            input: delta(
+                self.input_tokens_known.then_some(self.input_tokens),
+                cumulative_baseline.and_then(|value| value.input),
+            ),
+            cached: delta(
+                self.cached_input_tokens_known
+                    .then_some(self.cached_input_tokens),
+                cumulative_baseline.and_then(|value| value.cached),
+            ),
+            cache_write: delta(
+                self.cache_write_input_tokens,
+                cumulative_baseline.and_then(|value| value.cache_write),
+            ),
+            output: self
+                .output_tokens_known
+                .then_some(self.turn_output_tokens)
+                .flatten(),
+        }
+    }
+
     /// Missing/reset cumulative baselines cannot produce a trustworthy speed.
     pub fn sample_turn(mut self, output_baseline: Option<u64>, elapsed_ms: u64) -> Self {
         self.turn_output_tokens = self.turn_output_tokens.or_else(|| {
@@ -640,7 +723,156 @@ mod snapshot_tests {
 
 #[cfg(test)]
 mod usage_tests {
-    use super::Usage;
+    use super::{CacheHitStats, RequestUsage, Usage, ordinary_input_tokens};
+
+    #[test]
+    fn cache_hit_rejects_contradictory_writes_but_allows_unknown_writes() {
+        for (input, cached, written) in [(100, 80, 30), (100, 101, 0), (u64::MAX, u64::MAX, 1)] {
+            let mut stats = CacheHitStats::default();
+            stats.add(Some(input), Some(cached), Some(written));
+            assert_eq!(stats.rate(), None);
+            assert_eq!(stats.coverage(), Some(0.));
+            stats.add(Some(100), Some(20), None);
+            assert_eq!(stats.rate(), Some(20.));
+        }
+        let mut stats = CacheHitStats::default();
+        stats.add(Some(800), Some(500), Some(200));
+        assert_eq!(stats.rate(), Some(62.5));
+        assert_eq!(stats.coverage(), Some(100.));
+        stats.add(Some(200), Some(100), None);
+        assert_eq!(stats.rate(), Some(60.));
+    }
+
+    #[test]
+    fn cache_hit_coverage_tracks_missing_reads_and_unknown_inputs_separately() {
+        let mut stats = CacheHitStats::default();
+        stats.add(Some(100), Some(80), None);
+        stats.add(Some(900), None, Some(0));
+        assert_eq!(stats.rate(), Some(80.));
+        assert_eq!(stats.coverage(), Some(10.));
+        assert!(!stats.has_unknown_input);
+        stats.add(None, Some(1_000), None);
+        assert_eq!(stats.rate(), Some(80.));
+        assert_eq!(stats.coverage(), Some(10.));
+        assert!(stats.has_unknown_input);
+    }
+
+    #[test]
+    fn cache_hit_preserves_zero_unknown_and_large_weighted_totals() {
+        let mut stats = CacheHitStats::default();
+        assert_eq!(stats.rate(), None);
+        assert_eq!(stats.coverage(), None);
+        stats.add(Some(0), Some(0), Some(0));
+        assert_eq!(stats.rate(), None);
+        assert_eq!(stats.coverage(), None);
+        stats.add(Some(100), Some(0), None);
+        assert_eq!(stats.rate(), Some(0.));
+        assert_eq!(stats.coverage(), Some(100.));
+        let mut large = CacheHitStats::default();
+        large.add(Some(u64::MAX), Some(u64::MAX), Some(0));
+        large.add(Some(u64::MAX), Some(0), None);
+        large.add(Some(u64::MAX), None, None);
+        assert_eq!(large.rate(), Some(50.));
+        assert!((large.coverage().unwrap() - 200. / 3.).abs() < 0.0001);
+    }
+
+    #[test]
+    fn ordinary_input_excludes_both_caches_and_requires_valid_counts() {
+        assert_eq!(
+            ordinary_input_tokens(Some(800), Some(500), Some(200)),
+            Some(100)
+        );
+        assert_eq!(
+            ordinary_input_tokens(Some(700), Some(500), Some(200)),
+            Some(0)
+        );
+        assert_eq!(
+            ordinary_input_tokens(Some(100), Some(0), Some(0)),
+            Some(100)
+        );
+        assert_eq!(ordinary_input_tokens(Some(0), Some(0), Some(0)), Some(0));
+        for counts in [
+            (None, Some(0), Some(0)),
+            (Some(100), None, Some(0)),
+            (Some(100), Some(0), None),
+            (Some(100), Some(101), Some(0)),
+            (Some(100), Some(80), Some(30)),
+            (Some(u64::MAX), Some(u64::MAX), Some(1)),
+        ] {
+            assert_eq!(ordinary_input_tokens(counts.0, counts.1, counts.2), None);
+        }
+    }
+
+    #[test]
+    fn turn_usage_differences_all_cumulative_inputs_without_recounting_caches() {
+        let usage = Usage {
+            input_tokens_known: true,
+            cached_input_tokens_known: true,
+            output_tokens_known: true,
+            input_tokens: 1_500,
+            cached_input_tokens: 1_000,
+            cache_write_input_tokens: Some(200),
+            output_tokens: 100,
+            turn_output_tokens: Some(50),
+            turn_elapsed_ms: Some(1_000),
+            ..Default::default()
+        };
+        let baseline = RequestUsage {
+            input: Some(1_000),
+            cached: Some(800),
+            cache_write: Some(120),
+            output: None,
+        };
+        assert_eq!(
+            usage.turn_usage(Some(baseline)),
+            RequestUsage {
+                input: Some(500),
+                cached: Some(200),
+                cache_write: Some(80),
+                output: Some(50),
+            }
+        );
+        assert_eq!(
+            usage.turn_usage(None),
+            RequestUsage {
+                input: Some(1_500),
+                cached: Some(1_000),
+                cache_write: Some(200),
+                output: Some(50),
+            }
+        );
+    }
+
+    #[test]
+    fn turn_usage_distinguishes_missing_reset_and_zero_cache_writes() {
+        let mut usage = Usage {
+            input_tokens_known: true,
+            cached_input_tokens_known: true,
+            cache_write_input_tokens: Some(20),
+            turn_elapsed_ms: Some(1_000),
+            ..Default::default()
+        };
+        assert_eq!(
+            usage.turn_usage(Some(RequestUsage::default())).cache_write,
+            None
+        );
+        let baseline = |written| {
+            Some(RequestUsage {
+                input: Some(0),
+                cached: Some(0),
+                cache_write: Some(written),
+                output: None,
+            })
+        };
+        assert_eq!(usage.turn_usage(baseline(30)).cache_write, None);
+        assert_eq!(usage.turn_usage(baseline(20)).cache_write, Some(0));
+        usage.cache_write_input_tokens = None;
+        assert_eq!(usage.turn_usage(baseline(0)).cache_write, None);
+        usage.cache_write_input_tokens = Some(0);
+        assert_eq!(usage.turn_usage(baseline(0)).cache_write, Some(0));
+        usage.turn_elapsed_ms = None;
+        assert_eq!(usage.turn_usage(baseline(0)), RequestUsage::default());
+    }
 
     #[test]
     fn speed_counts_only_output_not_input_cache_or_history() {

@@ -226,7 +226,9 @@ fn opencode_usage_is_not_multiplied_by_message_parts_or_repeated_scans() {
         assert!(batch.warnings.is_empty());
         let usage = batch.sessions[0][0].usage;
         assert_eq!(usage.input_tokens, 100);
-        assert_eq!(usage.output_tokens, 5);
+        assert_eq!(usage.output_tokens, 8);
+        assert_eq!(usage.total_tokens, 108);
+        assert_eq!(usage.history.unwrap().output, Some(8));
         assert_eq!(usage.history.unwrap().cached, Some(80));
         assert_eq!(usage.context_tokens, Some(108));
     }

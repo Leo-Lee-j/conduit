@@ -989,6 +989,7 @@ impl Protocol {
                     output_tokens_known: total["outputTokens"].as_u64().is_some(),
                     input_tokens: number(&total["inputTokens"]),
                     cached_input_tokens: number(&total["cachedInputTokens"]),
+                    cache_write_input_tokens: total["cacheWriteInputTokens"].as_u64(),
                     output_tokens: number(&total["outputTokens"]),
                     total_tokens: number(&total["totalTokens"]),
                     context_window: number(&usage["modelContextWindow"]),
@@ -2560,7 +2561,7 @@ mod tests {
                     "total": {
                         "inputTokens": 5389,
                         "cachedInputTokens": 5120,
-                        "cacheWriteInputTokens": 0,
+                        "cacheWriteInputTokens": 42,
                         "outputTokens": 96,
                         "reasoningOutputTokens": 0,
                         "totalTokens": 5485
@@ -2580,6 +2581,7 @@ mod tests {
             Event::Usage(Usage {
                 input_tokens: 5389,
                 cached_input_tokens: 5120,
+                cache_write_input_tokens: Some(42),
                 output_tokens: 96,
                 total_tokens: 5485,
                 context_window: 996147,

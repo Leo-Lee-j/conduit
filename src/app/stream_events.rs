@@ -222,6 +222,13 @@ impl ConduitApp {
                         {
                             run.usage_cached_baseline = None;
                         }
+                        if usage
+                            .cache_write_input_tokens
+                            .zip(run.usage.cache_write_input_tokens)
+                            .is_some_and(|(current, previous)| current < previous)
+                        {
+                            run.usage_cache_write_baseline = None;
+                        }
                         if (usage.output_tokens < run.output_tokens_at_start.unwrap_or(0)
                             || usage.output_tokens < run.usage.output_tokens)
                             && usage.turn_output_tokens.is_none()

@@ -44,27 +44,16 @@ impl ConduitApp {
             .find(|w| w.sessions.iter().any(|s| s.id == id))
             .map(|w| w.path.clone())
             .unwrap_or_else(|| run.worktree.clone());
-        let reported = run.usage.turn_elapsed_ms.is_some();
-        let input = (reported && run.usage.input_tokens_known)
-            .then(|| {
-                if provider == Provider::Codex {
-                    run.usage_input_baseline
-                        .and_then(|base| run.usage.input_tokens.checked_sub(base))
-                } else {
-                    Some(run.usage.input_tokens)
-                }
-            })
-            .flatten();
-        let cached = (reported && run.usage.cached_input_tokens_known)
-            .then(|| {
-                if provider == Provider::Codex {
-                    run.usage_cached_baseline
-                        .and_then(|base| run.usage.cached_input_tokens.checked_sub(base))
-                } else {
-                    Some(run.usage.cached_input_tokens)
-                }
-            })
-            .flatten();
+        let counts = run
+            .usage
+            .turn_usage(
+                (provider == Provider::Codex).then_some(crate::domain::RequestUsage {
+                    input: run.usage_input_baseline,
+                    cached: run.usage_cached_baseline,
+                    cache_write: run.usage_cache_write_baseline,
+                    output: None,
+                }),
+            );
         Some(Observation {
             key: run.usage_key.clone(),
             session: id,
@@ -74,14 +63,10 @@ impl ConduitApp {
             service_name: service_name(provider, &run.usage_service, &self.store.providers),
             model: run.model.clone(),
             finished_at: unix_now(),
-            input,
-            cached,
-            cache_write: reported
-                .then_some(run.usage.cache_write_input_tokens)
-                .flatten(),
-            output: (reported && run.usage.output_tokens_known)
-                .then_some(run.usage.turn_output_tokens)
-                .flatten(),
+            input: counts.input,
+            cached: counts.cached,
+            cache_write: counts.cache_write,
+            output: counts.output,
             elapsed_ms: run.turn_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             incomplete,
             api_first_response_ms: run.api_first_response_ms,
@@ -392,8 +377,30 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .text_color(rgb(palette().muted))
         .child(text.into())
 }
+
+pub(super) fn cache_hit_value(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "—".into(), |rate| format!("{rate:.1}%"))
+}
+
+pub(super) fn cache_hit_coverage(stats: crate::domain::CacheHitStats) -> String {
+    let mut text = stats.coverage().map_or_else(
+        || label("usage.cache_input_coverage_unknown").to_owned(),
+        |rate| {
+            conduit::i18n::format(
+                "usage.cache_input_coverage",
+                &[("coverage", cache_hit_value(Some(rate)))],
+            )
+        },
+    );
+    if stats.has_unknown_input {
+        text.push_str(" · ");
+        text.push_str(label("usage.cache_input_missing"));
+    }
+    text
+}
+
 fn composition(total: &Totals) -> Div {
-    let denominator = if total.incomplete == 0 && total.cached <= total.input {
+    let denominator = if total.incomplete == 0 && total.ordinary_input.is_some() {
         total.tokens()
     } else {
         0
@@ -402,18 +409,23 @@ fn composition(total: &Totals) -> Div {
         .flex_wrap()
         .gap_2()
         .child(composition_metric(
-            "usage.input",
-            (total.input_records > 0).then_some(total.input),
-            denominator,
-        ))
-        .child(composition_metric(
-            "usage.output",
-            (total.output_records > 0).then_some(total.output),
+            "usage.ordinary_input",
+            total.ordinary_input,
             denominator,
         ))
         .child(composition_metric(
             "usage.cached",
             (total.cached_records > 0).then_some(total.cached),
+            denominator,
+        ))
+        .child(composition_metric(
+            "usage.cache_write",
+            (total.cache_write_records > 0).then_some(total.cache_write),
+            denominator,
+        ))
+        .child(composition_metric(
+            "usage.output",
+            (total.output_records > 0).then_some(total.output),
             denominator,
         ))
 }
@@ -424,7 +436,13 @@ fn composition_metric(title: &'static str, value: Option<u64>, total: u64) -> Di
         .rounded_lg()
         .border_1()
         .border_color(rgb(palette().border))
-        .child(caption(label(title)))
+        .child(if title == "usage.ordinary_input" {
+            render::heading(title, label("usage.ordinary_input_note"))
+                .text_size(ui_text_size(11.))
+                .text_color(rgb(palette().muted))
+        } else {
+            caption(label(title))
+        })
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -454,6 +472,40 @@ fn service_title(service: &report::Service) -> String {
         )
     })
 }
+#[cfg(test)]
+mod cache_hit_tests {
+    use super::{cache_hit_coverage, cache_hit_value};
+    use crate::domain::CacheHitStats;
+
+    #[test]
+    fn cache_hit_labels_keep_precision_and_explain_partial_coverage() {
+        let _locale = crate::test_support::chinese();
+        assert_eq!(cache_hit_value(Some(99.6)), "99.6%");
+        assert_eq!(cache_hit_value(Some(0.)), "0.0%");
+        assert_eq!(cache_hit_value(None), "—");
+        let mut stats = CacheHitStats::default();
+        assert_eq!(cache_hit_coverage(stats), "输入覆盖率未知");
+        stats.add(Some(100), Some(80), None);
+        assert_eq!(cache_hit_coverage(stats), "覆盖 100.0% 已知输入");
+        stats.add(None, None, None);
+        assert_eq!(
+            cache_hit_coverage(stats),
+            "覆盖 100.0% 已知输入 · 另有输入量未知"
+        );
+        stats.add(Some(900), None, None);
+        assert_eq!(
+            cache_hit_coverage(stats),
+            "覆盖 10.0% 已知输入 · 另有输入量未知"
+        );
+        let mut unknown = CacheHitStats::default();
+        unknown.add(None, None, None);
+        assert_eq!(
+            cache_hit_coverage(unknown),
+            "输入覆盖率未知 · 另有输入量未知"
+        );
+    }
+}
+
 #[cfg(test)]
 mod budget_tests {
     use super::{format_budget, parse_budget};

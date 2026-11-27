@@ -129,8 +129,32 @@ fn opencode_native_usage_uses_each_assistant_request_once_and_keeps_limit_unknow
         );
     }
     assert_eq!(total.input_tokens, 220);
-    assert_eq!(total.output_tokens, 10);
+    assert_eq!(total.output_tokens, 16);
+    assert_eq!(total.total_tokens, 236);
     assert_eq!(total.context_tokens, Some(128));
     assert_eq!(total.history.unwrap().input, Some(120));
+    assert_eq!(total.history.unwrap().output, Some(8));
     assert_eq!(total.context_window, 0);
+}
+
+#[test]
+fn opencode_reasoning_preserves_legacy_and_unknown_output_counts() {
+    let mut total = Usage::default();
+    usage::opencode(
+        &mut total,
+        &json!({"role":"assistant","tokens":{
+            "input":10,"output":5,"cache":{"read":0,"write":0}
+        }}),
+    );
+    assert_eq!(total.output_tokens, 5);
+    assert!(total.output_tokens_known);
+    usage::opencode(
+        &mut total,
+        &json!({"role":"assistant","tokens":{
+            "input":10,"reasoning":3,"cache":{"read":0,"write":0}
+        }}),
+    );
+    assert!(!total.output_tokens_known);
+    assert_eq!(total.output_tokens, 8);
+    assert_eq!(total.history.unwrap().output, None);
 }

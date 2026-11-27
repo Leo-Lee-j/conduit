@@ -52,8 +52,9 @@ pub struct Budget {
 pub struct Ledger {
     pub observations: Vec<Observation>,
     pub budgets: Vec<Budget>,
+    /// Older versions discarded records above 10,000; their loss remains visible.
     pub truncated: bool,
-    /// Changes even when an observation is replaced or the bounded ledger rolls over.
+    /// Changes even when an observation is replaced.
     #[serde(skip)]
     revision: u64,
 }
@@ -62,7 +63,10 @@ pub struct Ledger {
 pub struct Totals {
     pub turns: usize,
     pub input: u64,
+    /// Only known when every record has a valid input/cache breakdown.
+    pub ordinary_input: Option<u64>,
     pub cached: u64,
+    pub cache_write: u64,
     pub output: u64,
     pub incomplete: usize,
     pub elapsed_ms: u64,
@@ -70,18 +74,35 @@ pub struct Totals {
     pub complete_tokens: u64,
     pub input_records: usize,
     pub cached_records: usize,
+    pub cache_write_records: usize,
     pub output_records: usize,
     pub requests: usize,
     pub failed_requests: usize,
 }
 impl Totals {
     pub fn add(&mut self, observation: &Observation) {
+        let ordinary_input = crate::domain::ordinary_input_tokens(
+            observation.input,
+            observation.cached,
+            observation.cache_write,
+        );
+        self.ordinary_input = if self.turns == 0 {
+            ordinary_input
+        } else {
+            self.ordinary_input
+                .zip(ordinary_input)
+                .and_then(|(total, value)| total.checked_add(value))
+        };
         self.turns += 1;
         self.input = self.input.saturating_add(observation.input.unwrap_or(0));
         self.cached = self.cached.saturating_add(observation.cached.unwrap_or(0));
+        self.cache_write = self
+            .cache_write
+            .saturating_add(observation.cache_write.unwrap_or(0));
         self.output = self.output.saturating_add(observation.output.unwrap_or(0));
         self.input_records += usize::from(observation.input.is_some());
         self.cached_records += usize::from(observation.cached.is_some());
+        self.cache_write_records += usize::from(observation.cache_write.is_some());
         self.output_records += usize::from(observation.output.is_some());
         let incomplete =
             observation.incomplete || observation.input.is_none() || observation.output.is_none();
@@ -138,10 +159,7 @@ impl Ledger {
             *existing = observation;
             return;
         }
-        if self.observations.len() >= 10_000 {
-            self.observations.remove(0);
-            self.truncated = true;
-        }
+        // Reports and budgets use this ledger; removing rows also removes consumption.
         self.observations.push(observation);
     }
     pub fn monthly(&self, workspace: &Path, month: &str) -> Totals {
@@ -194,6 +212,125 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_input_totals_require_valid_breakdowns_for_every_record() {
+        let record = Observation {
+            key: "ordinary-input".into(),
+            session: 1,
+            workspace: PathBuf::from("C:/test"),
+            provider: Provider::Claude,
+            service: "cli".into(),
+            service_name: None,
+            model: None,
+            finished_at: 1,
+            input: Some(800),
+            cached: Some(500),
+            cache_write: Some(200),
+            output: Some(50),
+            elapsed_ms: 1_000,
+            incomplete: false,
+            api_first_response_ms: None,
+            api_request_outcome: None,
+        };
+        let mut totals = Totals::default();
+        assert_eq!(totals.ordinary_input, None);
+        totals.add(&record);
+        assert_eq!(totals.ordinary_input, Some(100));
+        assert_eq!(totals.tokens(), 850);
+        assert_eq!(
+            totals.ordinary_input.unwrap() + totals.cached + totals.cache_write + totals.output,
+            totals.tokens(),
+        );
+        let mut other = record.clone();
+        other.input = Some(700);
+        totals.add(&other);
+        assert_eq!(
+            totals.ordinary_input,
+            Some(100),
+            "known zero still contributes"
+        );
+        for (input, cached, written) in [
+            (None, Some(500), Some(200)),
+            (Some(800), None, Some(200)),
+            (Some(800), Some(500), None),
+            // Invalid individually, even though subtracting aggregate caches would succeed.
+            (Some(110), Some(120), Some(0)),
+            (Some(700), Some(500), Some(201)),
+        ] {
+            other.input = input;
+            other.cached = cached;
+            other.cache_write = written;
+            for records in [[&record, &other], [&other, &record]] {
+                let mut totals = Totals::default();
+                for item in records {
+                    totals.add(item);
+                }
+                assert_eq!(totals.ordinary_input, None);
+            }
+        }
+    }
+
+    #[test]
+    fn ledger_keeps_older_months_and_cache_write_totals_after_ten_thousand_turns() {
+        let workspace = PathBuf::from("C:/usage-retention");
+        let old_timestamp = 1_783_000_000;
+        let record = Observation {
+            key: "old".into(),
+            session: 1,
+            workspace: workspace.clone(),
+            provider: Provider::Codex,
+            service: "cli".into(),
+            service_name: None,
+            model: None,
+            finished_at: old_timestamp,
+            input: Some(100),
+            cached: Some(50),
+            cache_write: Some(20),
+            output: Some(10),
+            elapsed_ms: 1_000,
+            incomplete: false,
+            api_first_response_ms: None,
+            api_request_outcome: None,
+        };
+        let month = date(old_timestamp)[..7].to_owned();
+        let mut ledger = Ledger::default();
+        ledger.record(record.clone());
+        let mut recent = record.clone();
+        recent.finished_at += 60 * 24 * 60 * 60;
+        recent.cache_write = None;
+        ledger.observations.extend((0..9_999).map(|index| {
+            let mut observation = recent.clone();
+            observation.key = format!("recent-{index}");
+            observation
+        }));
+        recent.key = "latest".into();
+        ledger.record(recent);
+        assert_eq!(ledger.observations.len(), 10_001);
+        assert_eq!(ledger.observations[0].key, "old");
+        let mut restored: Ledger =
+            serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+        let totals = restored.monthly(&workspace, &month);
+        assert_eq!(totals.tokens(), 110);
+        assert_eq!(totals.cache_write, 20);
+        assert_eq!(totals.cache_write_records, 1);
+        let recent_month = date(old_timestamp + 60 * 24 * 60 * 60)[..7].to_owned();
+        assert_eq!(
+            restored
+                .monthly(&workspace, &recent_month)
+                .cache_write_records,
+            0
+        );
+        restored.save_budget(workspace.clone(), 110);
+        assert_eq!(restored.take_alert(&workspace, &month), Some((110, 110)));
+        let mut corrected = record;
+        corrected.cache_write = Some(0);
+        restored.record(corrected);
+        let totals = restored.monthly(&workspace, &month);
+        assert_eq!(totals.cache_write, 0);
+        assert_eq!(totals.cache_write_records, 1);
+        assert!(!restored.truncated);
+    }
     #[test]
     fn observations_deduplicate_unknowns_stay_incomplete_and_alerts_are_month_scoped() {
         let workspace = PathBuf::from("C:/project");
@@ -266,8 +403,8 @@ mod tests {
         let mut next = restored.observations[0].clone();
         next.key = "rollover".into();
         ledger.record(next);
-        assert_eq!(ledger.observations.len(), 10_000);
-        assert!(ledger.truncated);
+        assert_eq!(ledger.observations.len(), 10_001);
+        assert!(!ledger.truncated);
         assert_ne!(ledger.revision(), before_rollover);
     }
 

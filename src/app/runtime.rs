@@ -678,6 +678,7 @@ impl ConduitApp {
                 run.output_tokens_at_start = Some(0);
                 run.usage_input_baseline = Some(0);
                 run.usage_cached_baseline = Some(0);
+                run.usage_cache_write_baseline = Some(0);
             }
         }
         Ok(id)

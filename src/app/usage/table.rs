@@ -71,13 +71,14 @@ impl UsageTable {
     fn columns(&self) -> &[(&'static str, f32, bool)] {
         match self.tab {
             TableTab::Records => &[
-                ("usage.time", 116., false),
-                ("usage.engine", 100., false),
-                ("usage.provider", 130., false),
-                ("usage.model", 180., false),
-                ("usage.new_input", 86., true),
-                ("usage.output_short", 80., true),
+                ("usage.time", 108., false),
+                ("usage.engine", 88., false),
+                ("usage.provider", 110., false),
+                ("usage.model", 140., false),
+                ("usage.ordinary_input", 86., true),
                 ("usage.cache_short", 86., true),
+                ("usage.cache_write_short", 86., true),
+                ("usage.output_short", 74., true),
                 ("usage.first_response", 100., true),
                 ("usage.elapsed", 80., true),
                 ("usage.status", 76., false),
@@ -87,9 +88,10 @@ impl UsageTable {
                 ("usage.model", 240., false),
                 ("usage.turns_short", 78., true),
                 ("usage.total_tokens", 102., true),
-                ("usage.input", 95., true),
-                ("usage.output_short", 85., true),
+                ("usage.ordinary_input", 95., true),
                 ("usage.cache_short", 95., true),
+                ("usage.cache_write_short", 95., true),
+                ("usage.output_short", 85., true),
                 ("usage.usage_share", 85., true),
                 ("usage.filter", 76., false),
             ],
@@ -143,9 +145,21 @@ impl TableDelegate for UsageTable {
             .w_full()
             .truncate()
             .child(self.column(col, cx).name)
-            .when(self.tab == TableTab::Records && col == 7, |cell| {
+            .when(self.columns()[col].0 == "usage.ordinary_input", |cell| {
+                cell.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label("usage.ordinary_input_note"))
+                        .build(window, cx)
+                })
+            })
+            .when(self.columns()[col].0 == "usage.first_response", |cell| {
                 cell.tooltip(|window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(label("usage.first_response_note"))
+                        .build(window, cx)
+                })
+            })
+            .when(self.columns()[col].0 == "usage.cache_write_short", |cell| {
+                cell.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label("usage.cache_write_note"))
                         .build(window, cx)
                 })
             })
@@ -171,6 +185,8 @@ impl TableDelegate for UsageTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let column_key = self.columns()[col].0;
+        let columns_count = self.columns().len();
         let row = &self.rows[row];
         let index = row.index;
         let value = row.cells[col].clone();
@@ -183,7 +199,7 @@ impl TableDelegate for UsageTable {
                     .child(value)
                     .into_any_element();
             }
-            Action::Session { id, available, .. } if col == 10 => {
+            Action::Session { id, available, .. } if column_key == "usage.open_session" => {
                 let host = self.host.clone();
                 let id = *id;
                 return Button::new(("usage-record-open", index))
@@ -206,7 +222,7 @@ impl TableDelegate for UsageTable {
                 key,
                 selected,
                 expanded,
-            } if col == 7 => {
+            } if column_key == "usage.filter" => {
                 let owner = self.owner.clone();
                 let key = key.clone();
                 let selected = *selected;
@@ -248,19 +264,19 @@ impl TableDelegate for UsageTable {
             _ => {}
         }
         let mut cell = div()
-            .id(("usage-cell", index * 11 + col))
+            .id(("usage-cell", index * columns_count + col))
             .w_full()
             .truncate()
             .child(value.clone());
         if let Action::Session { outcome, .. } = row.action {
-            if col == 9 {
+            if column_key == "usage.status" {
                 cell = cell.text_color(rgb(match outcome {
                     Some(ApiRequestOutcome::Failed) => palette().danger_text,
                     Some(ApiRequestOutcome::Cancelled) => palette().warning_text,
                     _ => palette().muted,
                 }));
             }
-            if col == 7 {
+            if column_key == "usage.first_response" {
                 return cell
                     .debug_selector(move || format!("usage-record-first-response-{index}"))
                     .tooltip(|window, cx| {
@@ -322,10 +338,11 @@ impl UsagePanel {
                         .find(|service| service.key == key)
                         .map(service_title)
                         .unwrap_or_else(|| label("usage.unavailable_provider").into());
-                    let uncached = record
-                        .input
-                        .zip(record.cached)
-                        .and_then(|(input, cached)| input.checked_sub(cached));
+                    let ordinary_input = crate::domain::ordinary_input_tokens(
+                        record.input,
+                        record.cached,
+                        record.cache_write,
+                    );
                     Row {
                         index,
                         cells: vec![
@@ -333,9 +350,10 @@ impl UsagePanel {
                             record.provider.label().into(),
                             service,
                             record.model.clone().unwrap_or_else(|| "—".into()),
-                            token_value(uncached),
-                            token_value(record.output),
+                            token_value(ordinary_input),
                             token_value(record.cached),
+                            token_value(record.cache_write),
+                            token_value(record.output),
                             first_response_value(record.api_first_response_ms),
                             format!("{:.1}s", record.elapsed_ms as f64 / 1000.),
                             record
@@ -385,9 +403,12 @@ impl UsagePanel {
                             name,
                             count(totals.turns),
                             format_tokens(totals.tokens()),
-                            token_value((totals.input_records > 0).then_some(totals.input)),
-                            token_value((totals.output_records > 0).then_some(totals.output)),
+                            token_value(totals.ordinary_input),
                             token_value((totals.cached_records > 0).then_some(totals.cached)),
+                            token_value(
+                                (totals.cache_write_records > 0).then_some(totals.cache_write),
+                            ),
+                            token_value((totals.output_records > 0).then_some(totals.output)),
                             share(totals.tokens(), scope),
                             String::new(),
                         ]
@@ -403,5 +424,76 @@ impl UsagePanel {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::{Observation, Provider, Row, TableTab, unix_now};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn usage_tables_show_disjoint_categories_and_unknown_group_input(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (host, cx, root) = super::super::super::queue::tests::fixture(cx, "usage-categories");
+        cx.update(|window, cx| {
+            host.update(cx, |app, cx| {
+                app.startup = None;
+                for (index, written) in [Some(200), None].into_iter().enumerate() {
+                    app.store.usage_ledger.record(Observation {
+                        key: format!("categories-{index}"),
+                        session: 1,
+                        workspace: root.clone(),
+                        provider: Provider::Claude,
+                        service: "cli".into(),
+                        service_name: None,
+                        model: Some(format!("model-{index}")),
+                        finished_at: unix_now() - index as u64,
+                        input: Some(800),
+                        cached: Some(500),
+                        cache_write: written,
+                        output: Some(50),
+                        elapsed_ms: 1_000,
+                        incomplete: false,
+                        api_first_response_ms: None,
+                        api_request_outcome: None,
+                    });
+                }
+                app.open_usage(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let app = host.read(cx);
+            let panel = app.usage_ui.panels[&app.usage_ui.active.unwrap()].clone();
+            panel.update(cx, |panel, cx| {
+                let app = host.read(cx);
+                let snapshot = panel.cache.snapshot().clone();
+                let rows = panel.table_rows(&snapshot, app, 0..2);
+                let categories = |row: &Row, start| {
+                    row.cells[start..start + 4]
+                        .iter()
+                        .map(|cell| cell.to_string())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(categories(&rows[0], 4), ["100", "500", "200", "50"]);
+                assert_eq!(categories(&rows[1], 4), ["—", "500", "—", "50"]);
+                let table = panel.table.read(cx).delegate();
+                assert_eq!(table.columns()[4].0, "usage.ordinary_input");
+                assert_eq!(table.columns()[7].0, "usage.output_short");
+                panel.table_tab = TableTab::Providers;
+                let rows = panel.table_rows(&snapshot, app, 0..1);
+                assert_eq!(categories(&rows[0], 3), ["—", "1.0K", "200", "100"]);
+                assert_eq!(rows[0].cells[2].as_ref(), "1.7K");
+                panel.table_tab = TableTab::Models;
+                let rows = panel.table_rows(&snapshot, app, 0..2);
+                let known = rows
+                    .iter()
+                    .find(|row| row.cells[0].as_ref() == "model-0")
+                    .unwrap();
+                assert_eq!(categories(known, 3), ["100", "500", "200", "50"]);
+            });
+        });
     }
 }

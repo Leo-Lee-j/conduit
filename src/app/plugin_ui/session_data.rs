@@ -5,6 +5,8 @@ mod files;
 use super::right::{RightBody, RightView};
 use super::*;
 use crate::app::state::{PlanStatus, plan_from_messages};
+use crate::app::usage::{cache_hit_coverage, cache_hit_value};
+use crate::domain::CacheHitStats;
 use crate::subagents::{Agent, Status as AgentStatus};
 use crate::usage_ledger::{ApiRequestOutcome, Observation};
 use conduit::plugins::{context::ScopeKey, state::ViewInstanceKey};
@@ -86,14 +88,14 @@ impl Sections {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Consumption {
     input: Option<u64>,
+    ordinary_input: Option<u64>,
     cached: Option<u64>,
     cache_write: Option<u64>,
     output: Option<u64>,
     elapsed_ms: u64,
     turns: usize,
     incomplete: bool,
-    cache_hit_input: u128,
-    cache_hit_cached: u128,
+    cache_stats: CacheHitStats,
 }
 impl Consumption {
     fn add(&mut self, turn: &Observation) {
@@ -102,6 +104,15 @@ impl Consumption {
                 *total = Some(total.unwrap_or(0).saturating_add(value));
             }
         }
+        let ordinary_input =
+            crate::domain::ordinary_input_tokens(turn.input, turn.cached, turn.cache_write);
+        self.ordinary_input = if self.turns == 0 {
+            ordinary_input
+        } else {
+            self.ordinary_input
+                .zip(ordinary_input)
+                .and_then(|(total, value)| total.checked_add(value))
+        };
         add_known(&mut self.input, turn.input);
         add_known(&mut self.cached, turn.cached);
         add_known(&mut self.cache_write, turn.cache_write);
@@ -112,19 +123,13 @@ impl Consumption {
             || turn.input.is_none()
             || turn.output.is_none()
             || turn.cached.is_none()
-            || turn.cache_write.is_none();
-        if let (Some(input), Some(cached)) = (turn.input, turn.cached)
-            && cached <= input
-        {
-            self.cache_hit_input += u128::from(input);
-            self.cache_hit_cached += u128::from(cached);
-        }
+            || turn.cache_write.is_none()
+            || ordinary_input.is_none();
+        self.cache_stats
+            .add(turn.input, turn.cached, turn.cache_write);
     }
     fn cache_hit(self) -> Option<f64> {
-        match self.cache_hit_input {
-            0 => None,
-            input => Some(self.cache_hit_cached as f64 * 100. / input as f64),
-        }
+        self.cache_stats.rate()
     }
 }
 
@@ -158,15 +163,18 @@ fn history_consumption(usage: crate::domain::Usage) -> Consumption {
     let cached = usage
         .cached_input_tokens_known
         .then_some(usage.cached_input_tokens);
-    let cache_hit = input.zip(cached).filter(|(input, cached)| cached <= input);
+    let mut cache_stats = CacheHitStats::default();
+    cache_stats.add(input, cached, usage.cache_write_input_tokens);
+    let ordinary_input =
+        crate::domain::ordinary_input_tokens(input, cached, usage.cache_write_input_tokens);
     Consumption {
         input,
+        ordinary_input,
         cached,
         cache_write: usage.cache_write_input_tokens,
         output: usage.output_tokens_known.then_some(usage.output_tokens),
-        incomplete: input.is_none() || !usage.output_tokens_known,
-        cache_hit_input: cache_hit.map_or(0, |(input, _)| u128::from(input)),
-        cache_hit_cached: cache_hit.map_or(0, |(_, cached)| u128::from(cached)),
+        incomplete: ordinary_input.is_none() || !usage.output_tokens_known,
+        cache_stats,
         ..Default::default()
     }
 }
@@ -1167,8 +1175,17 @@ impl ConduitApp {
                     .items_stretch()
                     .child(metric(
                         "session_data.cache_hit",
-                        cache_hit.map_or_else(|| "—".into(), |value| format!("{value:.0}%")),
-                        cache_detail,
+                        cache_hit_value(cache_hit),
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .child(cache_detail)
+                            .child(
+                                caption(cache_hit_coverage(total.cache_stats))
+                                    .debug_selector(|| "session-data-cache-hit-coverage".into())
+                                    .whitespace_normal(),
+                            ),
                     ))
                     .child(metric(
                         if run.is_some() {
@@ -1197,6 +1214,8 @@ impl ConduitApp {
                 usage_note.push('\n');
                 usage_note.push_str(text("session_data.partial_note"));
             }
+            usage_note.push('\n');
+            usage_note.push_str(text("usage.ordinary_input_note"));
             let summary = card()
                 .id("session-data-usage-summary")
                 .test_support()
@@ -1234,17 +1253,27 @@ impl ConduitApp {
                 )
                 .child(usage_row(
                     "session_data.input",
-                    history.map_or_else(|| turn.and_then(|turn| turn.input), |usage| usage.input),
-                    total.input,
+                    history.map_or_else(
+                        || {
+                            turn.and_then(|turn| {
+                                crate::domain::ordinary_input_tokens(
+                                    turn.input,
+                                    turn.cached,
+                                    turn.cache_write,
+                                )
+                            })
+                        },
+                        |usage| {
+                            crate::domain::ordinary_input_tokens(
+                                usage.input,
+                                usage.cached,
+                                usage.cache_write,
+                            )
+                        },
+                    ),
+                    total.ordinary_input,
                     cx,
                 ))
-                .child(usage_row(
-                    "session_data.output",
-                    history.map_or_else(|| turn.and_then(|turn| turn.output), |usage| usage.output),
-                    total.output,
-                    cx,
-                ))
-                .child(divider())
                 .child(usage_row(
                     "session_data.cache_read",
                     history.map_or_else(|| turn.and_then(|turn| turn.cached), |usage| usage.cached),
@@ -1258,6 +1287,12 @@ impl ConduitApp {
                         |usage| usage.cache_write,
                     ),
                     total.cache_write,
+                    cx,
+                ))
+                .child(usage_row(
+                    "session_data.output",
+                    history.map_or_else(|| turn.and_then(|turn| turn.output), |usage| usage.output),
+                    total.output,
                     cx,
                 ));
             content = content.child(summary);
@@ -1747,6 +1782,7 @@ mod tests {
         assert_eq!(total.turns, 2);
         assert_eq!(total.cache_hit(), Some(80.));
         assert_eq!(latest.unwrap().key, "live");
+        assert_eq!(total.cache_stats.coverage(), Some(100.));
         let unknown = [turn("unknown", None, None, None)];
         let (total, _) = consumption(unknown.iter(), None);
         assert_eq!(total.input, None);
@@ -1781,6 +1817,42 @@ mod tests {
     }
 
     #[test]
+    fn cache_hit_checks_known_writes_in_live_and_imported_usage() {
+        let mut invalid = turn("invalid", Some(100), Some(80), Some(20));
+        invalid.cache_write = Some(30);
+        let known = turn("known", Some(100), Some(20), Some(20));
+        let (total, _) = consumption([&invalid, &known].into_iter(), None);
+        assert_eq!(total.cache_hit(), Some(20.));
+        assert_eq!(total.cache_stats.coverage(), Some(50.));
+        let mut current = known.clone();
+        current.cached = None;
+        let (total, _) = consumption([&invalid, &known].into_iter(), Some(&current));
+        assert_eq!(total.cache_hit(), None);
+        assert_eq!(total.cache_stats.coverage(), Some(0.));
+
+        let mut usage = crate::domain::Usage {
+            input_tokens_known: true,
+            cached_input_tokens_known: true,
+            input_tokens: 100,
+            cached_input_tokens: 80,
+            cache_write_input_tokens: Some(30),
+            ..Default::default()
+        };
+        let imported = super::history_consumption(usage);
+        assert_eq!(imported.cache_hit(), None);
+        assert_eq!(imported.cache_stats.coverage(), Some(0.));
+        usage.cache_write_input_tokens = None;
+        let imported = super::history_consumption(usage);
+        assert_eq!(imported.cache_hit(), Some(80.));
+        assert_eq!(imported.cache_stats.coverage(), Some(100.));
+        usage.input_tokens_known = false;
+        let imported = super::history_consumption(usage);
+        assert_eq!(imported.cache_hit(), None);
+        assert_eq!(imported.cache_stats.coverage(), None);
+        assert!(imported.cache_stats.has_unknown_input);
+    }
+
+    #[test]
     fn cache_writes_replace_live_snapshots_and_preserve_unknowns() {
         let mut old = turn("old", Some(100), Some(80), Some(20));
         old.cache_write = Some(10);
@@ -1790,9 +1862,16 @@ mod tests {
         current.cache_write = Some(20);
         let (total, latest) = consumption([old, recorded_live].iter(), Some(&current));
         assert_eq!(total.cache_write, Some(30));
+        assert_eq!(total.ordinary_input, Some(10));
         assert_eq!(latest.unwrap().cache_write, Some(20));
         assert_eq!(total.cache_hit(), Some(80.));
         current.cache_write = None;
+        assert_eq!(
+            consumption(std::iter::empty(), Some(&current))
+                .0
+                .ordinary_input,
+            None
+        );
         assert_eq!(
             consumption(std::iter::empty(), Some(&current))
                 .0
@@ -1803,9 +1882,53 @@ mod tests {
         assert_eq!(
             consumption(std::iter::empty(), Some(&current))
                 .0
+                .ordinary_input,
+            Some(20)
+        );
+        assert_eq!(
+            consumption(std::iter::empty(), Some(&current))
+                .0
                 .cache_write,
             Some(0)
         );
+    }
+
+    #[test]
+    fn ordinary_input_usage_preserves_unknowns_in_session_and_imported_totals() {
+        let mut known = turn("known", Some(800), Some(500), Some(50));
+        known.cache_write = Some(200);
+        let mut other = known.clone();
+        other.key = "other".into();
+        for (input, cached, written) in [
+            (Some(800), Some(500), None),
+            (Some(800), None, Some(200)),
+            (Some(110), Some(120), Some(0)),
+        ] {
+            other.input = input;
+            other.cached = cached;
+            other.cache_write = written;
+            for records in [[&known, &other], [&other, &known]] {
+                let (total, _) = consumption(records.into_iter(), None);
+                assert_eq!(total.ordinary_input, None);
+                assert!(total.incomplete);
+            }
+        }
+        let mut usage = crate::domain::Usage {
+            input_tokens_known: true,
+            cached_input_tokens_known: true,
+            output_tokens_known: true,
+            input_tokens: 800,
+            cached_input_tokens: 500,
+            cache_write_input_tokens: Some(200),
+            output_tokens: 50,
+            ..Default::default()
+        };
+        assert_eq!(super::history_consumption(usage).ordinary_input, Some(100));
+        usage.cache_write_input_tokens = None;
+        let history = super::history_consumption(usage);
+        assert_eq!(history.ordinary_input, None);
+        assert_eq!(history.input, Some(800));
+        assert!(history.incomplete);
     }
 
     #[test]
@@ -1836,6 +1959,8 @@ mod tests {
         assert_eq!(total.turns, 2);
         assert_eq!(total.cache_hit(), Some(80.));
         assert_eq!(latest.unwrap().key, "live");
+        assert_eq!(total.cache_stats.coverage(), Some(100.));
+        assert!(total.cache_stats.has_unknown_input);
     }
 
     #[test]

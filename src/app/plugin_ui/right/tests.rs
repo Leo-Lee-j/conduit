@@ -96,6 +96,7 @@ fn session_data_restores_native_usage_cards_after_restart(cx: &mut TestAppContex
     draw(cx);
     assert!(cx.element_bounds("session-data-context-card").is_some());
     assert!(cx.element_bounds("session-data-usage-summary").is_some());
+    assert!(cx.debug_bounds("session-data-cache-hit-coverage").is_some());
     assert!(cx.element_bounds("session-data-empty-state").is_none());
     app.read_with(cx, |app, _| {
         let usage = app.session(1).unwrap().usage;

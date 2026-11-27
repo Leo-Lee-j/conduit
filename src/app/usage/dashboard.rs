@@ -281,12 +281,22 @@ impl UsagePanel {
                         count(totals.turns),
                         label("usage.records_note").into(),
                     ))
+                    .child(
+                        overview_metric(
+                            "usage.cache_hit_rate",
+                            cache_hit_value(report.cache_hit_rate()),
+                            label("usage.cache_hit_note").into(),
+                        )
+                        .child(
+                            caption(cache_hit_coverage(report.cache_hit))
+                                .debug_selector(|| "usage-cache-hit-coverage".into())
+                                .whitespace_normal(),
+                        ),
+                    )
                     .child(overview_metric(
-                        "usage.cache_hit_rate",
-                        report
-                            .cache_hit_rate()
-                            .map_or_else(|| "—".into(), |rate| format!("{rate:.1}%")),
-                        label("usage.cache_hit_note").into(),
+                        "usage.cache_write",
+                        token_value((totals.cache_write_records > 0).then_some(totals.cache_write)),
+                        label("usage.cache_write_note").into(),
                     ))
                     .child(overview_metric(
                         "usage.data_completeness",

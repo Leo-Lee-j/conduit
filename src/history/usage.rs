@@ -137,7 +137,9 @@ pub(super) fn opencode(total: &mut Usage, message: &Value) {
     let input = tokens["input"].as_u64();
     let cached = tokens["cache"]["read"].as_u64();
     let written = tokens["cache"]["write"].as_u64();
+    // OpenCode stores visible output and reasoning in separate token counters.
     let output = tokens["output"].as_u64();
+    let reasoning = tokens["reasoning"].as_u64().unwrap_or(0);
     let latest = Usage {
         input_tokens_known: input.is_some() && cached.is_some() && written.is_some(),
         cached_input_tokens_known: cached.is_some(),
@@ -148,7 +150,7 @@ pub(super) fn opencode(total: &mut Usage, message: &Value) {
             .saturating_add(written.unwrap_or(0)),
         cached_input_tokens: cached.unwrap_or(0),
         cache_write_input_tokens: written,
-        output_tokens: output.unwrap_or(0),
+        output_tokens: output.unwrap_or(0).saturating_add(reasoning),
         ..Default::default()
     };
     if total.history.is_none() {
@@ -159,12 +161,9 @@ pub(super) fn opencode(total: &mut Usage, message: &Value) {
     }
     add(total, latest);
     total.history = Some(request(latest));
-    total.context_tokens = latest.input_tokens_known.then_some(
-        latest
-            .input_tokens
-            .saturating_add(latest.output_tokens)
-            .saturating_add(tokens["reasoning"].as_u64().unwrap_or(0)),
-    );
+    total.context_tokens = latest
+        .input_tokens_known
+        .then_some(latest.input_tokens.saturating_add(latest.output_tokens));
     // Native message records do not include the model's context-window limit.
     total.context_window = 0;
 }

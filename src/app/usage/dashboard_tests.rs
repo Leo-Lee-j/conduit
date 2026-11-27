@@ -1,4 +1,5 @@
 use super::{ApiRequestOutcome, Observation, Provider, Report, unix_now};
+use gpui_kit::component::table::TableDelegate;
 use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use std::rc::Rc;
 
@@ -28,7 +29,7 @@ fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
                     finished_at: unix_now(),
                     input: Some(100),
                     cached: Some(50),
-                    cache_write: None,
+                    cache_write: (index % 2 == 0).then_some(10),
                     output: Some(20),
                     elapsed_ms: 1000,
                     incomplete: false,
@@ -52,8 +53,14 @@ fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
         let panel = panel.read(cx);
         assert_eq!(panel.table.read(cx).delegate().rows.len(), 20);
         assert_eq!(panel.cache.snapshot().records.len(), 45);
+        assert_eq!(panel.cache.snapshot().report().filtered.cache_write, 230);
+        assert_eq!(
+            panel.cache.snapshot().report().filtered.cache_write_records,
+            23
+        );
         panel.cache.snapshot().clone()
     });
+    assert!(cx.debug_bounds("usage-metric-usage.cache_write").is_some());
     assert!(cx.debug_bounds("usage-table-row-0").is_some());
     assert!(
         cx.debug_bounds("usage-table-row-19").is_none(),
@@ -299,7 +306,8 @@ fn dashboard_filters_reflow_and_chart_toggle_preserve_ledger_scope(cx: &mut Test
         draw(cx);
         cx.update(|_, cx| {
             panel.read(cx).table.clone().update(cx, |table, cx| {
-                table.scroll_to_col(10, cx);
+                let last = table.delegate().columns_count(cx) - 1;
+                table.scroll_to_col(last, cx);
             });
         });
         draw(cx);
@@ -314,6 +322,8 @@ fn dashboard_filters_reflow_and_chart_toggle_preserve_ledger_scope(cx: &mut Test
             "usage-metric-usage.total_tokens",
             "usage-metric-usage.turns",
             "usage-metric-usage.cache_hit_rate",
+            "usage-cache-hit-coverage",
+            "usage-metric-usage.cache_write",
             "usage-metric-usage.data_completeness",
         ] {
             let metric = cx.debug_bounds(name).unwrap();
