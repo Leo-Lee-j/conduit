@@ -15,6 +15,7 @@ try {
     Invoke-Check python @('scripts/check-i18n.py')
     Invoke-Check python @('scripts/test-release-notes.py')
     Invoke-Check python @('scripts/test-release-publication.py')
+    Invoke-Check node @('--test', 'web/remote/app.test.cjs')
     Invoke-Check cargo @('fmt', '--all', '--check')
     Invoke-Check cargo @('clippy', '--locked', '-p', 'pet-core', '--all-targets', '--', '-D', 'warnings')
     Invoke-Check cargo @('test', '--locked', '-p', 'pet-core')

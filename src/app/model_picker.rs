@@ -805,7 +805,7 @@ impl ConduitApp {
         models::reasoning::resolve(engine, model, published)
     }
 
-    fn composer_channel_models(
+    pub(super) fn composer_channel_models(
         &self,
         binding: &composer::ComposerBinding,
         engine: Provider,

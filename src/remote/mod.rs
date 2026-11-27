@@ -1,5 +1,7 @@
 //! Loopback HTTP transport. The desktop entity owns all workspace state.
 mod server;
+pub(crate) mod activity;
+pub(crate) mod tailscale;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +101,7 @@ pub(crate) enum Read {
         offset: usize,
     },
     Session(u64),
+    Models(u64),
     Metadata(u64),
     Approvals(u64),
     Messages {
@@ -133,6 +136,12 @@ pub(crate) enum Write {
         session: u64,
         version: String,
         patch: MetadataPatch,
+    },
+    Model {
+        session: u64,
+        version: String,
+        channel: crate::providers::ModelChannel,
+        model: Option<String>,
     },
     Approval {
         session: u64,

@@ -314,6 +314,64 @@ fn local_http_transport_pairs_without_secure_cookie() {
 }
 
 #[test]
+fn model_selection_requires_version_and_deduplicates_the_session_command() {
+    let fixture = Fixture::new();
+    let (cookie, csrf) = fixture.pair();
+    let expires = (now() + 180).to_string();
+    let body = json!({"channel": crate::providers::ModelChannel::Cli, "model": "fixture-model"});
+    let submit = |version: Option<&str>, token: &str, body: Value| {
+        let request = fixture
+            .agent
+            .patch(fixture.api("/sessions/42/models"))
+            .header("Origin", fixture.host.origin())
+            .header("Cookie", &cookie)
+            .header("X-CSRF-Token", token)
+            .header("X-Conduit-Epoch", fixture.host.epoch())
+            .header("Idempotency-Key", "test-model-selection")
+            .header("X-Conduit-Request-Expires", &expires);
+        let request = if let Some(version) = version {
+            request.header("If-Match", version)
+        } else {
+            request
+        };
+        request.send_json(body).unwrap()
+    };
+    assert_eq!(submit(None, &csrf, body.clone()).status(), 428);
+    assert_eq!(
+        submit(Some("\"models-1\""), "invalid", body.clone()).status(),
+        403
+    );
+    assert!(fixture.requests.try_recv().is_err());
+    assert_eq!(
+        submit(Some("\"models-1\""), &csrf, body.clone()).status(),
+        202
+    );
+    assert_eq!(
+        submit(Some("\"models-1\""), &csrf, body.clone()).status(),
+        202
+    );
+    assert_eq!(submit(Some("\"models-2\""), &csrf, body).status(), 409);
+    let Request::Write {
+        command:
+            Write::Model {
+                session,
+                version,
+                channel,
+                model,
+            },
+        ..
+    } = fixture.requests.try_recv().unwrap()
+    else {
+        panic!("expected one session-specific model selection");
+    };
+    assert_eq!(session, 42);
+    assert_eq!(version, "\"models-1\"");
+    assert_eq!(channel, crate::providers::ModelChannel::Cli);
+    assert_eq!(model.as_deref(), Some("fixture-model"));
+    assert!(fixture.requests.try_recv().is_err());
+}
+
+#[test]
 fn lan_listener_rejects_non_private_addresses() {
     assert!(Host::bind_lan(Ipv4Addr::LOCALHOST, 0).is_err());
     assert!(Host::bind_lan(Ipv4Addr::new(203, 0, 113, 8), 0).is_err());

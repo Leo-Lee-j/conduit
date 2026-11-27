@@ -1,0 +1,503 @@
+"use strict";
+
+// Exercise the shipped browser script with deterministic HTTP responses and a
+// small DOM double; no browser, network service, or npm dependencies are needed.
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const source = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+
+class Element {
+  constructor(tag = "div") {
+    this.tagName = tag;
+    this.children = [];
+    this.dataset = {};
+    this.value = "";
+    this.listeners = {};
+    this.style = {};
+    this.scrollHeight = 1000;
+    this.scrollTop = 0;
+    this.clientHeight = 400;
+  }
+  append(...items) {
+    for (const item of items) {
+      if (item.parentElement) item.parentElement.children = item.parentElement.children.filter(child => child !== item);
+      item.parentElement = this;
+      this.children.push(item);
+    }
+  }
+  replaceChildren(...items) { this.children.forEach(item => { item.parentElement = null; }); this.children = []; this.append(...items); }
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.listeners.close?.(); }
+  setAttribute(name, value) { this[name] = value; }
+  querySelectorAll(selector) {
+    const tags = selector.split(",").map((tag) => tag.trim());
+    const result = [];
+    const visit = (element) => {
+      for (const child of element.children || []) {
+        if (tags.includes(child.tagName)) result.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return result;
+  }
+}
+
+function response(data, status = 200) {
+  return { status, ok: status < 400, json: async () => data };
+}
+
+async function fixture(fetch = async () => response({}, 401), hash = "") {
+  const elements = new Map();
+  const storage = new Map();
+  const calls = [];
+  let defaults = false;
+  const get = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const context = vm.createContext({
+    document: {
+      hidden: false, getElementById: get, createElement: (tag) => new Element(tag),
+      createTextNode: (text) => ({ textContent: text }), querySelectorAll: () => [], addEventListener() {},
+    },
+    window: { addEventListener() {} }, location: { hash, pathname: "/" }, history: { replaceState() {} },
+    URLSearchParams, AbortSignal,
+    Option: class extends Element { constructor(name, value) { super("option"); this.textContent = name; this.value = value; } },
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key),
+    },
+    setTimeout() { return 1; }, setInterval() {},
+    EventSource: class { addEventListener() {} close() {} },
+    fetch: (...args) => {
+      calls.push(args[0]);
+      if (defaults && args[0].endsWith("/system")) return response({writable: true, host_epoch: "epoch"});
+      if (defaults && /\/workspaces(?:\?|$)/.test(args[0])) return response({items: [{id: "epoch", name: "Project"}], next_cursor: null});
+      return fetch(...args);
+    },
+  });
+  const run = (code) => vm.runInContext(code, context);
+  // Capture the real startup promise instead of starting boot twice.
+  await run(source.replace("void boot();", "boot();"));
+  return {
+    get, calls, run,
+    route(handler) { fetch = handler; },
+    set(name, value) { context[name] = value; },
+    json(code) { return JSON.parse(run(`JSON.stringify(${code})`)); },
+    signedIn() {
+      defaults = true;
+      run(`model.auth = {device_id: 'device', csrf_token: 'csrf'};
+        model.ready = true; model.online = true;
+        model.system = {writable: true, host_epoch: 'epoch'};
+        model.workspace = {id: 'epoch'}; model.resumeChat = false;`);
+    },
+    liveDirectories() { defaults = false; },
+  };
+}
+
+const message = (id) => ({ id: String(id), kind: "assistant", text_preview: `Message ${id}` });
+const session = (id) => ({ id: String(id), title: String(id), engine: "codex", state: "idle" });
+const range = (from, to, make = message) => Array.from({ length: to - from + 1 }, (_, i) => make(from + i));
+
+test("external activity is explicit and blocks duplicate sends and model changes until confirmed idle", async () => {
+  const f = await fixture(); f.signedIn();
+  f.get("draft").value = "keep this draft";
+  f.run(`model.session = {id: '1', engine: 'codex', state: 'external_running', runtime_source: 'native_history'}; model.sessionFresh = true; model.chatReady = true; renderSessionStatus(); controls();`);
+  assert.match(f.get("state").textContent, /外部会话运行中/);
+  assert.match(f.get("hint").textContent, /其他实例/);
+  assert.equal(f.get("send").disabled, true);
+  assert.equal(f.get("choose-model").disabled, true);
+  assert.equal(f.get("stop").hidden, true);
+  f.run(`model.session.state = 'external_unknown'; renderSessionStatus(); controls();`);
+  assert.match(f.get("state").textContent, /待确认/);
+  assert.equal(f.get("send").disabled, true);
+  f.run(`model.session.state = 'idle'; renderSessionStatus(); controls();`);
+  assert.equal(f.get("send").disabled, false);
+  assert.equal(f.get("choose-model").disabled, false);
+  assert.equal(f.get("hint").textContent, "");
+  assert.equal(f.get("draft").value, "keep this draft");
+});
+
+test("connection identifies the desktop instance serving the phone", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.system = {...model.system, desktop_profile: 'development', desktop_version: '0.3.24', desktop_pid: 123}; online(true);`);
+  assert.equal(f.get("connection").textContent, "开发版已连接");
+  assert.match(f.get("connection").title, /0\.3\.24.*PID 123/);
+  f.run(`model.system.desktop_profile = 'installed'; online(true);`);
+  assert.equal(f.get("connection").textContent, "桌面端已连接");
+  f.run("online(false);");
+  assert.equal(f.get("connection").textContent, "电脑未连接");
+});
+
+function messageRoutes(f, all) {
+  f.route(async (url) => {
+    if (url.includes("/messages")) {
+      const cursor = new URL(url, "http://local").searchParams.get("cursor");
+      const before = cursor === null ? all.length : Number(cursor);
+      const start = Math.max(0, before - 30);
+      return response({ items: all.slice(start, before), next_cursor: start ? String(start) : null, transcript_state: "ready" });
+    }
+    if (url.endsWith("/approvals")) return response({ items: [] });
+    return response(session(1));
+  });
+}
+
+test("ordinary approvals show both decisions and respect allow_once", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.session = {id: '1', run_id: 'run'};
+    model.approval = {id: 'ticket', kind: 'decision', title: 'Command', supported: true, allow_once: true};
+    renderApproval();`);
+  assert.deepEqual(f.get("approval").querySelectorAll("button").map((button) => button.textContent), ["拒绝", "允许一次"]);
+  f.run(`model.approval = {...model.approval, id: 'deny-only', allow_once: false}; renderApproval();`);
+  assert.deepEqual(f.get("approval").querySelectorAll("button").map((button) => button.textContent), ["拒绝"]);
+});
+
+test("new messages retain the boundary after all older history was loaded", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("initial", range(31, 60));
+  f.run("model.session = {id: '1'}; model.latest = initial; model.earlierCursor = '30';");
+  messageRoutes(f, range(1, 60));
+  await f.get("older").listeners.click();
+  messageRoutes(f, range(1, 62));
+  await f.run("refresh()");
+  assert.deepEqual(f.json("[...model.history, ...model.latest].map(item => item.id)"), range(1, 62).map((item) => item.id));
+  assert.equal(f.run("model.earlierCursor"), null);
+});
+
+test("resuming after several pages of messages fills the gap in order", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("initial", range(11, 40));
+  f.run("model.session = {id: '1'}; model.latest = initial; model.earlierCursor = '10';");
+  messageRoutes(f, range(1, 101));
+  await f.run("refresh()");
+  assert.deepEqual(f.json("[...model.history, ...model.latest].map(item => item.id)"), range(11, 101).map((item) => item.id));
+  assert.equal(f.run("model.earlierCursor"), "10");
+  await f.get("older").listeners.click();
+  assert.deepEqual(f.json("[...new Map([...model.history, ...model.latest].map(item => [item.id, item])).keys()]"), range(1, 101).map((item) => item.id));
+});
+
+test("streaming text replaces the existing message without duplication", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("initial", range(1, 30));
+  f.run("model.session = {id: '1'}; model.latest = initial;");
+  const messages = range(1, 31);
+  messages[29].text_preview = "completed response";
+  messageRoutes(f, messages);
+  await f.run("refresh()");
+  assert.equal(f.run("model.latest.find(item => item.id === '30').text_preview"), "completed response");
+  assert.equal(f.run("model.history.length + model.latest.length"), 31);
+});
+
+test("navigating away during gap recovery cannot replace the next chat", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("initial", range(1, 30));
+  f.run("model.session = {id: '1'}; model.latest = initial;");
+  let release;
+  let entered;
+  const waiting = new Promise((resolve) => { entered = resolve; });
+  f.route(async (url) => {
+    if (url.includes("?cursor=")) {
+      entered();
+      return new Promise((resolve) => { release = resolve; });
+    }
+    if (url.endsWith("/messages")) return response({ items: range(61, 90), next_cursor: "60", transcript_state: "ready" });
+    if (url.endsWith("/approvals")) return response({ items: [] });
+    return response(session(1));
+  });
+  const refreshing = f.run("refresh()");
+  await waiting;
+  f.set("nextSession", session(2));
+  f.run("openChat(nextSession)");
+  release(response({ items: range(31, 60), next_cursor: "30", transcript_state: "ready" }));
+  await refreshing;
+  assert.equal(f.run("model.session.id"), "2");
+  assert.equal(f.run("model.history.length + model.latest.length"), 0);
+  assert.equal(f.run("model.updating"), false);
+});
+
+test("a failed gap fetch preserves the loaded transcript for retry", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("initial", range(1, 30));
+  f.run("model.session = {id: '1'}; model.latest = initial;");
+  f.route(async (url) => {
+    if (url.includes("?cursor=")) throw new Error("offline");
+    if (url.endsWith("/messages")) return response({ items: range(61, 90), next_cursor: "60", transcript_state: "ready" });
+    if (url.endsWith("/approvals")) return response({ items: [] });
+    return response(session(1));
+  });
+  await f.run("refresh()");
+  assert.deepEqual(f.json("model.latest.map(item => item.id)"), range(1, 30).map((item) => item.id));
+  messageRoutes(f, range(1, 90));
+  await f.run("refresh()");
+  assert.equal(f.run("model.history.length + model.latest.length"), 90);
+});
+
+function sessionRoutes(f, current) {
+  f.route(async (url) => {
+    const start = Number(new URL(url, "http://local").searchParams.get("cursor") || 0);
+    const end = Math.min(start + 30, current.length);
+    return response({ items: current.slice(start, end), next_cursor: end < current.length ? String(end) : null });
+  });
+}
+
+test("paged sessions retain boundaries after insert, then load the remainder", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.sessionPages = 2;");
+  sessionRoutes(f, range(1, 60, session));
+  await f.run("refresh()");
+  const current = [session(61), ...range(1, 60, session)];
+  sessionRoutes(f, current);
+  await f.run("refresh()");
+  assert.deepEqual(f.json("model.sessions.map(item => item.id)"), current.slice(0, 60).map((item) => item.id));
+  assert.equal(f.run("model.nextSession"), "60");
+  await f.get("more-sessions").listeners.click();
+  assert.deepEqual(f.json("model.sessions.map(item => item.id)"), current.map((item) => item.id));
+  assert.equal(f.run("model.nextSession"), null);
+});
+
+test("paged session refresh removes archived rows and follows new pin ordering", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.sessionPages = 2;");
+  sessionRoutes(f, range(1, 70, session));
+  await f.run("refresh()");
+  const current = [session(50), ...range(1, 70, session).filter(({ id }) => id !== "1" && id !== "50")];
+  sessionRoutes(f, current);
+  await f.run("refresh()");
+  assert.deepEqual(f.json("model.sessions.map(item => item.id)"), current.slice(0, 60).map((item) => item.id));
+});
+
+test("a failed later session page leaves the visible list and cursor intact", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.sessionPages = 2;");
+  sessionRoutes(f, range(1, 70, session));
+  await f.run("refresh()");
+  f.route(async (url) => {
+    if (url.includes("cursor=")) throw new Error("offline");
+    return response({ items: [session(71), ...range(1, 29, session)], next_cursor: "30" });
+  });
+  await f.run("refresh()");
+  assert.deepEqual(f.json("model.sessions.map(item => item.id)"), range(1, 60, session).map((item) => item.id));
+  assert.equal(f.run("model.nextSession"), "60");
+});
+
+test("first authentication network failure recovers on refresh", async () => {
+  const f = await fixture(async () => { throw new Error("offline"); });
+  f.route(async (url) => {
+    if (url.endsWith("/auth/session")) return response({ device_id: "device", csrf_token: "csrf" });
+    if (url.endsWith("/system")) return response({ writable: true, host_epoch: "epoch" });
+    if (url.endsWith("/workspaces")) return response({ items: [{ id: "epoch", name: "Project" }] });
+    return response({ items: [], next_cursor: null });
+  });
+  await f.run("refresh()");
+  assert.equal(f.calls.filter((url) => url.endsWith("/auth/session")).length, 2);
+  assert.equal(f.run("model.online && model.ready"), true);
+  assert.equal(f.get("pairing").hidden, true);
+});
+
+test("revoked authentication waits for pairing instead of retrying indefinitely", async () => {
+  const f = await fixture();
+  await f.run("refresh()");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.get("pairing").hidden, false);
+});
+
+test("opening a pairing link does not restore the previous device session", async () => {
+  const f = await fixture(async () => { throw new Error("must not fetch"); }, "#pair=one-time-secret");
+  await f.run("refresh()");
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.get("pair-form").hidden, false);
+});
+
+test("all workspace pages are available and switching rejects the old list response", async () => {
+  const f = await fixture(); f.signedIn(); f.liveDirectories();
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  f.route(async url => {
+    if (url.endsWith("/system")) return response({writable: true, host_epoch: "epoch"});
+    if (url.endsWith("/workspaces")) return response({items: [{id: "epoch", name: "First"}], next_cursor: "1"});
+    if (url.endsWith("/workspaces?cursor=1")) return response({items: [{id: "second", name: "Second"}], next_cursor: null});
+    if (url.includes("/workspaces/epoch/sessions")) { entered(); return new Promise(resolve => { release = resolve; }); }
+    return response({items: [session(2)], next_cursor: null});
+  });
+  const refresh = f.run("refresh()");
+  await waiting;
+  assert.equal(f.run("model.workspaces.length"), 2);
+  f.run("switchWorkspace('second')");
+  f.run("model.resumeChat = false");
+  release(response({items: [session(1)], next_cursor: null}));
+  await refresh;
+  assert.equal(f.run("model.sessions.length"), 0);
+  await f.run("refresh()");
+  assert.equal(f.run("model.workspace.id"), "second");
+  assert.deepEqual(f.json("model.sessions.map(item => item.id)"), ["2"]);
+});
+
+test("live status updates before slow history and is unknown after disconnect", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("openChat({id:'1', engine:'codex', state:'idle', title:'Test'})");
+  assert.match(f.get("state").textContent, /同步/);
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  f.route(async url => {
+    if (url.endsWith("/messages")) { entered(); return new Promise(resolve => { release = resolve; }); }
+    if (url.endsWith("/approvals")) return response({items: []});
+    return response({...session(1), state:"running", run_id:"live", activity:"正在回复", elapsed_seconds:12});
+  });
+  const refresh = f.run("refresh()");
+  await waiting;
+  assert.match(f.get("state").textContent, /运行中/);
+  assert.match(f.get("activity").textContent, /正在回复/);
+  assert.equal(f.get("send").disabled, true);
+  release(response({items:[], next_cursor:null, transcript_state:"ready"}));
+  await refresh;
+  f.run("online(false)");
+  assert.match(f.get("state").textContent, /连接中断/);
+  assert.equal(f.get("state").dataset.state, "unknown");
+});
+
+test("loading older messages does not block current run status", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.session = {id:'1'}; model.loadingOlder = true;");
+  f.route(async url => {
+    assert.ok(!url.endsWith("/messages"));
+    return response({...session(1), state:"running", run_id:"live"});
+  });
+  await f.run("refresh()");
+  assert.equal(f.run("model.session.state"), "running");
+});
+
+test("runtime keeps updating while the latest history request is pending", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.session = {id:'1'};");
+  let release, entered, state = "idle";
+  const waiting = new Promise(resolve => { entered = resolve; });
+  f.route(async url => {
+    if (url.endsWith("/messages")) { entered(); return new Promise(resolve => { release = resolve; }); }
+    if (url.endsWith("/approvals")) return response({items: []});
+    return response({...session(1), state, run_id: state === "running" ? "live" : null});
+  });
+  const history = f.run("refresh()");
+  await waiting;
+  assert.match(f.get("state").textContent, /空闲/);
+  state = "running";
+  await f.run("refresh()");
+  assert.match(f.get("state").textContent, /运行中/);
+  assert.equal(f.get("choose-model").disabled, true);
+  state = "idle";
+  await f.run("refresh()");
+  assert.match(f.get("state").textContent, /空闲/);
+  release(response({items:[], next_cursor:null, transcript_state:"ready"}));
+  await history;
+});
+
+test("model selection is session-bound, versioned, and preserves the draft", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.session = {id:'2',state:'idle',engine:'claude'}; model.sessionFresh = true;
+    model.models = {session_id:'2',version:'model-version',can_change:true,channel:'cli',model:null,
+      channels:[{id:'cli',name:'CLI',models:[{id:'model-b',name:'Model B'}]}]}; controls();`);
+  f.get("draft").value = "unsent phone draft";
+  f.get("model-channel").value = "0";
+  f.get("model-name").value = "model-b";
+  f.route(async () => { throw new Error("hold request"); });
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  assert.equal(f.run("model.pending.path"), "/sessions/2/models");
+  assert.equal(f.run("model.pending.version"), "model-version");
+  assert.equal(f.run("model.pending.method"), "PATCH");
+  assert.deepEqual(f.json("JSON.parse(model.pending.body)"), {channel:"cli",model:"model-b"});
+  assert.equal(f.get("draft").value, "unsent phone draft");
+});
+
+test("chat-first opening resumes the remembered session and its draft", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.resumeChat = true; stored('conduit-last-session-epoch', '2'); stored('conduit-draft-2', 'continue here');");
+  sessionRoutes(f, range(1, 3, session));
+  await f.run("refresh()");
+  assert.equal(f.run("model.session.id"), "2");
+  assert.equal(f.get("draft").value, "continue here");
+  assert.equal(f.get("chat").hidden, false);
+  assert.equal(f.get("home-slot").hidden, true);
+  assert.equal(f.get("send").disabled, true, "must first fetch current run status");
+});
+
+test("workspace tabs retain their DOM and stop advertising stale running counts", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.workspaces = [{id:'epoch', name:'工作空间', running_count:2}]; renderWorkspaces();");
+  const tab = f.get("workspace").children[0];
+  assert.equal(tab["aria-pressed"], "true");
+  assert.equal(tab.children[0].textContent, "工作空间");
+  assert.equal(tab.children[1].hidden, false);
+  f.run("renderWorkspaces(); online(false);");
+  assert.equal(f.get("workspace").children[0], tab);
+  assert.equal(tab.children[1].hidden, true);
+  assert.equal(f.get("drawer-workspace").children[0].children[1].hidden, true);
+});
+
+test("session drawer keeps the current chat and draft while refreshing the session list", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("openChat({id:'1',title:'First',engine:'codex',state:'running'}); openSessionBrowser();");
+  f.get("draft").value = "still drafting";
+  f.route(async url => {
+    if (url.includes("/workspaces/")) return response({items: range(1, 3, session), next_cursor: null});
+    if (url.endsWith("/messages")) return response({items: [], transcript_state: "ready", next_cursor: null});
+    if (url.endsWith("/approvals")) return response({items: []});
+    return response({...session(1), state: "running", run_id: "live"});
+  });
+  await f.run("refresh()");
+  assert.equal(f.run("model.sessions.length"), 3);
+  assert.equal(f.run("model.session.id"), "1");
+  assert.equal(f.get("home").parentElement, f.get("session-dialog-body"));
+  assert.equal(f.get("home").hidden, false);
+  assert.equal(f.get("chat").hidden, false);
+  assert.match(f.get("state").textContent, /运行中/);
+  f.get("session-dialog").close();
+  assert.equal(f.run("model.browserOpen"), false);
+  assert.equal(f.get("home").parentElement, f.get("home-slot"));
+  assert.equal(f.get("home").hidden, true);
+  assert.equal(f.get("draft").value, "still drafting");
+});
+
+test("switching workspaces in the drawer waits for a choice and restores session drafts", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.workspaces = [{id:'epoch'},{id:'second'}]; openChat({id:'1',workspace_id:'epoch'}); openSessionBrowser();");
+  f.get("draft").value = "first draft";
+  f.get("draft").listeners.input();
+  f.run("switchWorkspace('second')");
+  sessionRoutes(f, [{...session(2), workspace_id:"second"}]);
+  await f.run("refreshSessionList(model.generation)");
+  assert.equal(f.run("model.session"), null);
+  assert.equal(f.run("model.browserOpen"), true);
+  f.run("openChat(model.sessions[0]);");
+  assert.equal(f.get("session-dialog").open, false);
+  assert.equal(f.get("draft").value, "");
+  f.run("switchWorkspace('epoch'); openChat({id:'1',workspace_id:'epoch'});");
+  assert.equal(f.get("draft").value, "first draft");
+});
+
+test("fenced and streaming code stays literal and renders separately from prose", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("preview", '说明\n```html\n<img src=x onerror=alert(1)>\n```\n后续说明\n```js\nconst streaming = true;');
+  f.run("model.latest = [{id:'1',kind:'assistant',text_preview:preview,content_truncated:true}]; renderMessages('ready');");
+  const article = f.get("messages").children[0];
+  assert.deepEqual(article.querySelectorAll("code").map(code => code.textContent), ["<img src=x onerror=alert(1)>", "const streaming = true;"]);
+  assert.equal(article.querySelectorAll("img").length, 0);
+  assert.match(article.children.at(-1).textContent, /完整内容/);
+  f.run("renderMessages('ready');");
+  assert.equal(f.get("messages").children[0], article, "unchanged refresh preserves code scroll and text selection");
+});
+
+test("creating from an open session drawer selects the new session without losing the old draft", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("openChat({id:'1',workspace_id:'epoch'}); openSessionBrowser(); stored('conduit-draft-1','keep'); model.pending = {kind:'create',id:'op',epoch:'epoch',device:'device',session:'1',body:JSON.stringify({workspace_id:'epoch'})};");
+  f.route(async url => url.includes("/operations/")
+    ? response({state:"succeeded",result:{session_id:"2"}})
+    : response({...session(2),workspace_id:"epoch"}));
+  await f.run("checkPending()");
+  assert.equal(f.run("model.session.id"), "2");
+  assert.equal(f.run("model.browserOpen"), false);
+  assert.equal(f.run("stored('conduit-draft-1')"), "keep");
+});

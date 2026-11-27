@@ -263,6 +263,22 @@ impl ConduitApp {
             builtins::TOOL_DETAILS => 3,
             _ => 4,
         });
+        let views = v_flex()
+            .id("right-navigation-views")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap_1()
+            .items_center()
+            .overflow_y_scroll()
+            .children(
+                choices
+                    .into_iter()
+                    .map(|choice| self.right_navigation_button(choice, cx)),
+            );
+        #[cfg(feature = "remote")]
+        let views =
+            views.child(super::navigation_button_row().child(self.remote_navigation_button(cx)));
         v_flex()
             .id("right-navigation-rail")
             .test_support()
@@ -273,21 +289,7 @@ impl ConduitApp {
             .bg(chrome_background(palette().sidebar_bg))
             .border_l_1()
             .border_color(rgb(palette().border))
-            .child(
-                v_flex()
-                    .id("right-navigation-views")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .gap_1()
-                    .items_center()
-                    .overflow_y_scroll()
-                    .children(
-                        choices
-                            .into_iter()
-                            .map(|choice| self.right_navigation_button(choice, cx)),
-                    ),
-            )
+            .child(views)
             .when(!notifications.is_empty(), |rail| {
                 rail.child(
                     h_flex()

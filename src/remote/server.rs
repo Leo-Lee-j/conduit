@@ -319,6 +319,10 @@ fn router(host: Host) -> Router {
         .route("/sessions", post(create))
         .route("/sessions/{session}", get(session))
         .route(
+            "/sessions/{session}/models",
+            get(models).patch(select_model),
+        )
+        .route(
             "/sessions/{session}/metadata",
             get(metadata).patch(patch_metadata),
         )
@@ -653,6 +657,13 @@ async fn metadata(
 ) -> Result<Response, Fault> {
     read(host, headers, Read::Metadata(session)).await
 }
+async fn models(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(session): Path<u64>,
+) -> Result<Response, Fault> {
+    read(host, headers, Read::Models(session)).await
+}
 async fn messages(
     State(host): State<Host>,
     headers: HeaderMap,
@@ -808,6 +819,41 @@ struct Create {
 #[serde(deny_unknown_fields)]
 struct Send {
     text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelSelection {
+    channel: crate::providers::ModelChannel,
+    model: Option<String>,
+}
+
+async fn select_model(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(session): Path<u64>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    let data: ModelSelection = decode(&headers, &body)?;
+    if data
+        .model
+        .as_ref()
+        .is_some_and(|model| model.is_empty() || model.len() > 512)
+    {
+        return Err(invalid());
+    }
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        &format!("model/{session}"),
+        &body,
+        Write::Model {
+            session,
+            version,
+            channel: data.channel,
+            model: data.model,
+        },
+    )
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111820" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon.png">
   <link rel="stylesheet" href="/app.css">
@@ -13,56 +13,59 @@
 </head>
 <body>
   <header class="masthead">
-    <a class="brand" href="/" aria-label="Conduit 首页"><img src="/icon.png" width="28" height="28" alt="">Conduit</a>
+    <a class="brand" href="/" aria-label="Conduit 首页"><img src="/icon.png" width="24" height="24" alt="">Conduit <span>远控</span></a>
     <span class="connection" id="connection" role="status">正在连接</span>
   </header>
+  <nav id="workspace-bar" class="workspace-bar" aria-label="工作空间" hidden><div id="workspace" class="workspace-tabs"></div></nav>
   <main>
     <p id="notice" class="notice" role="status" hidden></p>
     <section id="pairing" class="pairing" hidden>
-      <p class="eyebrow">桌面会话</p>
       <h1>连接电脑</h1>
-      <p class="muted">请在电脑的「设置 → 通用 → Web 远控」生成配对链接，然后在此浏览器打开。</p>
+      <p class="muted">点击电脑右侧手机图标生成配对链接，在此浏览器打开。一次配对即可访问所有工作空间。</p>
       <form id="pair-form" hidden>
         <label for="device">设备名称</label>
         <input id="device" maxlength="80" value="手机浏览器" required>
         <button class="primary">配对</button>
       </form>
     </section>
-    <section id="home" hidden>
+    <div id="home-slot" hidden><section id="home" hidden>
       <div class="heading">
-        <div><p class="eyebrow" id="workspace"></p><h1>会话</h1></div>
+        <div><h1 id="space-title">会话</h1><span id="session-count" class="muted"></span></div>
         <button class="primary new-session-button" id="new-session"><span aria-hidden="true">+</span>新建会话</button>
       </div>
-      <div class="list-heading"><h2>工作区会话</h2></div>
-      <nav class="tabs" aria-label="会话分类">
+      <div class="list-heading"><nav class="tabs" aria-label="会话分类">
         <button id="active-tab" aria-pressed="true">未归档</button>
         <button id="archived-tab" aria-pressed="false">已归档</button>
-      </nav>
+      </nav><span id="sync-time" class="muted" role="status"></span></div>
       <div id="sessions" class="sessions"></div>
       <button id="more-sessions" class="load" hidden>更多会话</button>
       <button id="logout" class="quiet logout">断开配对</button>
-    </section>
+    </section></div>
     <section id="chat" hidden>
       <div class="chat-header">
-        <button id="back" class="quiet back-button"><span aria-hidden="true">‹</span>会话</button>
-        <div class="chat-title"><h1 id="title"></h1><span id="state" class="muted"></span></div>
-        <button id="manage" class="quiet">管理</button>
+        <button id="back" class="quiet icon-button" aria-label="切换会话" aria-haspopup="dialog" title="切换会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <div class="chat-title"><span id="chat-workspace" class="sr-only"></span><h1 id="title"></h1><div class="run-status"><span id="state" role="status"></span><span id="activity" class="muted"></span><span id="elapsed" class="muted"></span></div></div>
+        <button id="manage" class="quiet icon-button" aria-label="管理会话" title="管理会话"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
       </div>
       <div id="messages-scroll" class="transcript" tabindex="0" aria-label="消息记录">
         <button id="older" class="load" hidden>更早消息</button>
         <div id="messages"></div>
       </div>
       <section id="approval" class="approval" aria-live="polite" hidden></section>
+      <div class="compose-panel"><div class="model-toolbar"><button id="choose-model" class="quiet" type="button" aria-haspopup="dialog">切换模型</button><span id="model-context" class="muted"></span><button id="stop" type="button" class="quiet danger" hidden>停止本轮</button></div>
       <form id="composer">
         <label for="draft" class="sr-only">消息</label>
-        <textarea id="draft" rows="2" placeholder="发送消息到电脑…"></textarea>
-        <div class="compose-actions"><span id="hint" class="muted" role="status"></span>
-          <button id="stop" type="button" class="danger" hidden>停止本轮</button>
-          <button id="send" class="primary">发送</button>
-        </div>
+        <textarea id="draft" rows="1" placeholder="继续这段会话…"></textarea>
+        <button id="send" class="primary icon-button" aria-label="发送消息" title="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </form>
+      <span id="hint" class="compose-hint muted" role="status"></span></div>
     </section>
   </main>
+  <dialog id="session-dialog" class="session-drawer" aria-label="切换会话">
+    <div class="drawer-heading"><h2>切换会话</h2><button type="button" data-close class="quiet icon-button" aria-label="关闭会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <nav class="workspace-bar" aria-label="工作空间"><div id="drawer-workspace" class="workspace-tabs"></div></nav>
+    <div id="session-dialog-body"></div>
+  </dialog>
   <dialog id="create-dialog">
     <form id="create-form">
       <h2>新建会话</h2>
@@ -79,6 +82,16 @@
       <label class="check"><input type="checkbox" id="pinned">置顶</label>
       <label class="check"><input type="checkbox" id="archived">归档</label>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="model-dialog">
+    <form id="model-form">
+      <h2>切换模型</h2>
+      <p class="muted">使用电脑上已配置的模型。保存后从下一条消息生效。</p>
+      <label for="model-channel">服务</label><select id="model-channel" required></select>
+      <label for="model-name">模型</label><select id="model-name"></select>
+      <p id="model-hint" class="muted" role="status"></p>
+      <div class="dialog-actions"><button type="button" data-close>返回</button><button id="model-save" class="primary">保存</button></div>
     </form>
   </dialog>
 </body>

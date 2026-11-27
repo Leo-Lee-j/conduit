@@ -5,34 +5,50 @@ use crate::{
     persistence::SaveReceipt,
     remote::{self, ApprovalAction, Fault, Host, Read, Reply, Request, Write},
 };
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem};
+use gpui_kit::component::{
+    setting::{SettingField, SettingGroup, SettingItem},
+    tag::Tag,
+    tooltip::Tooltip,
+};
 use serde_json::{Value, json};
+mod activity;
+mod tailscale;
 
 #[derive(Default)]
 pub(super) struct RemoteUi {
     server: Option<Serving>,
     pending: Vec<PendingSave>,
     error: Option<String>,
+    activity: HashMap<String, remote::activity::Observation>,
+    activity_interests: HashMap<String, Instant>,
+    activity_reader: Option<remote::activity::Reader>,
+    activity_pending: bool,
+    activity_checked: Option<Instant>,
+    tailscale_task: Option<remote::tailscale::Task>,
+    tailscale_probe: Option<remote::tailscale::Probe>,
+    tailscale_status: Option<String>,
+    tailscale_authorization: Option<String>,
+    advanced: bool,
 }
 
 struct Serving {
     host: Host,
-    workspace: PathBuf,
     revision: u64,
     last_publish: Instant,
 }
 
 impl RemoteUi {
     pub(super) fn stop(&mut self) {
+        self.tailscale_task = None;
         if let Some(server) = self.server.take() {
             server.host.stop();
         }
     }
 
-    pub(super) fn applies_to(&self, path: &Path) -> bool {
-        self.server
-            .as_ref()
-            .is_some_and(|server| server.workspace == path)
+    pub(super) fn workspaces_changed(&self) {
+        if let Some(server) = &self.server {
+            server.host.changed();
+        }
     }
 }
 
@@ -76,14 +92,22 @@ struct MetadataBefore {
     title: String,
     pinned: bool,
     archived: bool,
+    restored_at: Option<u64>,
 }
 
-impl From<&SessionRecord> for MetadataBefore {
-    fn from(session: &SessionRecord) -> Self {
+struct RemoteModelChoices {
+    channel: ModelChannel,
+    label: String,
+    models: Vec<models::ModelOption>,
+}
+
+impl MetadataBefore {
+    fn new(session: &SessionRecord, restored_at: Option<u64>) -> Self {
         Self {
             title: session.title.clone(),
             pinned: session.pinned,
             archived: session.archived,
+            restored_at,
         }
     }
 }
@@ -95,15 +119,21 @@ enum SavedChange {
     },
     Metadata {
         id: u64,
+        revision: u64,
         before: MetadataBefore,
         applied: MetadataBefore,
+    },
+    Model {
+        id: u64,
+        before: ComposerSelection,
+        applied: String,
     },
 }
 
 impl SavedChange {
     fn id(&self) -> u64 {
         match self {
-            Self::Created { id, .. } | Self::Metadata { id, .. } => *id,
+            Self::Created { id, .. } | Self::Metadata { id, .. } | Self::Model { id, .. } => *id,
         }
     }
 }
@@ -123,11 +153,114 @@ fn metadata_version(host: &Host, session: &SessionRecord) -> String {
     version(host, session.id, hash.finish())
 }
 
+fn workspace_id(host: &Host, path: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    (host.epoch(), path).hash(&mut hash);
+    format!("{}-{:016x}", host.epoch(), hash.finish())
+}
+
+fn model_fingerprint(session: &SessionRecord) -> String {
+    serde_json::to_string(&(
+        session.provider,
+        &session.channel,
+        &session.model,
+        session.reasoning_effort,
+        &session.opencode,
+    ))
+    .expect("model selection is serializable")
+}
+
+fn model_version(host: &Host, session: &SessionRecord) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    model_fingerprint(session).hash(&mut hash);
+    version(host, session.id, hash.finish())
+}
+
 fn shortened(text: &str, length: usize) -> (&str, bool) {
     if text.len() <= length {
         return (text, false);
     }
     (&text[..text.floor_char_boundary(length)], true)
+}
+
+fn remote_dialog_title() -> Div {
+    h_flex()
+        .gap_2()
+        .child(conduit::i18n::text("remote.title"))
+        .child(
+            div()
+                .id("remote-help")
+                .debug_selector(|| "remote-help".into())
+                .tab_index(0)
+                .role(Role::Group)
+                .aria_label(conduit::i18n::text("remote.help"))
+                .size(px(22.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_default()
+                .focus_visible(|hint| hint.bg(rgb(palette().surface_hover)))
+                .tooltip(|window, cx| {
+                    Tooltip::element(|window, _| {
+                        v_flex()
+                            .id("remote-help-content")
+                            .debug_selector(|| "remote-help-content".into())
+                            .w(px(400.).min((window.viewport_size().width - px(80.)).max(px(0.))))
+                            .max_h((window.viewport_size().height - px(80.)).max(px(0.)))
+                            .overflow_y_scroll()
+                            .py_1()
+                            .gap_2()
+                            .text_size(ui_text_size(12.))
+                            .font_normal()
+                            .line_height(relative(1.5))
+                            .whitespace_normal()
+                            .child(conduit::i18n::text("remote.help_lan"))
+                            .child(conduit::i18n::text("remote.help_tailscale"))
+                            .child(conduit::i18n::text("remote.help_origin"))
+                            .child(conduit::i18n::text("remote.help_pair"))
+                            .child(conduit::i18n::text("remote.scope"))
+                    })
+                    .build(window, cx)
+                })
+                .child(
+                    Icon::new(FullIconName::CircleAlert)
+                        .size(px(16.))
+                        .text_color(rgb(palette().muted)),
+                ),
+        )
+}
+
+fn remote_workspace_tag() -> Div {
+    h_flex()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(palette().muted))
+                .child(conduit::i18n::text("remote.workspace")),
+        )
+        .child(
+            div()
+                .id("remote-workspace-tag")
+                .debug_selector(|| "remote-workspace-tag".into())
+                .min_w_0()
+                .max_w(px(300.))
+                .tooltip(move |window, cx| {
+                    Tooltip::element(move |_, _| {
+                        div()
+                            .max_w(px(400.))
+                            .whitespace_normal()
+                            .child(conduit::i18n::text("remote.scope"))
+                    })
+                    .build(window, cx)
+                })
+                .child(Tag::secondary().child(conduit::i18n::text("remote.all_workspaces"))),
+        )
 }
 
 impl ConduitApp {
@@ -141,36 +274,24 @@ impl ConduitApp {
 
     pub(super) fn remote_start(
         &mut self,
-        workspace: PathBuf,
         origin: &str,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
-        self.remote_start_with(workspace, || Host::start(origin), cx)
+        self.remote_start_with(|| Host::start(origin), cx)
     }
 
-    pub(super) fn remote_start_lan(
-        &mut self,
-        workspace: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> std::io::Result<()> {
-        self.remote_start_with(workspace, Host::start_lan, cx)
+    pub(super) fn remote_start_lan(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+        self.remote_start_with(Host::start_lan, cx)
     }
 
     fn remote_start_with(
         &mut self,
-        workspace: PathBuf,
         start: impl FnOnce() -> std::io::Result<(Host, async_channel::Receiver<Request>)>,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
-        if !self.remote_writable()
-            || !self
-                .store
-                .workspaces
-                .iter()
-                .any(|item| item.path == workspace)
-        {
+        if !self.remote_writable() {
             return Err(std::io::Error::other(
-                "Select a workspace and wait for the desktop to finish loading.",
+                "Wait for the desktop to finish loading.",
             ));
         }
         if self
@@ -186,7 +307,6 @@ impl ConduitApp {
         let (host, requests) = start()?;
         self.remote.server = Some(Serving {
             host: host.clone(),
-            workspace,
             revision: self.session_control.global_revision,
             last_publish: Instant::now(),
         });
@@ -205,17 +325,11 @@ impl ConduitApp {
     }
 
     fn remote_request(&mut self, host: &Host, request: Request, cx: &mut Context<Self>) {
-        let index = self
+        let active = self
             .remote
             .server
             .as_ref()
-            .filter(|server| server.host.epoch() == host.epoch())
-            .and_then(|server| {
-                self.store
-                    .workspaces
-                    .iter()
-                    .position(|item| item.path == server.workspace)
-            });
+            .is_some_and(|server| server.host.epoch() == host.epoch() && server.host.active());
         match request {
             Request::Read {
                 device,
@@ -225,25 +339,22 @@ impl ConduitApp {
                 if reply.is_closed() {
                     return;
                 }
-                let _ = reply.send(
-                    index
-                        .filter(|_| host.authorized(&device))
-                        .ok_or_else(Fault::unavailable)
-                        .and_then(|index| self.remote_read(host, index, query, cx)),
-                );
+                let _ = reply.send(if active && host.authorized(&device) {
+                    self.remote_read(host, query, cx)
+                } else {
+                    Err(Fault::unavailable())
+                });
             }
             Request::Write {
                 device,
                 operation,
                 command,
             } => {
-                let Some(index) =
-                    index.filter(|_| self.remote_writable() && host.can_apply(&device, &operation))
-                else {
+                if !active || !self.remote_writable() || !host.can_apply(&device, &operation) {
                     host.complete(&operation, Err(Fault::unavailable()));
                     return;
-                };
-                match self.remote_write(host, index, &operation, command, cx) {
+                }
+                match self.remote_write(host, &operation, command, cx) {
                     Ok(Some(result)) => host.complete(&operation, Ok(result)),
                     Ok(None) => {}
                     Err(error) => host.complete(&operation, Err(error)),
@@ -252,37 +363,33 @@ impl ConduitApp {
         }
     }
 
-    fn remote_read(
-        &mut self,
-        host: &Host,
-        index: usize,
-        query: Read,
-        cx: &mut Context<Self>,
-    ) -> Reply {
-        let workspace = &self.store.workspaces[index];
+    fn remote_read(&mut self, host: &Host, query: Read, cx: &mut Context<Self>) -> Reply {
+        self.watch_remote_activity(host, &query, cx);
         match query {
             Read::System => Ok(
                 json!({"api_version": "v1", "host_epoch": host.epoch(), "server_time": remote::now(),
-                "writable": self.remote_writable(), "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
+                "writable": self.remote_writable(), "scope": "all_workspaces", "desktop_pid": std::process::id(),
+                "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
+                "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
             Read::Workspaces { offset } => {
-                let items = if offset == 0 {
-                    vec![
-                        json!({"id": host.epoch(), "name": workspace.name(), "session_count": workspace.visible_sessions().count()}),
-                    ]
-                } else {
-                    Vec::new()
-                };
-                Ok(json!({"items": items, "next_cursor": null}))
+                let items: Vec<_> = self.store.workspaces.iter().skip(offset).take(remote::PAGE_SIZE)
+                    .map(|workspace| json!({"id": workspace_id(host, &workspace.path), "name": workspace.name(),
+                        "session_count": workspace.visible_sessions().count(),
+                        "running_count": workspace.visible_sessions().filter(|session| self.session_busy(session.id) || self.remote_external_state(session) == Some("external_running")).count()}))
+                    .collect();
+                let next = offset.saturating_add(items.len());
+                Ok(
+                    json!({"items": items, "next_cursor": (next < self.store.workspaces.len()).then(|| next.to_string())}),
+                )
             }
             Read::Sessions {
                 workspace: id,
                 archived,
                 offset,
             } => {
-                if id != host.epoch() {
-                    return Err(Fault::missing());
-                }
+                let index = self.remote_workspace(host, &id)?;
+                let workspace = &self.store.workspaces[index];
                 let mut sessions: Vec<_> = workspace
                     .visible_sessions()
                     .filter(|session| session.archived == archived)
@@ -301,9 +408,10 @@ impl ConduitApp {
                     json!({"items": items, "next_cursor": (next < sessions.len()).then(|| next.to_string())}),
                 )
             }
-            Read::Session(id) => Ok(self.remote_session(host, self.remote_target(index, id)?)),
+            Read::Session(id) => Ok(self.remote_session(host, self.remote_target(id)?)),
+            Read::Models(id) => self.remote_models(host, id),
             Read::Metadata(id) => {
-                let session = self.remote_target(index, id)?;
+                let session = self.remote_target(id)?;
                 let version = metadata_version(host, session);
                 Ok(
                     json!({"session_id": id.to_string(), "version": version, "title": shortened(&session.title, 512).0,
@@ -311,7 +419,7 @@ impl ConduitApp {
                 )
             }
             Read::Approvals(id) => {
-                self.remote_target(index, id)?;
+                self.remote_target(id)?;
                 let approvals = self
                     .session_control
                     .runs
@@ -322,7 +430,8 @@ impl ConduitApp {
                             .front()
                             .map(|approval| {
                                 let questions = approval.questions();
-                                let supported = remote_question_supported(approval);
+                                let supported = !approval.is_user_input()
+                                    || remote_question_supported(approval);
                                 let ticket = approval.id.clone();
                                 json!({
                                     "id": ticket,
@@ -356,7 +465,7 @@ impl ConduitApp {
                 session: id,
                 before,
             } => {
-                let session = self.remote_target(index, id)?;
+                let session = self.remote_target(id)?;
                 if !session.transcript.loaded {
                     if self.transcripts.errors.contains_key(&id) {
                         return Ok(
@@ -399,10 +508,84 @@ impl ConduitApp {
         }
     }
 
-    fn remote_target(&self, workspace: usize, id: u64) -> Result<&SessionRecord, Fault> {
+    fn remote_workspace(&self, host: &Host, id: &str) -> Result<usize, Fault> {
+        self.store
+            .workspaces
+            .iter()
+            .position(|workspace| workspace_id(host, &workspace.path) == id)
+            .ok_or_else(Fault::missing)
+    }
+
+    fn remote_model_choices(&self, id: u64) -> Result<Vec<RemoteModelChoices>, Fault> {
+        let session = self.remote_target(id)?;
+        let engine = session.provider;
+        let binding = self
+            .composer_binding_for_session(id, self.input.clone())
+            .ok_or_else(Fault::missing)?;
+        let mut channels = vec![ModelChannel::Cli];
+        if engine.descriptor().capabilities.model_services {
+            channels.extend(
+                self.store
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.engine == engine)
+                    .map(|provider| ModelChannel::Provider(provider.id.clone())),
+            );
+        }
+        if !channels.contains(&session.channel) {
+            channels.push(session.channel.clone());
+        }
+        Ok(channels
+            .into_iter()
+            .map(|channel| {
+                let (_, mut models) = self.composer_channel_models(&binding, engine, &channel);
+                if channel == ModelChannel::Cli
+                    && models.is_empty()
+                    && matches!(
+                        engine,
+                        Provider::OpenCode | Provider::Qoder | Provider::Gemini
+                    )
+                {
+                    models = self
+                        .native_model_preferences(engine)
+                        .merge(&session.opencode.models(), false);
+                }
+                if channel == session.channel
+                    && let Some(id) = &session.model
+                {
+                    models::push_model(
+                        &mut models,
+                        id,
+                        id,
+                        conduit::i18n::text_static("model_picker.current_session_model"),
+                    );
+                }
+                RemoteModelChoices {
+                    label: self.channel_label(engine, &channel),
+                    channel,
+                    models,
+                }
+            })
+            .collect())
+    }
+
+    fn remote_models(&self, host: &Host, id: u64) -> Reply {
+        let choices = self.remote_model_choices(id)?;
+        let session = self.remote_target(id)?;
+        Ok(
+            json!({"session_id": id.to_string(), "version": model_version(host, session),
+            "engine": engine_id(session.provider), "channel": session.channel, "model": session.model,
+            "can_change": self.remote_writable() && !self.session_busy(id) && !self.remote_external_blocked(id)
+                && !self.queued_messages.contains_key(&id) && !self.session_control.queue_saves.contains_key(&id)
+                && !self.remote.pending.iter().any(|pending| pending.change.id() == id),
+            "channels": choices.into_iter().map(|choice| json!({"id": choice.channel, "name": choice.label,
+                "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
+        )
+    }
+
+    fn remote_target(&self, id: u64) -> Result<&SessionRecord, Fault> {
         self.session_control
             .locate(&self.store.workspaces, id)
-            .filter(|(index, _)| *index == workspace)
             .map(|(index, row)| &self.store.workspaces[index].sessions[row])
             .filter(|session| !session.is_subagent)
             .ok_or_else(Fault::missing)
@@ -430,34 +613,106 @@ impl ConduitApp {
         } else if self.session_busy(id) {
             "busy"
         } else {
-            "idle"
+            self.remote_external_state(session).unwrap_or("idle")
         };
-        json!({"id": id.to_string(), "workspace_id": host.epoch(), "title": shortened(&session.title, 512).0,
+        let workspace = self
+            .session_control
+            .locate(&self.store.workspaces, id)
+            .map(|(index, _)| workspace_id(host, &self.store.workspaces[index].path));
+        json!({"id": id.to_string(), "workspace_id": workspace, "title": shortened(&session.title, 512).0,
             "version": version(host, id, self.session_control.revision(id)), "engine": engine_id(session.provider),
             "archived": session.archived, "pinned": session.pinned, "state": state,
+            "runtime_source": if active.is_none() && state != "busy" && self.remote_external_state(session).is_some() {"native_history"} else {"desktop"},
+            "native_id": session.native_id,
+            "model": session.model, "channel": self.channel_label(session.provider, &session.channel),
+            "activity": active.map(|run| shortened(&run.activity_label(), 512).0.to_owned()),
+            "elapsed_seconds": active.map(|run| run.turn_started.elapsed().as_secs()).or_else(||
+                (state == "external_running").then(|| session.native_id.as_ref().and_then(|id| self.remote.activity.get(id))
+                    .and_then(|observation| observation.started_at).map(|start| remote::now().saturating_sub(start))).flatten()), "observed_at": remote::now(),
             "run_id": active.map(|run| &run.usage_key), "queued": self.queued_messages.contains_key(&id) || self.session_control.queue_saves.contains_key(&id)})
     }
 
     fn remote_write(
         &mut self,
         host: &Host,
-        index: usize,
         operation: &str,
         command: Write,
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
-            Write::Create { workspace, engine } => {
-                if workspace != host.epoch() {
-                    return Err(Fault::missing());
+            Write::Model {
+                session: id,
+                version: expected,
+                channel,
+                model,
+            } => {
+                let session = self.remote_target(id)?;
+                if expected != model_version(host, session) {
+                    return Err(stale());
                 }
+                if self.session_busy(id)
+                    || self.remote_external_blocked(id)
+                    || self.queued_messages.contains_key(&id)
+                    || self.session_control.queue_saves.contains_key(&id)
+                    || self
+                        .remote
+                        .pending
+                        .iter()
+                        .any(|pending| pending.change.id() == id)
+                {
+                    return Err(Fault::conflict(
+                        "Wait for the current turn and pending messages to finish before changing the model.",
+                    ));
+                }
+                let choices = self.remote_model_choices(id)?;
+                if self.channel_route(session.provider, &channel).is_err()
+                    || !choices.iter().any(|choice| {
+                        choice.channel == channel
+                            && model.as_ref().is_none_or(|id| {
+                                choice.models.iter().any(|option| &option.id == id)
+                            })
+                    })
+                {
+                    return Err(Fault::new(
+                        422,
+                        "unknown_model",
+                        "Select a model and service configured on the desktop.",
+                    ));
+                }
+                let before = ComposerSelection::from_session(session);
+                let mut selection = before.clone();
+                if selection.channel != channel {
+                    selection.opencode = Default::default();
+                }
+                selection.channel = channel;
+                selection.set_model(model);
+                selection.effort = self
+                    .reasoning_capabilities(&selection)
+                    .constrain(selection.effort);
+                selection.apply(self.session_mut(id).ok_or_else(Fault::missing)?);
+                let applied = model_fingerprint(self.session(id).expect("model target checked"));
+                self.session_control.changed(id);
+                self.remote_save(
+                    host,
+                    operation,
+                    SavedChange::Model {
+                        id,
+                        before,
+                        applied,
+                    },
+                    cx,
+                )?;
+                cx.notify();
+            }
+            Write::Create { workspace, engine } => {
+                let index = self.remote_workspace(host, &workspace)?;
                 let provider = Provider::ALL
                     .into_iter()
                     .find(|provider| engine_id(*provider) == engine)
                     .ok_or_else(|| {
                         Fault::new(422, "unknown_engine", "Select an available engine.")
                     })?;
-                let session = self.prepare_session_with_defaults(provider, false);
+                let session = self.prepare_workspace_session(index, provider, false);
                 let id = session.id;
                 self.next_id = self.next_id.max(id + 1);
                 self.store.workspaces[index].sessions.insert(0, session);
@@ -480,7 +735,7 @@ impl ConduitApp {
                 version: expected,
                 text,
             } => {
-                let session = self.remote_target(index, id)?;
+                let session = self.remote_target(id)?;
                 let provider = session.provider;
                 if expected != version(host, id, self.session_control.revision(id)) {
                     return Err(stale());
@@ -499,6 +754,7 @@ impl ConduitApp {
                     return Err(Fault::conflict("The desktop is still saving this session."));
                 }
                 if self.session_busy(id)
+                    || self.remote_external_blocked(id)
                     || self.queued_messages.contains_key(&id)
                     || self.session_control.queue_saves.contains_key(&id)
                 {
@@ -506,6 +762,10 @@ impl ConduitApp {
                         "The session is running or has a queued desktop message.",
                     ));
                 }
+                let (index, _) = self
+                    .session_control
+                    .locate(&self.store.workspaces, id)
+                    .ok_or_else(Fault::missing)?;
                 if let Err(error) = self.start_turn(index, Some(id), provider, text, true, cx) {
                     self.notify_feedback(
                         NoticeSource::Session,
@@ -540,7 +800,7 @@ impl ConduitApp {
                 cx.notify();
             }
             Write::Cancel { session: id, run } => {
-                self.remote_target(index, id)?;
+                self.remote_target(id)?;
                 let current = self
                     .session_control
                     .runs
@@ -565,7 +825,7 @@ impl ConduitApp {
                 ticket,
                 action,
             } => {
-                self.remote_target(index, id)?;
+                self.remote_target(id)?;
                 let Some(run) = self
                     .session_control
                     .runs
@@ -637,7 +897,7 @@ impl ConduitApp {
                 version: expected,
                 patch,
             } => {
-                let session = self.remote_target(index, id)?;
+                let session = self.remote_target(id)?;
                 if expected != metadata_version(host, session) {
                     return Err(stale());
                 }
@@ -665,7 +925,10 @@ impl ConduitApp {
                         "Enter a single-line title of up to 80 characters or change a session option.",
                     ));
                 }
-                let before = MetadataBefore::from(session);
+                let before = MetadataBefore::new(
+                    session,
+                    self.store.ui.auto_archive.restored_at.get(&id).copied(),
+                );
                 if let Some(title) = title {
                     self.set_session_title(id, title);
                 }
@@ -677,13 +940,30 @@ impl ConduitApp {
                         session.archived = archived;
                     }
                 }
-                let applied =
-                    MetadataBefore::from(self.session(id).expect("checked metadata target"));
+                if let Some(archived) = patch
+                    .archived
+                    .filter(|archived| *archived != before.archived)
+                {
+                    if archived {
+                        self.store.ui.auto_archive.restored_at.remove(&id);
+                    } else {
+                        self.store
+                            .ui
+                            .auto_archive
+                            .restored_at
+                            .insert(id, unix_now());
+                    }
+                }
+                let applied = MetadataBefore::new(
+                    self.session(id).expect("checked metadata target"),
+                    self.store.ui.auto_archive.restored_at.get(&id).copied(),
+                );
                 self.remote_save(
                     host,
                     operation,
                     SavedChange::Metadata {
                         id,
+                        revision: self.session_control.revision(id),
                         before,
                         applied,
                     },
@@ -721,6 +1001,19 @@ impl ConduitApp {
 
     fn rollback_remote_change(&mut self, change: SavedChange, cx: &mut Context<Self>) {
         match change {
+            SavedChange::Model {
+                id,
+                before,
+                applied,
+            } => {
+                if !self.session_busy(id)
+                    && let Some(session) = self.session_mut(id)
+                    && model_fingerprint(session) == applied
+                {
+                    before.apply(session);
+                    self.session_control.changed(id);
+                }
+            }
             SavedChange::Created { id, revision } => {
                 if let Some((index, row)) = self.session_control.locate(&self.store.workspaces, id)
                     && self.session_control.revision(id) == revision
@@ -736,9 +1029,17 @@ impl ConduitApp {
             }
             SavedChange::Metadata {
                 id,
+                revision,
                 before,
                 applied,
             } => {
+                // Revisions also catch archive/restore toggles within the same second.
+                let restore_archive = self.session_control.revision(id) == revision
+                    && self.session(id).is_some_and(|session| {
+                        session.archived == applied.archived
+                            && self.store.ui.auto_archive.restored_at.get(&id).copied()
+                                == applied.restored_at
+                    });
                 if let Some(session) = self.session_mut(id) {
                     if session.title == applied.title {
                         session.title = before.title;
@@ -746,8 +1047,19 @@ impl ConduitApp {
                     if session.pinned == applied.pinned {
                         session.pinned = before.pinned;
                     }
-                    if session.archived == applied.archived {
+                    if restore_archive {
                         session.archived = before.archived;
+                    }
+                }
+                if restore_archive {
+                    if let Some(restored_at) = before.restored_at {
+                        self.store
+                            .ui
+                            .auto_archive
+                            .restored_at
+                            .insert(id, restored_at);
+                    } else {
+                        self.store.ui.auto_archive.restored_at.remove(&id);
                     }
                 }
             }
@@ -757,6 +1069,8 @@ impl ConduitApp {
     }
 
     pub(super) fn poll_remote(&mut self, cx: &mut Context<Self>) {
+        self.poll_remote_tailscale(cx);
+        self.poll_remote_activity(cx);
         let mut index = 0;
         while index < self.remote.pending.len() {
             let Some(result) = self.remote.pending[index].receipt.poll() else {
@@ -776,8 +1090,9 @@ impl ConduitApp {
         if let Some(server) = &mut self.remote.server {
             let revision = self.session_control.global_revision;
             // Coalesce token updates and publish after the desktop merges runtime events.
-            if revision != server.revision
-                && server.last_publish.elapsed() >= Duration::from_millis(250)
+            if (revision != server.revision
+                && server.last_publish.elapsed() >= Duration::from_millis(250))
+                || server.last_publish.elapsed() >= Duration::from_secs(2)
             {
                 server.revision = revision;
                 server.last_publish = Instant::now();
@@ -788,6 +1103,30 @@ impl ConduitApp {
 
     fn remote_settings_text(&self, label: &str) -> String {
         conduit::i18n::text(&format!("remote.{label}"))
+    }
+
+    pub(super) fn remote_navigation_button(&self, cx: &mut Context<Self>) -> Button {
+        let active = self
+            .remote
+            .server
+            .as_ref()
+            .is_some_and(|server| server.host.active());
+        Button::new("navigation-remote")
+            .debug_selector(|| "navigation-remote".into())
+            .ghost()
+            .small()
+            .compact()
+            .focus_ring(true)
+            .w(px(32.))
+            .h(px(32.))
+            .flex_shrink_0()
+            .icon(FullIconName::Smartphone)
+            .selected(active)
+            .tooltip(self.remote_settings_text("title"))
+            .accessibility_label(self.remote_settings_text("title"))
+            .disabled(!active && !self.remote_writable())
+            .cursor_pointer()
+            .on_click(cx.listener(|app, _, window, cx| app.remote_setup_dialog(window, cx)))
     }
 
     pub(super) fn remote_settings_section(
@@ -806,11 +1145,7 @@ impl ConduitApp {
                 format!(
                     "{} · {}",
                     server.host.origin(),
-                    server
-                        .workspace
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
+                    self.remote_settings_text("all_workspaces")
                 )
             } else {
                 self.remote_settings_text("off")
@@ -819,7 +1154,7 @@ impl ConduitApp {
         let setup = self.remote_settings_text("tailscale_setup");
         let stop = self.remote_settings_text("stop");
         let copy = self.remote_settings_text("copy_pair");
-        let ready = self.selected_workspace.is_some() && !disabled && self.remote_writable();
+        let ready = !disabled && self.remote_writable();
         settings::settings_section(self.remote_settings_text("title")).items(vec![
             SettingItem::new(
                 self.remote_settings_text("status"),
@@ -881,83 +1216,6 @@ impl ConduitApp {
             Err(error) => error.to_string(),
         });
         cx.notify();
-    }
-
-    fn remote_setup_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self
-            .selected_workspace
-            .and_then(|index| self.store.workspaces.get(index))
-            .map(|workspace| workspace.path.clone())
-        else {
-            return;
-        };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://desktop.example.ts.net"));
-        let view = cx.entity();
-        let title = self.remote_settings_text("title");
-        let setup = self.remote_settings_text("setup");
-        let lan_setup = self.remote_settings_text("lan_setup");
-        let lan_hint = self.remote_settings_text("lan_hint");
-        let hint = self.remote_settings_text("hint");
-        window.open_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            let input = input.clone();
-            let workspace = workspace.clone();
-            let lan_view = view.clone();
-            let lan_workspace = workspace.clone();
-            dialog.w(px(440.)).title(title.clone()).child(
-                v_flex()
-                    .gap_3()
-                    .child(hint.clone())
-                    .child(Input::new(&input))
-                    .child(lan_hint.clone())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("remote-enable-lan")
-                                    .primary()
-                                    .label(lan_setup.clone())
-                                    .on_click(move |_, window, cx| {
-                                        lan_view.update(cx, |app, cx| {
-                                            match app.remote_start_lan(lan_workspace.clone(), cx) {
-                                                Ok(()) => app.copy_remote_pair(cx),
-                                                Err(error) => {
-                                                    app.remote.error = Some(error.to_string());
-                                                    cx.notify();
-                                                }
-                                            }
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
-                            )
-                            .child(Button::new("remote-enable").label(setup.clone()).on_click(
-                                move |_, window, cx| {
-                                    let origin = input.read(cx).value().trim().to_owned();
-                                    if origin.is_empty() {
-                                        view.update(cx, |app, cx| {
-                                            app.remote.error = Some(
-                                                app.remote_settings_text("tailscale_required"),
-                                            );
-                                            cx.notify();
-                                        });
-                                        return;
-                                    }
-                                    view.update(cx, |app, cx| {
-                                        match app.remote_start(workspace.clone(), &origin, cx) {
-                                            Ok(()) => app.copy_remote_pair(cx),
-                                            Err(error) => {
-                                                app.remote.error = Some(error.to_string());
-                                                cx.notify();
-                                            }
-                                        }
-                                    });
-                                    window.close_dialog(cx);
-                                },
-                            )),
-                    ),
-            )
-        });
     }
 }
 
@@ -1118,6 +1376,10 @@ fn stale() -> Fault {
     )
 }
 #[cfg(all(test, feature = "ui-tests"))]
+#[path = "remote/coverage.rs"]
+mod coverage;
+
+#[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::{
         Host, Read, Write, metadata_version, remote_question_supported, valid_remote_answers,
@@ -1207,12 +1469,11 @@ mod tests {
                     allow_once: true,
                     kind: ApprovalKind::QoderUserInput,
                 });
-                let visible = app.remote_read(&host, 0, Read::Approvals(1), cx).unwrap();
+                let visible = app.remote_read(&host, Read::Approvals(1), cx).unwrap();
                 assert_eq!(visible["items"][0]["id"], "question-1");
                 assert_eq!(visible["items"][0]["questions"][0]["options"].as_array().unwrap().len(), 2);
                 let invalid = app.remote_write(
                     &host,
-                    0,
                     "invalid-answer",
                     Write::Approval {
                         session: 1,
@@ -1228,7 +1489,6 @@ mod tests {
                 assert!(!app.session_control.runs[&1].approvals.is_submitted("question-1"));
                 app.remote_write(
                     &host,
-                    0,
                     "valid-answer",
                     Write::Approval {
                         session: 1,
@@ -1247,7 +1507,6 @@ mod tests {
                 assert_eq!(answers["plan"], vec!["A"]);
                 let stale = app.remote_write(
                     &host,
-                    0,
                     "stale-answer",
                     Write::Approval {
                         session: 1,
@@ -1299,9 +1558,13 @@ mod tests {
                         allow_once: true,
                         kind: ApprovalKind::Command,
                     });
+                let visible = app.remote_read(&host, Read::Approvals(1), cx).unwrap();
+                assert_eq!(visible["items"][0]["kind"], "decision");
+                assert_eq!(visible["items"][0]["supported"], true);
+                assert_eq!(visible["items"][0]["allow_once"], true);
+                assert_eq!(visible["items"][0]["questions"], serde_json::json!([]));
                 app.remote_write(
                     &host,
-                    0,
                     "approve-current-run",
                     Write::Approval {
                         session: 1,
@@ -1316,7 +1579,6 @@ mod tests {
                 let duplicate = app
                     .remote_write(
                         &host,
-                        0,
                         "approve-twice",
                         Write::Approval {
                             session: 1,
@@ -1331,7 +1593,6 @@ mod tests {
                 let stale = app
                     .remote_write(
                         &host,
-                        0,
                         "approve-old-run",
                         Write::Approval {
                             session: 1,
@@ -1350,6 +1611,262 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn remote_rail_opens_setup_and_manages_active_access_without_a_selected_workspace(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, px, size};
+        fn draw(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        }
+        fn click(cx: &mut VisualTestContext, selector: &'static str) {
+            let point = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = fixture(cx, "remote-rail");
+        let (task, tailscale_events) = remote::tailscale::Task::pending(false);
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.startup = None;
+                app.writable = true;
+                app.remote.tailscale_task = Some(task);
+                cx.notify();
+            })
+        });
+        for (width, height) in [(1200., 800.), (850., 500.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            draw(cx);
+            let rail = cx.debug_bounds("right-navigation-rail").unwrap();
+            let button = cx.debug_bounds("navigation-remote").unwrap();
+            assert!(button.left() >= rail.left() && button.right() <= rail.right());
+            assert!(button.top() >= rail.top() && button.bottom() <= rail.bottom());
+        }
+        click(cx, "navigation-remote");
+        assert!(cx.debug_bounds("remote-workspace-tag").is_some());
+        assert!(cx.debug_bounds("remote-auto-enable").is_some());
+        assert!(cx.debug_bounds("remote-instance").is_some());
+        tailscale_events
+            .send(remote::tailscale::Event::Finished(Ok(
+                remote::tailscale::Probe {
+                    origin: "https://desktop.example.ts.net".into(),
+                    serving: true,
+                },
+            )))
+            .unwrap();
+        cx.update(|_, cx| app.update(cx, |app, cx| app.poll_remote_tailscale(cx)));
+        draw(cx);
+        let help = cx.debug_bounds("remote-help").unwrap();
+        cx.simulate_mouse_move(help.center(), None, Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        let tutorial = cx.debug_bounds("remote-help-content").unwrap();
+        assert!(tutorial.left() >= px(0.) && tutorial.right() <= px(850.));
+        assert!(tutorial.top() >= px(0.) && tutorial.bottom() <= px(500.));
+        assert!(cx.debug_bounds("remote-enable-lan").is_some());
+        cx.simulate_resize(size(px(850.), px(800.)));
+        draw(cx);
+        click(cx, "remote-advanced");
+        let setup = cx.debug_bounds("remote-enable").unwrap();
+        assert!(
+            setup.top() >= px(0.) && setup.bottom() <= px(800.),
+            "setup bounds: {setup:?}"
+        );
+        click(cx, "remote-enable");
+        cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            assert_eq!(
+                app.read(cx).remote.error.as_deref(),
+                Some(conduit::i18n::text("remote.tailscale_required").as_str())
+            );
+        });
+        click(cx, "remote-origin");
+        cx.simulate_input("https://desktop.example.ts.net");
+        draw(cx);
+        click(cx, "remote-enable");
+        assert!(cx.debug_bounds("remote-stop").is_some());
+        assert!(cx.debug_bounds("remote-help").is_some());
+        let tag = cx.debug_bounds("remote-workspace-tag").unwrap();
+        let address = cx.debug_bounds("remote-address").unwrap();
+        assert!(tag.bottom() <= address.top());
+        cx.update(|window, cx| {
+            assert!(app.read(cx).remote.server.as_ref().unwrap().host.active());
+            window.close_all_dialogs(cx);
+            app.update(cx, |app, cx| {
+                app.remote.error = None;
+                app.selected_workspace = None;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        click(cx, "navigation-remote");
+        assert!(cx.debug_bounds("remote-stop").is_some());
+        click(cx, "remote-pair");
+        cx.update(|_, cx| {
+            assert_eq!(
+                app.read(cx).remote.error.as_deref(),
+                Some(conduit::i18n::text("remote.copied").as_str())
+            );
+        });
+        click(cx, "remote-stop");
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            assert!(app.read(cx).remote.server.is_none());
+        });
+        click(cx, "navigation-remote");
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn web_control_restore_gets_a_persisted_auto_archive_grace_period(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = fixture(cx, "web-control-restore");
+        let (host, _requests) = Host::start("").unwrap();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let (saved, snapshots) = std::sync::mpsc::channel();
+                app.persistence = crate::persistence::Persistence::with_writer(move |store| {
+                    saved
+                        .send(store.ui.auto_archive.restored_at.get(&1).copied())
+                        .unwrap();
+                    Ok(())
+                });
+                let session = app.session_mut(1).unwrap();
+                session.archived = true;
+                session.created_at = 1;
+                session.messages.clear();
+                let before = super::unix_now();
+                for (archived, previous_grace) in
+                    [(false, None), (false, Some(before - 5)), (true, None)]
+                {
+                    if let Some(previous_grace) = previous_grace {
+                        app.store
+                            .ui
+                            .auto_archive
+                            .restored_at
+                            .insert(1, previous_grace);
+                    }
+                    let previous = app.store.ui.auto_archive.restored_at.get(&1).copied();
+                    app.remote_write(
+                        &host,
+                        "archive-change",
+                        Write::Metadata {
+                            session: 1,
+                            version: metadata_version(&host, app.session(1).unwrap()),
+                            patch: remote::MetadataPatch {
+                                title: None,
+                                pinned: None,
+                                archived: Some(archived),
+                            },
+                        },
+                        cx,
+                    )
+                    .unwrap();
+                    app.persistence.flush();
+                    app.poll_remote(cx);
+                    let restored = app.store.ui.auto_archive.restored_at.get(&1).copied();
+                    assert_eq!(snapshots.recv().unwrap(), restored);
+                    assert_eq!(app.session(1).unwrap().archived, archived);
+                    if archived {
+                        assert_eq!(restored, None);
+                    } else {
+                        let restored = restored.unwrap();
+                        if let Some(previous) = previous {
+                            assert_eq!(restored, previous);
+                        } else {
+                            assert!(restored >= before && restored <= super::unix_now());
+                        }
+                        let settings = &app.store.ui.auto_archive;
+                        let boundary = restored + settings.after.days() * 24 * 60 * 60;
+                        assert!(!settings.eligible(app.session(1).unwrap(), boundary - 1));
+                        assert!(settings.eligible(app.session(1).unwrap(), boundary));
+                    }
+                }
+            });
+        });
+        host.stop();
+    }
+
+    #[gpui_kit::test]
+    fn web_control_failed_archive_save_restores_grace_without_overwriting_later_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = fixture(cx, "web-control-restore-failed");
+        let (host, _requests) = Host::start("").unwrap();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence =
+                    crate::persistence::Persistence::with_writer(|_| Err("disk full".into()));
+                for (archived, grace, later_grace, toggled) in [
+                    (true, None, None, false),
+                    (false, Some(123), None, false),
+                    (true, None, Some(super::unix_now() + 1), false),
+                    (true, None, None, true),
+                ] {
+                    app.session_mut(1).unwrap().archived = archived;
+                    app.store.ui.auto_archive.restored_at.clear();
+                    if let Some(grace) = grace {
+                        app.store.ui.auto_archive.restored_at.insert(1, grace);
+                    }
+                    app.remote_write(
+                        &host,
+                        "failed-archive-change",
+                        Write::Metadata {
+                            session: 1,
+                            version: metadata_version(&host, app.session(1).unwrap()),
+                            patch: remote::MetadataPatch {
+                                title: None,
+                                pinned: None,
+                                archived: Some(!archived),
+                            },
+                        },
+                        cx,
+                    )
+                    .unwrap();
+                    if let Some(later_grace) = later_grace {
+                        // A later desktop restoration must survive this older save's failure.
+                        app.store.ui.auto_archive.restored_at.insert(1, later_grace);
+                    }
+                    let expected_grace = if toggled {
+                        let same_second = app.store.ui.auto_archive.restored_at[&1];
+                        app.session_mut(1).unwrap().archived = true;
+                        app.store.ui.auto_archive.restored_at.remove(&1);
+                        app.session_mut(1).unwrap().archived = false;
+                        app.store.ui.auto_archive.restored_at.insert(1, same_second);
+                        Some(same_second)
+                    } else {
+                        later_grace.or(grace)
+                    };
+                    app.persistence.flush();
+                    app.poll_remote(cx);
+                    assert!(app.remote.pending.is_empty());
+                    assert_eq!(
+                        app.session(1).unwrap().archived,
+                        if later_grace.is_some() || toggled {
+                            !archived
+                        } else {
+                            archived
+                        }
+                    );
+                    assert_eq!(
+                        app.store.ui.auto_archive.restored_at.get(&1).copied(),
+                        expected_grace
+                    );
+                }
+            });
+        });
+        host.stop();
+    }
+
+    #[gpui_kit::test]
     fn web_control_preserves_desktop_draft_and_rejects_old_run(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control");
@@ -1361,14 +1878,13 @@ mod tests {
                     input.set_value("desktop draft", window, cx);
                 });
                 let _other = running(app, 2);
-                let foreign = app.remote_read(&host, 0, Read::Session(2), cx).unwrap_err();
-                assert_eq!(foreign.http_status, 404);
+                let foreign = app.remote_read(&host, Read::Session(2), cx).unwrap();
+                assert_eq!(foreign["state"], "running");
                 let _current = running(app, 1);
                 let run = app.session_control.runs[&1].usage_key.clone();
                 let stale = app
                     .remote_write(
                         &host,
-                        0,
                         "old-stop",
                         Write::Cancel {
                             session: 1,
@@ -1379,14 +1895,8 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(stale.http_status, 409);
                 assert!(!app.session_control.runs[&1].runtime.is_cancelled());
-                app.remote_write(
-                    &host,
-                    0,
-                    "current-stop",
-                    Write::Cancel { session: 1, run },
-                    cx,
-                )
-                .unwrap();
+                app.remote_write(&host, "current-stop", Write::Cancel { session: 1, run }, cx)
+                    .unwrap();
                 assert!(app.session_control.runs[&1].runtime.is_cancelled());
                 assert!(!app.session_control.runs[&2].runtime.is_cancelled());
                 app.session_control.runs.remove(&1);
@@ -1394,7 +1904,6 @@ mod tests {
                 let tabs = app.open_tabs.clone();
                 app.remote_write(
                     &host,
-                    0,
                     "archive",
                     Write::Metadata {
                         session: 1,

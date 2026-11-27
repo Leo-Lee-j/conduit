@@ -6,17 +6,22 @@ const stateLabels = {
   idle: "空闲", busy: "原生会话正在其他标签运行", pending_save: "正在保存消息",
   running: "运行中", waiting_input: "等待回答", waiting_approval: "等待审批",
   cancelling: "正在停止", cleanup_blocked: "电脑正在重新清理进程",
+  external_running: "外部会话运行中", external_unknown: "外部状态待确认",
 };
 const sessionStateLabels = {
   idle: "空闲", busy: "其他标签运行", pending_save: "保存中",
   running: "运行中", waiting_input: "待回答", waiting_approval: "待审批",
   cancelling: "停止中", cleanup_blocked: "需清理",
+  external_running: "外部运行中", external_unknown: "状态待确认",
 };
 const model = {
-  auth: null, ready: false, system: null, workspace: null, session: null, approval: null, archived: false,
+  auth: null, ready: false, system: null, workspace: null, workspaces: [], session: null, approval: null, archived: false,
   sessions: [], history: [], latest: [], earlierCursor: null, nextSession: null,
   eventSource: null, timer: null, updating: false, again: false, online: false,
   pending: null, checking: false, metadata: null, generation: 0,
+  authRetry: true, sessionPages: 1, loadingOlder: false,
+  sessionFresh: false, models: null, statusRequest: null,
+  lastStatusAt: 0, browserOpen: false, resumeChat: true,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.hash) history.replaceState(null, "", location.pathname);
@@ -29,9 +34,12 @@ function stored(key, value) {
   } catch { /* A private browser can deny tab storage. */ }
 }
 
-function notice(text = "") {
+let noticeVersion = 0;
+function notice(text = "", duration = 0) {
+  const version = ++noticeVersion;
   $("notice").textContent = text;
   $("notice").hidden = !text;
+  if (duration) setTimeout(() => { if (version === noticeVersion) notice(); }, duration);
 }
 
 class HttpError extends Error {
@@ -51,8 +59,14 @@ async function api(path, options = {}) {
 
 function online(value) {
   model.online = value;
+  if (!value) model.sessionFresh = false;
   $("connection").dataset.online = String(value);
-  $("connection").textContent = value ? "电脑已连接" : "电脑未连接";
+  const instance = model.system?.desktop_profile === "development" ? "开发版" : "桌面端";
+  $("connection").textContent = value ? `${instance}已连接` : "电脑未连接";
+  $("connection").title = model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "";
+  renderSessionStatus();
+  renderWorkspaces();
+  if (!value && (!model.session || model.browserOpen)) renderSessions();
   controls();
 }
 
@@ -61,9 +75,11 @@ function connectivity(error) {
   if (error.status === 401) {
     model.generation++;
     model.auth = null;
+    model.authRetry = false;
     model.ready = false;
     model.eventSource?.close();
     model.eventSource = null;
+    closeSessionBrowser();
     show();
     if (model.pending) notice("配对已失效。待确认的请求不会自动重发，请配对后先检查会话。");
   }
@@ -72,25 +88,33 @@ function connectivity(error) {
 function controls() {
   const session = model.session;
   const blocked = !model.online || !model.ready || !model.system?.writable;
-  $("new-session").disabled = blocked || !!model.pending;
+  $("new-session").disabled = blocked || !model.workspace || !!model.pending;
   $("manage").disabled = blocked || !session || !!model.pending;
-  $("send").disabled = blocked || !!model.pending || !session || session.archived || session.state !== "idle" || !model.chatReady || session.queued || !$("draft").value.trim();
+  $("send").disabled = blocked || !model.sessionFresh || !!model.pending || !session || session.archived || session.state !== "idle" || !model.chatReady || session.queued || !$("draft").value.trim();
+  $("choose-model").disabled = blocked || !model.sessionFresh || !session || session.state !== "idle" || session.queued || !!model.pending;
+  $("model-save").disabled = $("choose-model").disabled || !model.models?.can_change || model.models.session_id !== session?.id;
   $("stop").hidden = !session?.run_id || ["cancelling", "cleanup_blocked"].includes(session.state);
   $("stop").disabled = blocked;
-  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息" : "";
+  $("more-sessions").disabled = !model.online || model.updating;
+  $("older").disabled = !model.online || model.updating || model.loadingOlder;
+  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息"
+    : session?.state === "external_running" ? "会话在其他实例运行，请在原窗口处理。此处显示已保存内容。"
+    : session?.state === "external_unknown" ? "尚无法确认原生会话状态，暂不可发送。请检查电脑上的原窗口。" : "";
   syncApprovalControls();
 }
 
 function syncApprovalControls() {
   const disabled = !!model.pending || !!model.approval?.submitted
-    || !model.online || !model.ready || !model.system?.writable || !model.session?.run_id;
+    || !model.online || !model.sessionFresh || !model.ready || !model.system?.writable || !model.session?.run_id;
   for (const control of $("approval").querySelectorAll("button, input")) control.disabled = disabled;
 }
 
 function show() {
   $("pairing").hidden = !!model.auth;
   $("pair-form").hidden = !pairSecret;
-  $("home").hidden = !model.auth || !!model.session;
+  $("workspace-bar").hidden = !model.auth;
+  $("home-slot").hidden = !model.auth || !!model.session || model.browserOpen;
+  $("home").hidden = !model.auth || (!!model.session && !model.browserOpen);
   $("chat").hidden = !model.auth || !model.session;
   controls();
 }
@@ -100,7 +124,94 @@ function events() {
   const stream = new EventSource(apiPath + "/events");
   model.eventSource = stream;
   stream.addEventListener("refresh", refreshSoon);
-  stream.onerror = () => refreshSoon();
+  stream.onerror = () => { online(false); refreshSoon(); };
+}
+
+function renderSessionStatus() {
+  const session = model.session;
+  if (!session) return;
+  const status = !model.online ? "连接中断，状态待同步" : !model.sessionFresh ? "正在同步状态" : (stateLabels[session.state] || "未知状态");
+  $("state").textContent = `${session.engine} · ${status}`;
+  $("state").dataset.state = model.sessionFresh ? session.state : "unknown";
+  $("chat-workspace").textContent = model.workspaces.find(item => item.id === session.workspace_id)?.name || model.workspace?.name || "";
+  $("choose-model").textContent = session.model || "默认模型";
+  $("choose-model").title = `当前模型：${session.model || "默认模型"}`;
+  $("model-context").textContent = !model.sessionFresh ? "状态待同步" : session.state === "idle" ? "下一条生效" : "结束后可切换";
+  $("activity").textContent = model.sessionFresh ? session.activity || "" : "";
+  $("elapsed").textContent = model.sessionFresh && session.elapsed_seconds != null ? `${session.elapsed_seconds} 秒` : "";
+  $("activity").title = $("activity").textContent;
+}
+
+async function readWorkspaces(generation) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await api(`/workspaces${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
+    if (generation !== model.generation) return null;
+    items.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  return items;
+}
+
+function renderWorkspaces() {
+  for (const id of ["workspace", "drawer-workspace"]) {
+    const container = $(id);
+    const existing = new Map([...container.children].map(button => [button.dataset.workspaceId, button]));
+    const tabs = model.workspaces.map(item => {
+      let button = existing.get(item.id);
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.className = "workspace-tab";
+        button.dataset.workspaceId = item.id;
+        const name = document.createElement("span");
+        const running = document.createElement("span");
+        running.className = "workspace-running";
+        button.append(name, running);
+        button.addEventListener("click", () => switchWorkspace(item.id));
+      }
+      button.children[0].textContent = item.name;
+      button.children[1].textContent = String(item.running_count || 0);
+      button.children[1].hidden = !model.online || !item.running_count;
+      button.setAttribute("aria-pressed", String(item.id === model.workspace?.id));
+      button.title = `${item.name}${model.online && item.running_count ? ` · ${item.running_count} 运行中` : ""}`;
+      button.setAttribute("aria-label", button.title);
+      return button;
+    });
+    // Keep focused tabs and horizontal scroll stable during live updates.
+    if (tabs.length !== container.children.length || tabs.some((tab, i) => tab !== container.children[i])) container.replaceChildren(...tabs);
+  }
+  $("space-title").textContent = model.workspace?.name || "会话";
+}
+
+function switchWorkspace(id) {
+  const workspace = model.workspaces.find(item => item.id === id);
+  if (!workspace || workspace.id === model.workspace?.id) return;
+  model.workspace = workspace;
+  stored("conduit-workspace", id);
+  model.sessionFresh = false;
+  exitChat();
+  model.resumeChat = !model.browserOpen;
+  if (model.resumeChat) archivedTab(false);
+  renderWorkspaces();
+}
+
+function openSessionBrowser() {
+  model.browserOpen = true;
+  model.resumeChat = false;
+  $("session-dialog-body").append($("home"));
+  renderSessions();
+  show();
+  $("session-dialog").showModal();
+  refreshSoon();
+}
+
+function closeSessionBrowser() {
+  model.browserOpen = false;
+  if ($("session-dialog").open) $("session-dialog").close();
+  $("home-slot").append($("home"));
+  show();
 }
 
 function refreshSoon() {
@@ -108,50 +219,90 @@ function refreshSoon() {
   model.timer = setTimeout(() => { model.timer = null; void refresh(); }, 180);
 }
 
+async function refreshSessionStatus(generation) {
+  const id = model.session?.id;
+  if (!id) return null;
+  const pending = model.statusRequest;
+  if (pending?.generation === generation && pending.id === id) return pending.promise;
+  const request = { id, generation };
+  request.promise = (async () => {
+    const session = await api(`/sessions/${id}`);
+    if (generation !== model.generation || model.session?.id !== id) return null;
+    model.session = session;
+    model.sessionFresh = true;
+    model.lastStatusAt = Date.now();
+    online(true);
+    $("title").textContent = session.title;
+    return session;
+  })();
+  model.statusRequest = request;
+  try { return await request.promise; }
+  finally { if (model.statusRequest === request) model.statusRequest = null; }
+}
+
 async function refresh() {
-  if (document.hidden || !model.auth) return;
-  if (model.updating) { model.again = true; return; }
+  if (document.hidden || (!model.auth && (pairSecret || !model.authRetry))) return;
+  if (model.updating) {
+    model.again = true;
+    // History may need multiple pages; keep runtime status live while it loads.
+    const generation = model.generation;
+    try { await refreshSessionStatus(generation); }
+    catch (error) { if (generation === model.generation) connectivity(error); }
+    return;
+  }
   model.updating = true;
+  controls();
   const generation = model.generation;
   try {
-    if (!model.ready) {
-      const [system, workspaces] = await Promise.all([api("/system"), api("/workspaces")]);
+    if (!model.auth) {
+      const auth = await api("/auth/session");
       if (generation !== model.generation) return;
+      model.auth = auth;
+      show();
+    }
+    {
+      const [system, workspaces] = await Promise.all([api("/system"), readWorkspaces(generation)]);
+      if (generation !== model.generation) return;
+      if (model.system && model.system.host_epoch !== system.host_epoch) {
+        connectivity(new HttpError(401, "连接已变更，请重新配对"));
+        return;
+      }
       model.system = { ...system, local_time: Math.floor(Date.now() / 1000) };
-      model.workspace = workspaces.items[0];
+      model.workspaces = workspaces;
+      const selected = model.workspace?.id || stored("conduit-workspace");
+      model.workspace = workspaces.find(item => item.id === selected) || workspaces[0] || null;
       model.ready = true;
-      $("workspace").textContent = model.workspace?.name || "工作区";
+      renderWorkspaces();
       events();
+    }
+    if (!model.session || model.browserOpen) {
+      await refreshSessionList(generation);
+      if (generation !== model.generation) return;
     }
     if (model.session) {
       const id = model.session.id;
-      const [session, messages, approvals] = await Promise.all([
-        api(`/sessions/${id}`), api(`/sessions/${id}/messages`), api(`/sessions/${id}/approvals`),
+      // Show authoritative activity before fetching potentially slow history.
+      await refreshSessionStatus(generation);
+      if (generation !== model.generation) return;
+      if (model.loadingOlder) return;
+      const [messages, approvals] = await Promise.all([
+        api(`/sessions/${id}/messages`), api(`/sessions/${id}/approvals`),
       ]);
       if (generation !== model.generation) return;
-      model.session = session;
+      const transcript = await mergeMessages(id, messages, generation);
+      if (generation !== model.generation) return;
       model.approval = approvals.items[0] || null;
       model.chatReady = messages.transcript_state === "ready";
-      model.latest = messages.items;
-      if (!model.history.length) model.earlierCursor = messages.next_cursor;
-      $("title").textContent = session.title;
-      $("state").textContent = session.engine + " · " + stateLabels[session.state];
-      $("state").dataset.state = session.state;
+      if (transcript) {
+        model.history = transcript.history;
+        model.latest = messages.items;
+        model.earlierCursor = transcript.cursor;
+      }
+      renderSessionStatus();
       renderMessages(messages.transcript_state);
       renderApproval();
-    } else if (model.workspace) {
-      const page = await api(sessionPath());
-      if (generation !== model.generation) return;
-      // Live refresh replaces only the first page and leaves loaded older rows usable.
-      if (model.sessions.length <= 30) {
-        model.sessions = page.items;
-        model.nextSession = page.next_cursor;
-      } else {
-        const seen = new Set(page.items.map(({id}) => id));
-        model.sessions = page.items.concat(model.sessions.slice(30).filter(({id}) => !seen.has(id)));
-      }
-      renderSessions();
     }
+    $("sync-time").textContent = `已同步 ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}`;
     online(true);
     void checkPending();
   } catch (error) {
@@ -162,8 +313,64 @@ async function refresh() {
     } else connectivity(error);
   } finally {
     model.updating = false;
+    controls();
     if (model.again) { model.again = false; refreshSoon(); }
   }
+}
+
+async function refreshSessionList(generation) {
+  // Rebuild the loaded prefix atomically when the desktop inserts or reorders sessions.
+  const items = new Map();
+  let cursor;
+  let pages = 0;
+  if (model.workspace) {
+    do {
+      const page = await api(sessionPath(cursor));
+      if (generation !== model.generation) return;
+      for (const item of page.items) items.set(item.id, item);
+      cursor = page.next_cursor;
+      pages++;
+    } while (cursor && pages < model.sessionPages);
+  }
+  model.sessions = [...items.values()];
+  model.nextSession = cursor;
+  model.sessionPages = pages || 1;
+  model.online = true;
+  model.lastStatusAt = Date.now();
+  renderSessions();
+  if (model.resumeChat && !model.session && !model.browserOpen) {
+    model.resumeChat = false;
+    const previous = stored(`conduit-last-session-${model.workspace?.id}`);
+    const session = model.sessions.find(item => item.id === previous) || model.sessions[0];
+    if (session) openChat(session);
+  }
+}
+
+async function mergeMessages(id, messages, generation) {
+  if (messages.transcript_state !== "ready") return null;
+  const previous = [...model.history, ...model.latest];
+  const known = new Set(previous.map(({id}) => id));
+  let incoming = messages.items;
+  let cursor = messages.next_cursor;
+  let overlap = incoming.some(({id}) => known.has(id));
+  // A phone can resume after more than one page arrived. Walk back to the
+  // loaded transcript before merging, including messages missed while asleep.
+  while (known.size && !overlap && cursor) {
+    const page = await api(`/sessions/${id}/messages?cursor=${encodeURIComponent(cursor)}`);
+    if (generation !== model.generation) return null;
+    if (page.transcript_state !== "ready") throw new Error("会话记录正在重新载入");
+    incoming = page.items.concat(incoming);
+    overlap = page.items.some(({id}) => known.has(id));
+    cursor = page.next_cursor;
+  }
+  if (overlap) incoming = incoming.slice(incoming.findIndex(({id}) => known.has(id)));
+  const combined = new Map((overlap ? previous : []).map((item) => [item.id, item]));
+  for (const item of incoming) combined.set(item.id, item);
+  const latest = new Set(messages.items.map(({id}) => id));
+  return {
+    history: [...combined.values()].filter(({id}) => !latest.has(id)),
+    cursor: overlap ? model.earlierCursor : cursor,
+  };
 }
 
 function sessionPath(cursor) {
@@ -173,10 +380,16 @@ function sessionPath(cursor) {
 }
 
 function renderSessions() {
+  $("session-count").textContent = `${model.sessions.length}${model.nextSession ? "+" : ""} 个${model.archived ? "已归档" : ""}会话`;
+  const key = JSON.stringify([model.online, model.archived, model.session?.id, model.nextSession,
+    model.sessions.map(({id, title, engine, model, pinned, state}) => [id, title, engine, model, pinned, state])]);
+  if ($("sessions").dataset.key === key) return;
+  $("sessions").dataset.key = key;
   const items = model.sessions.map((session) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "session";
+    button.setAttribute("aria-current", String(session.id === model.session?.id));
     const info = document.createElement("span");
     info.className = "session-info";
     const title = document.createElement("strong");
@@ -186,6 +399,11 @@ function renderSessions() {
     const engine = document.createElement("span");
     engine.textContent = session.engine;
     meta.append(engine);
+    if (session.model) {
+      const name = document.createElement("span");
+      name.textContent = session.model;
+      meta.append(name);
+    }
     if (session.pinned) {
       const pinned = document.createElement("span");
       pinned.className = "session-pin";
@@ -194,8 +412,8 @@ function renderSessions() {
     }
     const state = document.createElement("span");
     state.className = "session-state";
-    state.dataset.state = session.state;
-    state.textContent = sessionStateLabels[session.state] || "未知状态";
+    state.dataset.state = model.online ? session.state : "unknown";
+    state.textContent = model.online ? (sessionStateLabels[session.state] || "未知状态") : "待同步";
     const arrow = document.createElement("span");
     arrow.className = "arrow";
     arrow.setAttribute("aria-hidden", "true");
@@ -221,19 +439,69 @@ function renderSessions() {
   $("more-sessions").hidden = !model.nextSession;
 }
 
+function messageContent(text) {
+  const parts = [];
+  let lines = [], fence = null, language = "";
+  const flush = () => {
+    if (fence) {
+      const block = document.createElement("div");
+      block.className = "code-block";
+      const label = document.createElement("span");
+      label.className = "code-language";
+      label.textContent = language || "代码";
+      const pre = document.createElement("pre");
+      pre.tabIndex = 0;
+      const code = document.createElement("code");
+      code.textContent = lines.join("\n");
+      pre.append(code);
+      block.append(label, pre);
+      parts.push(block);
+    } else if (lines.some(line => line.trim())) {
+      for (const paragraph of lines.join("\n").replace(/^\n+|\n+$/g, "").split(/\n[ \t]*\n+/)) {
+        const content = document.createElement("p");
+        content.className = "message-text";
+        content.textContent = paragraph;
+        parts.push(content);
+      }
+    }
+    lines = [];
+  };
+  for (const line of text.split("\n")) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (!fence && marker) {
+      flush();
+      fence = marker[1];
+      language = marker[2].trim();
+    } else if (fence && marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+      flush();
+      fence = null;
+    } else lines.push(line);
+  }
+  flush(); // An unfinished fence is common while an answer is streaming.
+  return parts;
+}
+
 function renderMessages(transcript, forceBottom = false) {
   const scroll = $("messages-scroll");
   const bottom = forceBottom || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 70;
   const combined = new Map([...model.history, ...model.latest].map((item) => [item.id, item]));
+  const key = JSON.stringify([transcript, [...combined.values()], model.earlierCursor]);
+  if ($("messages").dataset.key === key && !forceBottom) return;
+  $("messages").dataset.key = key;
   const items = [...combined.values()].map((item) => {
     const article = document.createElement("article");
     article.className = "message";
     article.dataset.kind = item.kind;
     const role = document.createElement("h2");
     role.textContent = item.kind === "user" ? "你" : item.kind === "error" ? "运行错误" : "助手";
-    const content = document.createElement("pre");
-    content.textContent = item.kind === "error" ? "本轮运行遇到错误，请在电脑查看详情。" : item.text_preview + (item.content_truncated ? "\n… 请在电脑查看完整内容" : "");
-    article.append(role, content);
+    const text = item.kind === "error" ? "本轮运行遇到错误，请在电脑查看详情。" : item.text_preview;
+    article.append(role, ...messageContent(text));
+    if (item.content_truncated) {
+      const note = document.createElement("p");
+      note.className = "muted message-note";
+      note.textContent = "… 请在电脑查看完整内容";
+      article.append(note);
+    }
     return article;
   });
   if (!items.length) {
@@ -410,17 +678,24 @@ function sendApproval(body, sensitive = false) {
 function draftKey(id) { return `conduit-draft-${id}`; }
 
 function openChat(session) {
+  if (model.session?.id === session.id) { closeSessionBrowser(); return; }
   model.generation++;
   model.session = session;
+  model.resumeChat = false;
+  stored(`conduit-last-session-${session.workspace_id || model.workspace?.id}`, session.id);
+  model.sessionFresh = false;
+  model.models = null;
+  model.approval = null;
   model.chatReady = false;
   model.history = [];
   model.latest = [];
   model.earlierCursor = null;
   $("draft").value = stored(draftKey(session.id)) || "";
   $("title").textContent = session.title;
-  $("state").textContent = session.engine + " · " + (stateLabels[session.state] || "空闲");
-  $("state").dataset.state = session.state;
-  show();
+  renderSessionStatus();
+  renderApproval();
+  closeSessionBrowser();
+  resizeDraft();
   renderMessages("loading", true);
   refreshSoon();
 }
@@ -428,12 +703,23 @@ function openChat(session) {
 function exitChat() {
   model.generation++;
   model.session = null;
+  model.resumeChat = false;
+  model.sessionFresh = false;
+  model.models = null;
   model.approval = null;
   model.sessions = [];
+  model.sessionPages = 1;
   model.nextSession = null;
+  $("sessions").dataset.key = "";
   $("sessions").replaceChildren();
   show();
   refreshSoon();
+}
+
+function resizeDraft() {
+  const draft = $("draft");
+  draft.style.height = "auto";
+  draft.style.height = `${Math.max(44, Math.min(144, draft.scrollHeight))}px`;
 }
 
 function remember(pending) {
@@ -511,27 +797,30 @@ async function checkPending(first = false) {
       if (request.kind === "send" && operation.result.saved) {
         const sent = JSON.parse(request.body).text;
         if (stored(draftKey(request.session)) === sent) stored(draftKey(request.session), null);
-        if (model.session?.id === request.session && $("draft").value === sent) $("draft").value = "";
-        notice("已发送");
-      } else if (request.kind === "create" && !model.session) {
-        openChat(await api(`/sessions/${operation.result.session_id}`));
-        notice("已新建会话");
+        if (model.session?.id === request.session && $("draft").value === sent) { $("draft").value = ""; resizeDraft(); }
+        notice("已发送", 3000);
+      } else if (request.kind === "create") {
+        const workspace = JSON.parse(request.body).workspace_id;
+        const generation = model.generation;
+        const created = await api(`/sessions/${operation.result.session_id}`);
+        if (model.workspace?.id === workspace && generation === model.generation && model.session?.id === request.session) openChat(created);
+        notice("已新建会话", 3000);
       } else if (request.kind === "answer") {
         if (model.session?.id === request.session && model.session?.run_id === request.run
           && model.approval?.id === request.approval) {
           model.approval.submitted = true;
           renderApproval();
         }
-        notice("已提交回答");
+        notice("已提交回答", 3000);
       } else if (request.kind === "approval") {
         if (model.session?.id === request.session && model.session?.run_id === request.run
           && model.approval?.id === request.approval) {
           model.approval.submitted = true;
           renderApproval();
         }
-        notice("已提交审批");
+        notice("已提交审批", 3000);
       }
-      else notice("已保存");
+      else notice("已保存", 3000);
       remember(null);
     }
   } catch (error) {
@@ -557,6 +846,10 @@ $("pair-form").addEventListener("submit", async (event) => {
     pairSecret = null;
     model.ready = false;
     model.session = null;
+    model.resumeChat = true;
+    model.sessions = [];
+    model.sessionPages = 1;
+    model.nextSession = null;
     notice();
     show();
     refreshSoon();
@@ -576,6 +869,7 @@ function archivedTab(archived) {
   model.generation++;
   model.archived = archived;
   model.sessions = [];
+  model.sessionPages = 1;
   model.nextSession = null;
   $("active-tab").setAttribute("aria-pressed", String(!archived));
   $("archived-tab").setAttribute("aria-pressed", String(archived));
@@ -584,19 +878,17 @@ function archivedTab(archived) {
 }
 $("active-tab").addEventListener("click", () => archivedTab(false));
 $("archived-tab").addEventListener("click", () => archivedTab(true));
-$("back").addEventListener("click", exitChat);
+$("back").addEventListener("click", openSessionBrowser);
+$("session-dialog").addEventListener("close", () => { if (!$("session-dialog").open) closeSessionBrowser(); });
 $("more-sessions").addEventListener("click", async () => {
-  const generation = model.generation;
-  try {
-    const page = await api(sessionPath(model.nextSession));
-    if (generation !== model.generation) return;
-    const seen = new Set(model.sessions.map(({id}) => id));
-    model.sessions.push(...page.items.filter(({id}) => !seen.has(id)));
-    model.nextSession = page.next_cursor;
-    renderSessions();
-  } catch (error) { notice(error.message); }
+  if (!model.nextSession || model.updating) return;
+  model.sessionPages++;
+  await refresh();
 });
 $("older").addEventListener("click", async () => {
+  if (!model.earlierCursor || model.updating || model.loadingOlder) return;
+  model.loadingOlder = true;
+  controls();
   const generation = model.generation;
   try {
     const page = await api(`/sessions/${model.session.id}/messages?cursor=${model.earlierCursor}`);
@@ -609,9 +901,15 @@ $("older").addEventListener("click", async () => {
     renderMessages(page.transcript_state);
     scroll.scrollTop = position + scroll.scrollHeight - height;
   } catch (error) { notice(error.message); }
+  finally {
+    model.loadingOlder = false;
+    controls();
+    if (model.again) { model.again = false; refreshSoon(); }
+  }
 });
 $("draft").addEventListener("input", () => {
   if (model.session) stored(draftKey(model.session.id), $("draft").value);
+  resizeDraft();
   controls();
 });
 $("composer").addEventListener("submit", (event) => {
@@ -668,21 +966,72 @@ $("manage-form").addEventListener("submit", (event) => {
   $("manage-dialog").close();
   if (Object.keys(patch).length) void startRequest(requestInfo(`/sessions/${original.session_id}/metadata`, "metadata", patch, original.version, "PATCH"));
 });
+
+function renderModelOptions() {
+  const catalog = model.models;
+  if (!catalog) return;
+  const channel = catalog.channels[Number($("model-channel").value)];
+  const options = [new Option("默认模型", ""), ...(channel?.models || []).map(item => new Option(item.name, item.id))];
+  $("model-name").replaceChildren(...options);
+  $("model-name").value = JSON.stringify(channel?.id) === JSON.stringify(catalog.channel) ? (catalog.model || "") : "";
+  $("model-hint").textContent = catalog.can_change ? "" : "当前会话正在运行或保存，请结束后再切换。";
+  controls();
+}
+$("choose-model").addEventListener("click", async () => {
+  if ($("choose-model").disabled) return;
+  const id = model.session.id;
+  const generation = model.generation;
+  try {
+    const catalog = await api(`/sessions/${id}/models`);
+    if (model.session?.id !== id || generation !== model.generation) return;
+    model.models = catalog;
+    $("model-channel").replaceChildren(...catalog.channels.map((item, index) => new Option(item.name, String(index))));
+    $("model-channel").value = String(Math.max(0, catalog.channels.findIndex(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel))));
+    renderModelOptions();
+    $("model-dialog").showModal();
+  } catch (error) { notice(error.message); }
+});
+$("model-channel").addEventListener("change", renderModelOptions);
+$("model-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("model-save").disabled) return;
+  const catalog = model.models;
+  const channel = catalog.channels[Number($("model-channel").value)];
+  if (!channel || catalog.session_id !== model.session?.id) return;
+  $("model-dialog").close();
+  void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", {
+    channel: channel.id, model: $("model-name").value || null,
+  }, catalog.version, "PATCH"));
+});
 for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => button.closest("dialog").close());
 }
 
-document.addEventListener("visibilitychange", refreshSoon);
+document.addEventListener("visibilitychange", () => {
+  model.sessionFresh = false;
+  renderSessionStatus();
+  controls();
+  refreshSoon();
+});
+window.addEventListener("pageshow", () => { model.sessionFresh = false; renderSessionStatus(); controls(); refreshSoon(); });
 window.addEventListener("online", refreshSoon);
 window.addEventListener("offline", () => online(false));
-setInterval(refreshSoon, 2500);
+function resizeViewport() {
+  const viewport = window.visualViewport;
+  if (viewport && viewport.scale === 1) document.documentElement.style.setProperty("--app-height", `${viewport.height}px`);
+  resizeDraft();
+}
+window.visualViewport?.addEventListener("resize", resizeViewport);
+window.addEventListener("resize", resizeViewport);
+setInterval(() => {
+  if (model.online && Date.now() - model.lastStatusAt > 7500) online(false);
+  refreshSoon();
+}, 2500);
 
 async function boot() {
   try { model.pending = JSON.parse(stored("conduit-pending") || "null"); } catch { stored("conduit-pending", null); }
-  try {
-    if (!pairSecret) model.auth = await api("/auth/session");
-  } catch (error) { connectivity(error); }
   show();
-  refreshSoon();
+  resizeViewport();
+  await refresh();
 }
 void boot();

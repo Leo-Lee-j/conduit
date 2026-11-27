@@ -818,9 +818,7 @@ impl ConduitApp {
             self.workspace_color_target = None;
         }
         #[cfg(feature = "remote")]
-        if self.remote.applies_to(&removed.path) {
-            self.remote.stop();
-        }
+        self.remote.workspaces_changed();
         self.terminals.forget_workspace(&removed.path);
         self.history_loading.remove(&removed.path);
         self.collapsed_workspaces.remove(&removed.path);

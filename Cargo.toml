@@ -54,7 +54,8 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time"], optional = tr
 windows = { version = "=0.61.3", features = ["UI_Notifications"] }
 
 [features]
-default = []
+# Include the controls in ordinary builds; the listener starts only on user request.
+default = ["remote"]
 remote = ["dep:axum", "dep:async-channel", "dep:futures-util", "dep:hmac", "dep:subtle", "dep:tokio"]
 gpui-fast = ["gpui-kit/gpui-fast"]
 ui-tests = ["gpui-kit/test-support"]

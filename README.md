@@ -90,13 +90,13 @@ Sessions can run concurrently. Sessions in the same folder share its files; use 
 
 The [plugin catalog](docs/plugins/github-catalog.md) supports GitHub discovery and local installation of **file icon themes**, including the bundled Outline Icons. The desktop pet is a built-in native feature. External Shell plugins remain experimental and are not available for production installation.
 
-**Mobile Web control is an opt-in source-build preview.** The standard installer is built without the `remote` feature. To try it from a configured development environment:
+**Current source builds include the Mobile Web control preview by default.** The connection service stays off until you enable it. Older installers may not include this feature. To run the current version from a configured development environment:
 
 ```powershell
-cargo run --locked --features remote --bin conduit
+cargo run --locked --bin conduit
 ```
 
-Enable Web control in **Settings → General**, pair a browser, and share one selected workspace. The preview supports text conversations, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Pairing is required again after restarting Conduit; see the [Web control preview guide (中文)](docs/design/mobile-remote-preview.md) for setup and limitations.
+Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Pairing is required again after restarting Conduit; see the [Web control preview guide (中文)](docs/design/mobile-remote-preview.md) for setup and limitations.
 
 ## Documentation
 
@@ -114,7 +114,7 @@ The English and [Chinese](README.zh-CN.md) project pages cover the same essentia
 | [Content panes and live previews](docs/design/content-panes-and-live-preview.md) | File layout, refresh, change markers, and implementation boundaries |
 | [Git workflows](docs/git.md) | Staging, commits, branches, and recovery |
 | [Integrated terminal](docs/terminal.md) | Workspace shells and terminal behavior |
-| [Web control preview](docs/design/mobile-remote-preview.md) | Opt-in build, browser pairing, and mobile access |
+| [Web control preview](docs/design/mobile-remote-preview.md) | Default build, browser pairing, and mobile access |
 | [All documentation](docs/README.md) | User guides, architecture, development, and releases |
 
 ## Contributing
