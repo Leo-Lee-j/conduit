@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub mod claude;
 pub mod credentials;
 pub mod discovery;
+mod imported;
 
 /// Only catalog changes invalidate the model panel; ordinary parent renders do not.
 pub struct ProviderCatalogChanged;
@@ -112,12 +113,20 @@ pub struct ModelProvider {
 pub enum ProviderSource {
     #[default]
     Local,
+    /// Locally managed import. Extra route options remain account-protected.
+    LocalImport { protected_options: String },
     Ccs {
         id: String,
         /// Account-protected import snapshot, including credentials and headers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protected_route: Option<String>,
     },
+}
+
+impl ProviderSource {
+    pub fn is_local(&self) -> bool {
+        !matches!(self, Self::Ccs { .. })
+    }
 }
 
 impl ModelProvider {
@@ -153,7 +162,7 @@ impl ModelProvider {
 
     pub fn runtime_route(&self, database: &std::path::Path) -> Result<RuntimeRoute> {
         match &self.source {
-            ProviderSource::Local => self.route(),
+            ProviderSource::Local | ProviderSource::LocalImport { .. } => self.route(),
             ProviderSource::Ccs {
                 protected_route: Some(snapshot),
                 ..
@@ -211,6 +220,7 @@ impl ModelProvider {
         {
             mapping.apply(&mut route);
         }
+        self.apply_imported_options(&mut route)?;
         Ok(route)
     }
 

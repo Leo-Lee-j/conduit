@@ -1497,6 +1497,8 @@ mod tests {
                 app.updater.phase = Phase::Ready;
                 app.updater.release = Some(release("1.0.0"));
                 app.store.updates.auto_install = true;
+                // First-run model imports must be saved before the app is idle.
+                app.persist();
                 app.persistence.flush();
                 assert!(app.update_idle());
                 assert!(window.is_window_active());

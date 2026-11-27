@@ -592,7 +592,6 @@ pub struct SessionDefaults {
 }
 
 impl Store {
-    #[cfg(test)]
     pub fn load_ccs_catalog(&mut self) -> crate::ccs::CcsCatalog {
         if let Some(catalog) = &self.ccs_catalog {
             return catalog.clone();
@@ -649,7 +648,8 @@ impl Store {
     fn merge_ccs_providers(&mut self, catalog: &crate::ccs::CcsCatalog, keep_models: bool) {
         if catalog.error.is_none() && catalog.database_path.is_file() {
             self.providers.retain(|p| match &p.source {
-                crate::providers::ProviderSource::Local => true,
+                crate::providers::ProviderSource::Local
+                | crate::providers::ProviderSource::LocalImport { .. } => true,
                 crate::providers::ProviderSource::Ccs { id, .. } => catalog
                     .providers
                     .iter()

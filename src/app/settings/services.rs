@@ -105,7 +105,7 @@ impl ConduitApp {
                 .store
                 .providers
                 .iter()
-                .any(|p| p.id == id && p.source == ProviderSource::Local)
+                .any(|p| p.id == id && p.source.is_local())
         {
             return false;
         }

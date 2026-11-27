@@ -74,7 +74,7 @@ impl ConduitApp {
                                 .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().muted))
                                 .child(service_text(if imported {
-                                    "settings.services.imported_readonly"
+                                    "settings.services.imported_editable"
                                 } else if native {
                                     "settings.services.native_catalog"
                                 } else {
@@ -323,64 +323,44 @@ impl ConduitApp {
             .flex_wrap()
             .items_start();
         if let Some(provider) = provider {
-            if imported {
-                footer = footer.child(
-                    Button::new("service-edit-cc-switch")
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
-                        .outline()
-                        .icon(FullIconName::ExternalLink)
-                        .label(service_text("settings.services.edit_cc_switch"))
-                        .disabled(self.closing)
-                        .tooltip(service_text("settings.services.cc_switch_hint"))
-                        .on_click(|_, window, cx| {
-                            if !launch_cc_switch() {
-                                window.push_notification(
-                                    Notification::error(service_text(
-                                        "settings.services.cc_switch_unavailable",
-                                    )),
-                                    cx,
-                                );
-                            }
-                        }),
-                );
-            } else {
-                let edit_view = view.clone();
-                let id = provider.id.clone();
-                let delete_id = id.clone();
-                let edit_id = id;
-                let delete_view = view.clone();
-                let in_use = !self.provider_references(&provider.id).is_empty();
-                footer = footer.child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("service-edit-local")
-                                .debug_selector(|| "service-edit-local".into())
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
-                                .outline()
-                                .label(service_text("settings.extensions.edit"))
-                                .disabled(disabled)
-                                .on_click(move |_, window, cx| {
-                                    edit_view.update(cx, |app, cx| {
-                                        let provider = app
-                                            .store
-                                            .providers
-                                            .iter()
-                                            .find(|p| {
-                                                p.id == edit_id && p.source == ProviderSource::Local
-                                            })
-                                            .cloned();
-                                        if let Some(provider) = provider {
-                                            app.open_provider_editor(Some(provider), window, cx);
-                                        }
-                                    })
-                                }),
-                        )
-                        .child(
+            let edit_view = view.clone();
+            let id = provider.id.clone();
+            let delete_id = id.clone();
+            let edit_id = id;
+            let delete_view = view.clone();
+            let in_use = !self.provider_references(&provider.id).is_empty();
+            footer = footer.child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("service-edit-local")
+                            .debug_selector(|| "service-edit-local".into())
+                            .small()
+                            .h(ui_text_size(32.))
+                            .text_size(ui_text_size(14.))
+                            .outline()
+                            .label(service_text(if imported {
+                                "settings.services.edit_imported"
+                            } else {
+                                "settings.extensions.edit"
+                            }))
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                edit_view.update(cx, |app, cx| {
+                                    let provider = app
+                                        .store
+                                        .providers
+                                        .iter()
+                                        .find(|p| p.id == edit_id)
+                                        .cloned();
+                                    if let Some(provider) = provider {
+                                        app.open_provider_editor(Some(provider), window, cx);
+                                    }
+                                })
+                            }),
+                    )
+                    .when(!imported, |row| {
+                        row.child(
                             Button::new("service-delete-local")
                                 .debug_selector(|| "service-delete-local".into())
                                 .small()
@@ -405,9 +385,9 @@ impl ConduitApp {
                                         cx,
                                     )
                                 }),
-                        ),
-                );
-            }
+                        )
+                    }),
+            );
         }
         footer = footer.when(!current, |footer| {
             footer.child(
@@ -582,48 +562,6 @@ fn confirm_delete(view: Entity<ConduitApp>, id: String, window: &mut Window, cx:
                 )
             })
     });
-}
-
-/// Launch the installed application, without importing a route or executing a shell command.
-fn launch_cc_switch() -> bool {
-    use std::os::windows::process::CommandExt;
-    use winreg::{
-        RegKey,
-        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
-    };
-    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let Ok(key) =
-            RegKey::predef(hive).open_subkey(r"Software\Classes\ccswitch\shell\open\command")
-        else {
-            continue;
-        };
-        let Ok(command) = key.get_value::<String, _>("") else {
-            continue;
-        };
-        let command = command.trim();
-        let executable = if let Some(quoted) = command.strip_prefix('"') {
-            quoted.split('"').next()
-        } else {
-            command.split_whitespace().next()
-        };
-        let Some(path) = executable.map(PathBuf::from).filter(|path| {
-            path.is_absolute()
-                && path.is_file()
-                && path.file_name().is_some_and(|name| {
-                    name.to_string_lossy().eq_ignore_ascii_case("cc-switch.exe")
-                })
-        }) else {
-            continue;
-        };
-        if std::process::Command::new(path)
-            .creation_flags(0x08000000)
-            .spawn()
-            .is_ok()
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// A shared, searchable catalog list. Render-time input reads keep it in sync with deep links.

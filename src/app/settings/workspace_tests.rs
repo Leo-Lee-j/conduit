@@ -796,6 +796,68 @@ fn plugin_discovery_installs_official_package_and_respects_readonly_mode(cx: &mu
 }
 
 #[gpui_kit::test]
+fn imported_service_edit_opens_locally_without_ccs_and_cancel_preserves_import(
+    cx: &mut TestAppContext,
+) {
+    use crate::{
+        domain::Provider,
+        providers::{ModelProvider, ProviderSource, RuntimeRoute, credentials},
+    };
+    use gpui_kit::component::WindowExt as _;
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.simulate_resize(size(px(1500.), px(850.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let mut provider: ModelProvider = serde_json::from_value(serde_json::json!({
+            "id":"ccs:codex:local-editor", "name":"Imported", "engine":"Codex",
+            "base_url":"https://example.invalid/v1", "api_key_env":"", "models":["fixture-model"]
+        })).unwrap();
+            let route = RuntimeRoute::endpoint(
+                Provider::Codex,
+                "Imported",
+                &provider.base_url,
+                Some("fixture-key".into()),
+            );
+            provider.source = ProviderSource::Ccs {
+                id: "local-editor".into(),
+                protected_route: Some(
+                    credentials::protect(&serde_json::to_string(&route).unwrap()).unwrap(),
+                ),
+            };
+            app.store.providers = vec![provider];
+            app.ccs.database_path = std::path::PathBuf::from("missing-local-editor-ccs.db");
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.writable = true;
+            app.connection_settings.engine = Provider::Codex;
+            app.select_settings_page(8, window, cx);
+            cx.notify();
+        })
+    });
+    draw(cx);
+    for selector in ["service-row-0", "service-edit-local"] {
+        let center = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+        draw(cx);
+    }
+    cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    assert!(cx.debug_bounds("provider-editor-body").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        app.update(cx, |app, _| {
+            assert!(matches!(
+                app.store.providers[0].source,
+                ProviderSource::Ccs { .. }
+            ));
+            app.writable = false;
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn settings_service_actions_keep_history_and_revalidate_routes(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     use crate::{
@@ -1048,8 +1110,8 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
         })
     });
     assert!(
-        cx.debug_bounds("service-edit-local").is_none(),
-        "imported services stay read-only"
+        cx.debug_bounds("service-edit-local").is_some(),
+        "imported services can be edited locally"
     );
     cx.simulate_resize(size(px(850.), px(700.)));
     draw(cx);

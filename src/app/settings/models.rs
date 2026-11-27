@@ -1,6 +1,7 @@
 //! Models settings.
 
 use super::*;
+use gpui_kit::component::notification::Notification;
 #[path = "models/editor_models.rs"]
 mod editor_models;
 use editor_models::{FetchModels, ModelsChanged, ProviderModels};
@@ -8,6 +9,7 @@ use editor_models::{FetchModels, ModelsChanged, ProviderModels};
 struct ProviderEditor {
     app: Entity<ConduitApp>,
     id: Option<String>,
+    source: ProviderSource,
     engine: Provider,
     fields: [Entity<InputState>; 3],
     models: Entity<ProviderModels>,
@@ -106,6 +108,10 @@ impl ProviderEditor {
             subscriptions,
             app,
             id: provider.as_ref().map(|p| p.id.clone()),
+            source: provider
+                .as_ref()
+                .map(|p| p.source.clone())
+                .unwrap_or_default(),
             engine,
             fields,
             models,
@@ -197,7 +203,7 @@ impl ProviderEditor {
             },
             protected_api_key: protected_key,
             models: draft.models,
-            source: Default::default(),
+            source: self.source.clone(),
             model_metadata: draft.metadata,
             claude_models: draft.claude,
         };
@@ -768,6 +774,16 @@ impl ConduitApp {
         if !self.writable || self.closing || self.connection_settings.saving {
             return;
         }
+        let provider = match provider
+            .map(|provider| provider.into_local(&self.ccs.database_path))
+            .transpose()
+        {
+            Ok(provider) => provider,
+            Err(error) => {
+                window.push_notification(Notification::error(error.to_string()), cx);
+                return;
+            }
+        };
         let title = if provider.is_some() {
             conduit::i18n::text_static("settings.models.edit_model_service")
         } else {
@@ -1218,6 +1234,118 @@ mod tests {
             app.read_with(cx, |app, _| app.store.providers[0].name.clone()),
             "Draft service"
         );
+        assert!(editor.read_with(cx, |editor, _| editor.error.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn imported_provider_editor_preserves_credentials_and_rolls_back_failed_transfer(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::providers::{ModelProvider, ProviderSource, RuntimeRoute, credentials};
+        let _locale = crate::test_support::chinese();
+        cx.update(gpui_kit::init);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let output = slot.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut provider: ModelProvider = serde_json::from_value(serde_json::json!({
+                "id":"ccs:codex:editor", "name":"Imported", "engine":"Codex",
+                "base_url":"https://old.invalid/v1", "api_key_env":"", "models":["fixture-model"]
+            }))
+            .unwrap();
+            let mut route = RuntimeRoute::endpoint(
+                super::Provider::Codex,
+                "Imported",
+                &provider.base_url,
+                Some("fixture-key".into()),
+            );
+            route.config.get_mut("model_providers").unwrap()["conduit"]["http_headers"] =
+                serde_json::json!({"x-test":"fixture-header"});
+            provider.source = ProviderSource::Ccs {
+                id: "editor".into(),
+                protected_route: Some(
+                    credentials::protect(&serde_json::to_string(&route).unwrap()).unwrap(),
+                ),
+            };
+            let original = serde_json::to_value(&provider).unwrap();
+            let draft = provider
+                .clone()
+                .into_local(std::path::Path::new("missing-editor-ccs.db"))
+                .unwrap();
+            let app = cx.new(|cx| {
+                let mut app = ConduitApp::with_store(
+                    window,
+                    cx,
+                    Ok(Store {
+                        providers: vec![provider],
+                        ccs_catalog: Some(Default::default()),
+                        ..Default::default()
+                    }),
+                    false,
+                    false,
+                );
+                app.startup = None;
+                app.persistence = crate::persistence::Persistence::with_writer(|_| {
+                    Err("synthetic transfer failure".into())
+                });
+                app
+            });
+            let editor = cx.new(|cx| {
+                ProviderEditor::new(app.clone(), Some(draft), super::Provider::Codex, window, cx)
+            });
+            editor.update(cx, |editor, cx| {
+                assert!(editor.can_close(cx));
+                assert!(
+                    editor.key.read(cx).value().is_empty(),
+                    "credentials stay out of the input text"
+                );
+            });
+            assert!(serde_json::to_value(&app.read(cx).store.providers[0]).unwrap() == original);
+            *output.borrow_mut() = Some((app.clone(), editor, original));
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let (app, editor, original) = slot.borrow().clone().unwrap();
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.fields[0].update(cx, |input, cx| {
+                    input.set_value("Locally managed", window, cx)
+                });
+                editor.fields[1].update(cx, |input, cx| {
+                    input.set_value("https://local.invalid/v1", window, cx)
+                });
+                editor.save(window, cx);
+                assert!(editor.saving);
+            })
+        });
+        settle_editor(&editor, cx);
+        app.read_with(cx, |app, _| {
+            assert!(serde_json::to_value(&app.store.providers[0]).unwrap() == original)
+        });
+        assert!(editor.read_with(cx, |editor, _| editor.error.is_some()));
+        cx.update(|window, cx| {
+            app.update(cx, |app, _| {
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()))
+            });
+            editor.update(cx, |editor, cx| editor.save(window, cx));
+        });
+        settle_editor(&editor, cx);
+        app.read_with(cx, |app, _| {
+            let provider = &app.store.providers[0];
+            assert!(provider.source.is_local());
+            assert_eq!(provider.id, "ccs:codex:editor");
+            assert_eq!(provider.name, "Locally managed");
+            let route = provider
+                .runtime_route(std::path::Path::new("missing-editor-ccs.db"))
+                .unwrap();
+            assert!(route.env["CONDUIT_PROVIDER_API_KEY"] == "fixture-key");
+            assert!(
+                route.config["model_providers"]["conduit"]["http_headers"]["x-test"]
+                    == "fixture-header"
+            );
+            assert_eq!(
+                route.config["model_providers"]["conduit"]["base_url"],
+                "https://local.invalid/v1"
+            );
+        });
         assert!(editor.read_with(cx, |editor, _| editor.error.is_none()));
     }
 

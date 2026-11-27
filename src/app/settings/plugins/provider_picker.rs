@@ -53,7 +53,9 @@ pub(super) fn choices(providers: &[ModelProvider]) -> Vec<ProviderChoice> {
                 return None;
             }
             let source = match &provider.source {
-                ProviderSource::Local => conduit::i18n::text("settings.services.local"),
+                ProviderSource::Local | ProviderSource::LocalImport { .. } => {
+                    conduit::i18n::text("settings.services.local")
+                }
                 ProviderSource::Ccs { .. } => "cc-switch".into(),
             };
             Some(ProviderChoice {
