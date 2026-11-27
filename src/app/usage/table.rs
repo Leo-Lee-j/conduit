@@ -68,34 +68,62 @@ impl UsageTable {
         }
     }
 
-    fn columns(&self) -> &[(&'static str, f32, bool)] {
+    fn columns(&self) -> &[(&'static str, Option<f32>, bool)] {
         match self.tab {
             TableTab::Records => &[
-                ("usage.time", 108., false),
-                ("usage.engine", 88., false),
-                ("usage.provider", 110., false),
-                ("usage.model", 140., false),
-                ("usage.ordinary_input", 86., true),
-                ("usage.cache_short", 86., true),
-                ("usage.cache_write_short", 86., true),
-                ("usage.output_short", 74., true),
-                ("usage.first_response", 100., true),
-                ("usage.elapsed", 80., true),
-                ("usage.status", 76., false),
-                ("usage.open_session", 48., false),
+                ("usage.time", None, false),
+                ("usage.engine", None, false),
+                ("usage.provider", None, false),
+                ("usage.model", None, false),
+                ("usage.ordinary_input", Some(86.), true),
+                ("usage.cache_short", Some(86.), true),
+                ("usage.cache_write_short", Some(86.), true),
+                ("usage.output_short", Some(74.), true),
+                ("usage.first_response", Some(100.), true),
+                ("usage.elapsed", Some(80.), true),
+                ("usage.status", None, false),
+                ("usage.open_session", Some(48.), false),
             ],
             TableTab::Providers | TableTab::Models => &[
-                ("usage.model", 240., false),
-                ("usage.turns_short", 78., true),
-                ("usage.total_tokens", 102., true),
-                ("usage.ordinary_input", 95., true),
-                ("usage.cache_short", 95., true),
-                ("usage.cache_write_short", 95., true),
-                ("usage.output_short", 85., true),
-                ("usage.usage_share", 85., true),
-                ("usage.filter", 76., false),
+                ("usage.model", None, false),
+                ("usage.turns_short", Some(78.), true),
+                ("usage.total_tokens", Some(102.), true),
+                ("usage.ordinary_input", Some(95.), true),
+                ("usage.cache_short", Some(95.), true),
+                ("usage.cache_write_short", Some(95.), true),
+                ("usage.output_short", Some(85.), true),
+                ("usage.usage_share", Some(85.), true),
+                ("usage.filter", Some(96.), false),
             ],
         }
+    }
+
+    fn auto_width(&self, col: usize, key: &'static str) -> f32 {
+        fn text_width(value: &str) -> f32 {
+            value
+                .chars()
+                .map(|character| {
+                    if character.is_ascii() {
+                        if character.is_ascii_uppercase() {
+                            7.5
+                        } else {
+                            6.5
+                        }
+                    } else {
+                        12.
+                    }
+                })
+                .sum::<f32>()
+                + 28.
+        }
+
+        let header = text_width(&label(key).to_string());
+        self.rows
+            .iter()
+            .filter_map(|row| row.cells.get(col))
+            .map(|value| text_width(&value.to_string()))
+            .fold(header, f32::max)
+            .clamp(64., 180.)
     }
 }
 
@@ -120,6 +148,7 @@ impl TableDelegate for UsageTable {
         if self.tab == TableTab::Providers && col == 0 {
             key = "usage.provider";
         }
+        let width = width.unwrap_or_else(|| self.auto_width(col, key));
         Column::new(
             key,
             if col + 1 == self.columns().len() {

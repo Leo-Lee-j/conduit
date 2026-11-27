@@ -170,6 +170,35 @@ impl UsagePanel {
                 h_flex()
                     .items_center()
                     .gap_1()
+                    .child(
+                        Button::new("usage-period-month")
+                            .debug_selector(|| "usage-period-month".into())
+                            .small()
+                            .compact()
+                            .ghost()
+                            .selected(self.period == UsagePeriod::Month)
+                            .label(label("usage.monthly"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_period(UsagePeriod::Month, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("usage-period-year")
+                            .debug_selector(|| "usage-period-year".into())
+                            .small()
+                            .compact()
+                            .ghost()
+                            .selected(self.period == UsagePeriod::Year)
+                            .label(label("usage.yearly"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_period(UsagePeriod::Year, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(rgb(palette().border))
@@ -179,17 +208,27 @@ impl UsagePanel {
                             .compact()
                             .ghost()
                             .icon(FullIconName::ChevronLeft)
-                            .accessibility_label(label("usage.previous_month"))
-                            .tooltip(label("usage.previous_month"))
+                            .accessibility_label(label(if self.period == UsagePeriod::Month {
+                                "usage.previous_month"
+                            } else {
+                                "usage.previous_year"
+                            }))
+                            .tooltip(label(if self.period == UsagePeriod::Month {
+                                "usage.previous_month"
+                            } else {
+                                "usage.previous_year"
+                            }))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.shift_month(-1, window, cx)),
+                                cx.listener(|this, _, window, cx| {
+                                    this.shift_period(-1, window, cx)
+                                }),
                             ),
                     )
                     .child(
                         div()
                             .w(px(106.))
                             .text_center()
-                            .child(self.month.read(cx).value().to_string()),
+                            .child(self.period_input.read(cx).value().to_string()),
                     )
                     .child(
                         Button::new("usage-next-month")
@@ -197,10 +236,18 @@ impl UsagePanel {
                             .compact()
                             .ghost()
                             .icon(FullIconName::ChevronRight)
-                            .accessibility_label(label("usage.next_month"))
-                            .tooltip(label("usage.next_month"))
+                            .accessibility_label(label(if self.period == UsagePeriod::Month {
+                                "usage.next_month"
+                            } else {
+                                "usage.next_year"
+                            }))
+                            .tooltip(label(if self.period == UsagePeriod::Month {
+                                "usage.next_month"
+                            } else {
+                                "usage.next_year"
+                            }))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.shift_month(1, window, cx)),
+                                cx.listener(|this, _, window, cx| this.shift_period(1, window, cx)),
                             ),
                     ),
             )
@@ -325,9 +372,16 @@ impl UsagePanel {
             .gap_2()
             .flex_wrap()
             .child(
-                heading("usage.trend", label("usage.daily_chart_note"))
-                    .font_semibold()
-                    .text_size(ui_text_size(16.)),
+                heading(
+                    "usage.trend",
+                    label(if self.period == UsagePeriod::Year {
+                        "usage.yearly_chart_note"
+                    } else {
+                        "usage.daily_chart_note"
+                    }),
+                )
+                .font_semibold()
+                .text_size(ui_text_size(16.)),
             )
             .child(div().flex_1());
         if totals.incomplete > 0 {
@@ -375,9 +429,20 @@ impl UsagePanel {
         if self.chart_open {
             if let Some(peak) = insights.peak() {
                 overview = overview.child(caption(message(
-                    "usage.peak_day",
+                    if self.period == UsagePeriod::Year {
+                        "usage.peak_period"
+                    } else {
+                        "usage.peak_day"
+                    },
                     &[
-                        ("date", peak.date.to_string()),
+                        (
+                            "date",
+                            if self.period == UsagePeriod::Year {
+                                peak.date.format("%Y-%m").to_string()
+                            } else {
+                                peak.date.to_string()
+                            },
+                        ),
                         ("tokens", format_tokens(peak.tokens)),
                     ],
                 )));
@@ -515,7 +580,7 @@ impl UsagePanel {
                 delegate.page = page.index;
                 delegate.locale = locale;
                 delegate.rows = rows;
-                if columns_changed {
+                if columns_changed || rows_changed {
                     table.refresh(cx);
                 }
                 if page_changed || rows_changed {

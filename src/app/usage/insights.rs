@@ -1,4 +1,5 @@
 //! Comparisons use equal calendar ranges; projections describe observed usage only.
+use super::UsagePeriod;
 use super::report::{Report, service_key};
 use crate::{
     domain::Provider,
@@ -10,6 +11,7 @@ use std::path::Path;
 #[derive(Clone)]
 pub(super) struct Day {
     pub date: NaiveDate,
+    pub band: String,
     pub tokens: u64,
     pub turns: usize,
     pub incomplete: usize,
@@ -22,6 +24,7 @@ pub(super) struct Forecast {
 }
 
 pub(super) struct Insights {
+    pub period: UsagePeriod,
     pub days: Vec<Day>,
     pub first_seen: Option<NaiveDate>,
     pub elapsed_days: u32,
@@ -46,21 +49,36 @@ impl Insights {
         ledger: &Ledger,
         workspace: &Path,
         first: NaiveDate,
+        end: NaiveDate,
         today: NaiveDate,
+        period: UsagePeriod,
         selected: Option<&str>,
         report: &Report,
         engine: Option<Provider>,
     ) -> Self {
-        let end = first.checked_add_months(Months::new(1)).unwrap() - Days::new(1);
         let elapsed_days = if first > today {
             0
         } else {
-            today.min(end).day()
+            (today.min(end) - first).num_days() as u32 + 1
         };
-        let previous_first = first.checked_sub_months(Months::new(1)).unwrap();
-        let previous_days = (first - Days::new(1)).day();
+        let previous_first = first
+            .checked_sub_months(Months::new(if period == UsagePeriod::Year {
+                12
+            } else {
+                1
+            }))
+            .unwrap();
+        let previous_end = first.checked_sub_days(Days::new(1)).unwrap();
+        let previous_days = (previous_end - previous_first).num_days() as u32 + 1;
         let comparison_days = elapsed_days.min(previous_days);
+        let previous_comparison_end = (comparison_days > 0)
+            .then(|| previous_first.checked_add_days(Days::new(u64::from(comparison_days - 1))))
+            .flatten();
+        let current_comparison_end = (comparison_days > 0)
+            .then(|| first.checked_add_days(Days::new(u64::from(comparison_days - 1))))
+            .flatten();
         let mut result = Self {
+            period,
             days: Vec::new(),
             first_seen: None,
             elapsed_days,
@@ -82,10 +100,13 @@ impl Insights {
                 continue;
             };
             result.first_seen = Some(result.first_seen.map_or(date, |first| first.min(date)));
-            if date >= previous_first && date < first && date.day() <= comparison_days {
+            if comparison_days > 0
+                && date >= previous_first
+                && Some(date) <= previous_comparison_end
+            {
                 result.previous.add(record);
             }
-            if date >= first && date <= end && date.day() <= comparison_days {
+            if comparison_days > 0 && date >= first && Some(date) <= current_comparison_end {
                 result.comparable_current.add(record);
             }
             if date >= window_start && date <= window_end {
@@ -98,21 +119,63 @@ impl Insights {
             && result.previous.turns > 0
             && result.previous.incomplete == 0
             && result.comparable_current.incomplete == 0;
-        result.days = first
-            .iter_days()
-            .take(elapsed_days as usize)
-            .map(|date| {
-                let totals = report.daily.get(&date.format("%Y-%m-%d").to_string());
-                Day {
-                    date,
-                    tokens: totals.map_or(0, Totals::tokens),
-                    turns: totals.map_or(0, |totals| totals.turns),
-                    incomplete: totals.map_or(0, |totals| totals.incomplete),
-                    observed: result.first_seen.is_some_and(|first| first <= date),
+        let chart_end = today.min(end);
+        if period == UsagePeriod::Year {
+            let mut month = first;
+            while month <= chart_end {
+                let month_end = month
+                    .checked_add_months(Months::new(1))
+                    .and_then(|next| next.checked_sub_days(Days::new(1)))
+                    .unwrap_or(end)
+                    .min(end);
+                let prefix = month.format("%Y-%m").to_string();
+                let mut tokens = 0u64;
+                let mut turns = 0;
+                let mut incomplete = 0;
+                for (date, totals) in &report.daily {
+                    if date.starts_with(&prefix) {
+                        let Some(date) = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok() else {
+                            continue;
+                        };
+                        if date <= today {
+                            tokens = tokens.saturating_add(totals.tokens());
+                            turns += totals.turns;
+                            incomplete += totals.incomplete;
+                        }
+                    }
                 }
-            })
-            .collect();
-        if today >= first
+                result.days.push(Day {
+                    date: month,
+                    band: month.format("%m").to_string(),
+                    tokens,
+                    turns,
+                    incomplete,
+                    observed: result.first_seen.is_some_and(|first| first <= month_end),
+                });
+                let Some(next) = month.checked_add_months(Months::new(1)) else {
+                    break;
+                };
+                month = next;
+            }
+        } else {
+            result.days = first
+                .iter_days()
+                .take(elapsed_days as usize)
+                .map(|date| {
+                    let totals = report.daily.get(&date.format("%Y-%m-%d").to_string());
+                    Day {
+                        date,
+                        band: date.day().to_string(),
+                        tokens: totals.map_or(0, Totals::tokens),
+                        turns: totals.map_or(0, |totals| totals.turns),
+                        incomplete: totals.map_or(0, |totals| totals.incomplete),
+                        observed: result.first_seen.is_some_and(|first| first <= date),
+                    }
+                })
+                .collect();
+        }
+        if period == UsagePeriod::Month
+            && today >= first
             && today <= end
             && !ledger.truncated
             && report.filtered.turns > 0
@@ -163,7 +226,10 @@ mod tests {
     use chrono::{Local, TimeZone};
 
     fn day(month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, month, day).unwrap()
+        date(2026, month, day)
+    }
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
     fn record(date: NaiveDate, tokens: u64) -> Observation {
         Observation {
@@ -189,10 +255,24 @@ mod tests {
         }
     }
     fn build(ledger: &Ledger, first: NaiveDate, today: NaiveDate) -> Insights {
+        let end = first.checked_add_months(Months::new(1)).unwrap() - Days::new(1);
+        build_period(ledger, first, end, today, UsagePeriod::Month)
+    }
+    fn build_period(
+        ledger: &Ledger,
+        first: NaiveDate,
+        end: NaiveDate,
+        today: NaiveDate,
+        period: UsagePeriod,
+    ) -> Insights {
+        let key = match period {
+            UsagePeriod::Month => first.format("%Y-%m").to_string(),
+            UsagePeriod::Year => first.format("%Y").to_string(),
+        };
         let report = Report::build(
             &ledger.observations,
             Path::new("C:/usage"),
-            &first.format("%Y-%m").to_string(),
+            &key,
             &[],
             None,
             None,
@@ -201,7 +281,9 @@ mod tests {
             ledger,
             Path::new("C:/usage"),
             first,
+            end,
             today,
+            period,
             None,
             &report,
             None,
@@ -229,6 +311,43 @@ mod tests {
         assert!(!build(&ledger, day(3, 1), day(4, 1)).comparable);
         ledger.observations.remove(0);
         assert!(!build(&ledger, day(3, 1), day(4, 1)).comparable);
+    }
+
+    #[test]
+    fn yearly_insights_compare_matching_dates_and_chart_monthly_totals() {
+        let mut ledger = Ledger::default();
+        for (date, tokens) in [
+            (date(2025, 1, 1), 100),
+            (date(2025, 3, 5), 100),
+            (date(2025, 3, 6), 900),
+            (date(2026, 1, 1), 200),
+            (date(2026, 2, 1), 50),
+            (date(2026, 3, 5), 200),
+            (date(2026, 3, 6), 1800),
+        ] {
+            ledger.record(record(date, tokens));
+        }
+        let insights = build_period(
+            &ledger,
+            date(2026, 1, 1),
+            date(2026, 12, 31),
+            date(2026, 3, 5),
+            UsagePeriod::Year,
+        );
+        assert_eq!(insights.days.len(), 3);
+        assert_eq!(
+            insights
+                .days
+                .iter()
+                .map(|month| month.tokens)
+                .collect::<Vec<_>>(),
+            [200, 50, 200]
+        );
+        assert_eq!(insights.comparison_days, 64);
+        assert_eq!(insights.previous.tokens(), 200);
+        assert_eq!(insights.comparable_current.tokens(), 450);
+        assert_eq!(insights.change(), Some(125.));
+        assert!(insights.forecast.is_none());
     }
 
     #[test]

@@ -254,7 +254,7 @@ fn dashboard_filters_reflow_and_chart_toggle_preserve_ledger_scope(cx: &mut Test
     cx.update(|_, cx| {
         let app = host.read(cx);
         let panel = panel.read(cx);
-        let month = panel.month.read(cx).value().to_string();
+        let month = panel.period_input.read(cx).value().to_string();
         let report = Report::build(
             &app.store.usage_ledger.observations,
             &root,
@@ -339,7 +339,7 @@ fn dashboard_filters_reflow_and_chart_toggle_preserve_ledger_scope(cx: &mut Test
     }
     cx.update(|_, cx| {
         let app = host.read(cx);
-        let month = panel.read(cx).month.read(cx).value().to_string();
+        let month = panel.read(cx).period_input.read(cx).value().to_string();
         let report = Report::build(
             &app.store.usage_ledger.observations,
             &root,
@@ -361,6 +361,27 @@ fn dashboard_filters_reflow_and_chart_toggle_preserve_ledger_scope(cx: &mut Test
     assert_eq!(super::dashboard::first_response_value(Some(6306)), "6.3s");
     assert_eq!(super::dashboard::first_response_value(Some(0)), "0.0s");
     assert_eq!(super::dashboard::first_response_value(None), "未记录");
+
+    click(cx, "usage-period-year");
+    cx.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert_eq!(panel.period, super::UsagePeriod::Year);
+        assert_eq!(
+            panel.period_input.read(cx).value(),
+            chrono::Local::now().format("%Y").to_string()
+        );
+        let snapshot = panel.cache.snapshot();
+        assert_eq!(snapshot.report().filtered.turns, 3);
+        assert_eq!(
+            snapshot
+                .all_insights
+                .days
+                .iter()
+                .map(|month| month.tokens)
+                .sum::<u64>(),
+            snapshot.all_report.filtered.tokens()
+        );
+    });
 }
 
 #[gpui_kit::test]

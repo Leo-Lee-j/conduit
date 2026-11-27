@@ -1,6 +1,5 @@
 use super::insights::{Day, Insights, high_average};
 use super::*;
-use chrono::{Datelike, NaiveDate};
 use gpui_kit::component::{chart::BarChart, plot::shape::BarAlignment};
 
 pub(super) fn message(key: &str, args: &[(&str, String)]) -> String {
@@ -73,17 +72,22 @@ fn reminder_state(
 }
 
 pub(super) fn daily_chart(insights: &Insights) -> impl IntoElement + use<> {
+    let yearly = insights.period == UsagePeriod::Year;
     div()
         .id("usage-daily-chart-region")
         .debug_selector(|| "usage-daily-chart-region".into())
         .h(px(170.))
         .w_full()
         .role(Role::Group)
-        .aria_label(label("usage.daily_chart_note"))
+        .aria_label(label(if yearly {
+            "usage.yearly_chart_note"
+        } else {
+            "usage.daily_chart_note"
+        }))
         .child(
             BarChart::new(insights.days.clone())
                 .id("usage-daily-chart")
-                .band(|day: &Day| SharedString::from(day.date.day().to_string()))
+                .band(|day: &Day| SharedString::from(day.band.clone()))
                 .value(|day| day.tokens as f64)
                 .fill(|day, _, _, _| {
                     rgb(if day.incomplete > 0 {
@@ -100,7 +104,13 @@ pub(super) fn daily_chart(insights: &Insights) -> impl IntoElement + use<> {
                 .grid_dashed(false)
                 .corner_radii(px(2.))
                 .appear(false)
-                .tooltip_title(|day| day.date.format("%Y-%m-%d").to_string().into())
+                .tooltip_title(move |day| {
+                    if yearly {
+                        day.date.format("%Y-%m").to_string().into()
+                    } else {
+                        day.date.format("%Y-%m-%d").to_string().into()
+                    }
+                })
                 .tooltip_value(|day, _| {
                     if !day.observed {
                         return label("usage.before_records").into();
@@ -252,7 +262,11 @@ impl UsagePanel {
 
     fn comparison(&self, insights: &Insights) -> Div {
         let range = message(
-            "usage.comparison_range",
+            if insights.period == UsagePeriod::Year {
+                "usage.comparison_range_year"
+            } else {
+                "usage.comparison_range"
+            },
             &[("days", insights.comparison_days.to_string())],
         );
         let mut result = card().flex_1().min_w_0().child(section(
@@ -260,7 +274,14 @@ impl UsagePanel {
             if insights.comparable {
                 range.clone()
             } else {
-                format!("{range}\n\n{}", label("usage.comparison_unavailable"))
+                format!(
+                    "{range}\n\n{}",
+                    label(if insights.period == UsagePeriod::Year {
+                        "usage.comparison_unavailable_year"
+                    } else {
+                        "usage.comparison_unavailable"
+                    })
+                )
             },
         ));
         if !insights.comparable {
@@ -269,12 +290,22 @@ impl UsagePanel {
         result = result.child(caption(range));
         let data = vec![
             (
-                label("usage.previous_period").to_owned(),
+                label(if insights.period == UsagePeriod::Year {
+                    "usage.previous_year_period"
+                } else {
+                    "usage.previous_period"
+                })
+                .to_owned(),
                 insights.previous.tokens(),
                 false,
             ),
             (
-                label("usage.selected_period").to_owned(),
+                label(if insights.period == UsagePeriod::Year {
+                    "usage.selected_year_period"
+                } else {
+                    "usage.selected_period"
+                })
+                .to_owned(),
                 insights.comparable_current.tokens(),
                 true,
             ),
@@ -320,29 +351,31 @@ impl UsagePanel {
 
     fn reminder(
         &self,
-        report: &Report,
-        insights: &Insights,
+        tokens: u64,
+        forecast: Option<&super::insights::Forecast>,
+        show_forecast_unavailable: bool,
         limit: u64,
         writable: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let tokens = report.totals.tokens();
         let ratio = if limit > 0 {
             tokens as f64 * 100. / limit as f64
         } else {
             0.
         };
-        let forecast = insights.forecast.as_ref();
         let (status, color) = reminder_state(tokens, limit, forecast);
         let mut reminder_note = format!(
             "{}\n\n{}",
             label("usage.workspace_reminder_scope"),
             label("usage.budget_hint"),
         );
+        if !show_forecast_unavailable {
+            reminder_note.push_str(&format!("\n\n{}", label("usage.current_month_budget")));
+        }
         if limit == 0 {
             reminder_note.push_str(&format!("\n\n{}", label("usage.reminder_optional")));
         }
-        if forecast.is_none() {
+        if show_forecast_unavailable && forecast.is_none() {
             reminder_note.push_str(&format!(
                 "\n\n{}\n\n{}",
                 label("usage.forecast_unavailable"),
@@ -604,10 +637,8 @@ impl Render for UsagePanel {
         };
         let app = host.read(cx);
         let writable = app.writable && !app.closing;
-        let month = self.month.read(cx).value().to_string();
-        let first = (month.len() == 7)
-            .then(|| NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").ok())
-            .flatten();
+        let period_key = self.period_input.read(cx).value().to_string();
+        let range = self.period.range(&period_key);
         let workspace = app
             .store
             .workspaces
@@ -623,10 +654,10 @@ impl Render for UsagePanel {
             .find(|budget| budget.workspace == self.workspace)
             .map_or(0, |budget| budget.monthly_tokens);
         let mut content = v_flex().w_full().max_w(px(1440.)).gap_3();
-        if let Some(first) = first {
+        if let Some((first, end)) = range {
             let ledger = &app.store.usage_ledger;
             let today = Local::now().date_naive();
-            let snapshot = self.snapshot(app, &month, first, today);
+            let snapshot = self.snapshot(app, &period_key, first, end, today, self.period);
             let all_report = &snapshot.all_report;
             let all_insights = &snapshot.all_insights;
             let report = snapshot.report();
@@ -642,17 +673,35 @@ impl Render for UsagePanel {
                 );
             }
             content = content.child(self.dashboard_overview(report, ledger.truncated));
-            content = content
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .flex_wrap()
-                        .gap_3()
-                        .child(self.dashboard_daily(report, insights, ledger.truncated, cx))
-                        .child(self.concentration(report, cx)),
-                )
-                .child(self.reminder(all_report, all_insights, limit, writable, cx));
+            content = content.child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(self.dashboard_daily(report, insights, ledger.truncated, cx))
+                    .child(self.concentration(report, cx)),
+            );
+            let reminder_tokens = if self.period == UsagePeriod::Year {
+                ledger
+                    .monthly(&self.workspace, &today.format("%Y-%m").to_string())
+                    .tokens()
+            } else {
+                all_report.totals.tokens()
+            };
+            if self.period == UsagePeriod::Year {
+                content =
+                    content.child(self.reminder(reminder_tokens, None, false, limit, writable, cx));
+            } else {
+                content = content.child(self.reminder(
+                    reminder_tokens,
+                    all_insights.forecast.as_ref(),
+                    true,
+                    limit,
+                    writable,
+                    cx,
+                ));
+            }
             if self.details_open {
                 let change = insights.change().map_or_else(
                     || label("usage.no_comparison").into(),
@@ -692,7 +741,12 @@ impl Render for UsagePanel {
                 .child(self.dashboard_header(workspace, cx))
                 .child(self.dashboard_filters(&Report::default(), cx))
                 .child(
-                    caption(label("usage.invalid_month")).text_color(rgb(palette().danger_text)),
+                    caption(label(if self.period == UsagePeriod::Month {
+                        "usage.invalid_month"
+                    } else {
+                        "usage.invalid_year"
+                    }))
+                    .text_color(rgb(palette().danger_text)),
                 );
         }
         v_flex()

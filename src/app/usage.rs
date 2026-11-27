@@ -1,7 +1,7 @@
 //! Known usage and advisory token budgets; no inferred monetary billing.
 use super::*;
 use crate::usage_ledger::{ApiRequestOutcome, Observation, Totals};
-use chrono::Months;
+use chrono::{Datelike, Days, Months, NaiveDate};
 use gpui_kit::component::progress::Progress;
 mod cache;
 mod dashboard;
@@ -19,6 +19,42 @@ pub(super) struct UsageUi {
     pub(super) panels: HashMap<u64, Entity<UsagePanel>>,
     pub(super) roots: HashMap<u64, PathBuf>,
     next_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum UsagePeriod {
+    #[default]
+    Month,
+    Year,
+}
+
+impl UsagePeriod {
+    fn range(self, value: &str) -> Option<(NaiveDate, NaiveDate)> {
+        let bytes = value.as_bytes();
+        let valid = match self {
+            Self::Month => {
+                bytes.len() == 7
+                    && bytes[4] == b'-'
+                    && bytes[..4].iter().all(u8::is_ascii_digit)
+                    && bytes[5..].iter().all(u8::is_ascii_digit)
+            }
+            Self::Year => bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit),
+        };
+        if !valid {
+            return None;
+        }
+        let first = match self {
+            Self::Month => NaiveDate::parse_from_str(&format!("{value}-01"), "%Y-%m-%d").ok()?,
+            Self::Year => NaiveDate::from_ymd_opt(value.parse::<i32>().ok()?, 1, 1)?,
+        };
+        let end = match self {
+            Self::Month => first
+                .checked_add_months(Months::new(1))?
+                .checked_sub_days(Days::new(1))?,
+            Self::Year => NaiveDate::from_ymd_opt(value.parse::<i32>().ok()?, 12, 31)?,
+        };
+        Some((first, end))
+    }
 }
 
 fn label(key: &'static str) -> &'static str {
@@ -176,9 +212,10 @@ impl ConduitApp {
             .find(|b| b.workspace == workspace)
             .map_or(0, |b| b.monthly_tokens);
         let host = cx.entity();
+        let now = Local::now();
         let panel = cx.new(|cx| {
-            let month = cx.new(|cx| {
-                InputState::new(window, cx).default_value(Local::now().format("%Y-%m").to_string())
+            let period_input = cx.new(|cx| {
+                InputState::new(window, cx).default_value(now.format("%Y-%m").to_string())
             });
             let budget =
                 cx.new(|cx| InputState::new(window, cx).default_value(format_budget(budget)));
@@ -195,10 +232,21 @@ impl ConduitApp {
                 ),
                 cx.observe(&host, |_, _, cx| cx.notify()),
                 cx.subscribe(
-                    &month,
+                    &period_input,
                     |this: &mut UsagePanel, _, event: &InputEvent, cx| {
                         if !matches!(event, InputEvent::Change) {
                             return;
+                        }
+                        if this.period == UsagePeriod::Month
+                            && let Some(month) = this
+                                .period_input
+                                .read(cx)
+                                .value()
+                                .get(5..7)
+                                .and_then(|month| month.parse::<u32>().ok())
+                                .filter(|month| (1..=12).contains(month))
+                        {
+                            this.month_in_year = month;
                         }
                         this.selected_service = None;
                         this.page = 0;
@@ -222,7 +270,9 @@ impl ConduitApp {
             UsagePanel {
                 host: host.downgrade(),
                 workspace: workspace.clone(),
-                month,
+                period_input,
+                period: UsagePeriod::Month,
+                month_in_year: now.month(),
                 budget,
                 error: None,
                 selected_service: None,
@@ -253,7 +303,9 @@ impl ConduitApp {
 pub(super) struct UsagePanel {
     host: WeakEntity<ConduitApp>,
     pub(super) workspace: PathBuf,
-    month: Entity<InputState>,
+    period_input: Entity<InputState>,
+    period: UsagePeriod,
+    month_in_year: u32,
     budget: Entity<InputState>,
     error: Option<String>,
     selected_service: Option<String>,
@@ -273,7 +325,10 @@ pub(super) struct UsagePanel {
 }
 impl UsagePanel {
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.month.read(cx).focus_handle(cx).focus(window, cx);
+        self.period_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.host.upgrade() else {
@@ -299,23 +354,62 @@ impl UsagePanel {
         cx.notify();
     }
 
-    fn shift_month(&mut self, amount: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.month.read(cx).value().to_string();
-        let Some(date) =
-            chrono::NaiveDate::parse_from_str(&format!("{current}-01"), "%Y-%m-%d").ok()
-        else {
+    fn set_period(&mut self, period: UsagePeriod, window: &mut Window, cx: &mut Context<Self>) {
+        if self.period == period {
+            return;
+        }
+        let current = self.period_input.read(cx).value().to_string();
+        let year = current
+            .get(..4)
+            .filter(|year| year.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_owned)
+            .unwrap_or_else(|| Local::now().format("%Y").to_string());
+        if self.period == UsagePeriod::Month {
+            self.month_in_year = current
+                .get(5..7)
+                .and_then(|month| month.parse().ok())
+                .filter(|month| (1..=12).contains(month))
+                .unwrap_or(self.month_in_year);
+        }
+        let value = match period {
+            UsagePeriod::Month => format!("{year}-{:02}", self.month_in_year),
+            UsagePeriod::Year => year,
+        };
+        self.period = period;
+        self.period_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        self.selected_service = None;
+        self.page = 0;
+        self.model_details.clear();
+        cx.notify();
+    }
+
+    fn shift_period(&mut self, amount: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.period_input.read(cx).value().to_string();
+        let Some((first, _)) = self.period.range(&current) else {
             return;
         };
-        let months = Months::new(amount.unsigned_abs());
-        let date = if amount < 0 {
-            date.checked_sub_months(months)
+        let step = if self.period == UsagePeriod::Year {
+            12
         } else {
-            date.checked_add_months(months)
+            1
+        };
+        let months = Months::new(amount.unsigned_abs().saturating_mul(step));
+        let date = if amount < 0 {
+            first.checked_sub_months(months)
+        } else {
+            first.checked_add_months(months)
         };
         let Some(date) = date else { return };
-        self.month.update(cx, |input, cx| {
-            input.set_value(date.format("%Y-%m").to_string(), window, cx)
-        });
+        let value = match self.period {
+            UsagePeriod::Month => {
+                self.month_in_year = date.month();
+                date.format("%Y-%m").to_string()
+            }
+            UsagePeriod::Year => date.format("%Y").to_string(),
+        };
+        self.period_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
         self.selected_service = None;
         self.page = 0;
         self.model_details.clear();
@@ -524,7 +618,8 @@ mod budget_tests {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{Observation, Provider, files, unix_now};
+    use super::{Observation, Provider, UsagePeriod, files, unix_now};
+    use chrono::NaiveDate;
     use gpui_kit::{Modifiers, MouseButton, TestAppContext};
 
     #[gpui_kit::test]
@@ -539,7 +634,7 @@ mod tests {
                 let panel = app.usage_ui.panels[&first].clone();
                 panel.update(cx, |panel, cx| {
                     panel
-                        .month
+                        .period_input
                         .update(cx, |input, cx| input.set_value("2026-01", window, cx));
                     panel
                         .budget
@@ -558,7 +653,10 @@ mod tests {
                 assert_ne!(first, second);
                 app.select_document(files::DocumentTab::Usage(first), window, cx);
                 assert_eq!(app.selected_workspace, Some(0));
-                assert_eq!(panel.read(cx).month.read(cx).value().as_str(), "2026-01");
+                assert_eq!(
+                    panel.read(cx).period_input.read(cx).value().as_str(),
+                    "2026-01"
+                );
                 assert_eq!(panel.read(cx).budget.read(cx).value().as_str(), "0.012345");
                 app.select_document(files::DocumentTab::Settings, window, cx);
                 assert_eq!(app.active_document(), Some(files::DocumentTab::Settings));
@@ -577,6 +675,26 @@ mod tests {
                 assert!(app.usage_ui.panels.is_empty());
             });
         });
+    }
+
+    #[test]
+    fn usage_periods_resolve_calendar_boundaries() {
+        assert_eq!(
+            UsagePeriod::Month.range("2024-02"),
+            Some((
+                NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2024, 2, 29).unwrap(),
+            ))
+        );
+        assert_eq!(
+            UsagePeriod::Year.range("2025"),
+            Some((
+                NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2025, 12, 31).unwrap(),
+            ))
+        );
+        assert!(UsagePeriod::Year.range("2025-01").is_none());
+        assert!(UsagePeriod::Month.range("2025-1").is_none());
     }
 
     #[gpui_kit::test]
@@ -629,7 +747,7 @@ mod tests {
         cx.update(|window, cx| {
             assert!(panel.read(cx).selected_service.is_some());
             panel.update(cx, |panel, cx| {
-                panel.month.update(cx, |input, cx| {
+                panel.period_input.update(cx, |input, cx| {
                     input.set_value("2020-01", window, cx);
                     cx.emit(super::InputEvent::Change);
                 })
