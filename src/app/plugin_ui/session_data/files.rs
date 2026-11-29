@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Weak},
 };
 
+mod command_writes;
+
 #[derive(Default)]
 pub(super) struct Cache {
     sources: Vec<Weak<crate::domain::ChatItemData>>,
@@ -18,7 +20,9 @@ struct FileChange {
     status: EditFileStatus,
     added: usize,
     removed: usize,
-    latest: Arc<EditFileDiff>,
+    latest: Option<Arc<EditFileDiff>>,
+    command_key: Option<String>,
+    incomplete: bool,
 }
 
 #[derive(Default)]
@@ -42,7 +46,34 @@ impl Changes {
             }
             // Every listed file can open its preview, including files beyond the
             // eight inline previews retained by an ordinary tool card.
-            for diff in edit_tool_diffs_with_limit(item, usize::MAX).unwrap_or_default() {
+            let diffs = edit_tool_diffs_with_limit(item, usize::MAX).unwrap_or_default();
+            if diffs.is_empty() {
+                for path in command_writes::paths(item, root) {
+                    let mut path = workspace_relative_path(&path, Some(root));
+                    if std::path::Path::new(&path).is_absolute()
+                        && let Some(root) = canonical_root.as_deref()
+                    {
+                        path = workspace_relative_path(&path, Some(root));
+                    }
+                    let file = changes.files.entry(path).or_insert_with(|| FileChange {
+                        status: EditFileStatus::Modified,
+                        added: 0,
+                        removed: 0,
+                        latest: None,
+                        command_key: None,
+                        incomplete: true,
+                    });
+                    // A later command supersedes the old preview. Keep the known
+                    // totals, but never invent a diff or a zero-line change.
+                    if file.status == EditFileStatus::Deleted {
+                        file.status = EditFileStatus::Modified;
+                    }
+                    file.latest = None;
+                    file.command_key = Some(item.key.clone());
+                    file.incomplete = true;
+                }
+            }
+            for diff in diffs {
                 let mut path = workspace_relative_path(&diff.path, Some(root));
                 if std::path::Path::new(&path).is_absolute()
                     && let Some(root) = canonical_root.as_deref()
@@ -56,7 +87,9 @@ impl Changes {
                     status: diff.status,
                     added: 0,
                     removed: 0,
-                    latest: diff.clone(),
+                    latest: Some(diff.clone()),
+                    command_key: None,
+                    incomplete: false,
                 });
                 // A file created in this conversation remains new after later edits.
                 if file.status != EditFileStatus::Added || diff.status != EditFileStatus::Modified {
@@ -64,7 +97,8 @@ impl Changes {
                 }
                 file.added += diff.added;
                 file.removed += diff.removed;
-                file.latest = diff;
+                file.latest = Some(diff);
+                file.command_key = None;
             }
         }
         // Query the recorded paths in a batch: walking the current tree would
@@ -149,14 +183,33 @@ pub(super) fn render(
     let summary = changes.map_or_else(
         || text("session_data.loading_history").into(),
         |changes| {
-            conduit::i18n::format(
+            let unknown = changes
+                .files
+                .values()
+                .filter(|file| file.incomplete)
+                .count();
+            if unknown > 0 && changes.added == 0 && changes.removed == 0 {
+                return conduit::i18n::format(
+                    "session_data.files_summary_unknown",
+                    &[("count", changes.files.len().to_string())],
+                );
+            }
+            let summary = conduit::i18n::format(
                 "session_data.files_summary",
                 &[
                     ("count", changes.files.len().to_string()),
                     ("added", changes.added.to_string()),
                     ("removed", changes.removed.to_string()),
                 ],
-            )
+            );
+            if unknown == 0 {
+                summary
+            } else {
+                conduit::i18n::format(
+                    "session_data.files_summary_incomplete",
+                    &[("summary", summary), ("count", unknown.to_string())],
+                )
+            }
         },
     );
     let mut card = card()
@@ -187,6 +240,17 @@ pub(super) fn render(
                 EditFileStatus::Deleted => ("D", "delete", palette().diff_remove_text),
             };
             let diff = change.latest.clone();
+            let command_key = change.command_key.clone();
+            let hint = text(if diff.is_some() {
+                "session_data.files_open_diff"
+            } else {
+                "session_data.files_open_command"
+            });
+            let counts = if change.incomplete {
+                text("session_data.files_counts_unknown").to_string()
+            } else {
+                format!("+{} -{}", change.added, change.removed)
+            };
             let path = path.clone();
             let display_path = path.clone();
             rows = rows.child(
@@ -197,26 +261,22 @@ pub(super) fn render(
                     .min_w_0()
                     .h(px(32.))
                     .px_1()
-                    .tooltip(format!(
-                        "{} · {}\n{}",
-                        path,
-                        description,
-                        text("session_data.files_open_diff")
-                    ))
-                    .accessibility_label(format!(
-                        "{} · {} · +{} -{}",
-                        path, description, change.added, change.removed
-                    ))
+                    .tooltip(format!("{} · {}\n{}", path, description, hint))
+                    .accessibility_label(format!("{} · {} · {}", path, description, counts))
                     .cursor_pointer()
                     .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
                         if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_)) {
-                            app.open_recorded_file_diff(
-                                session,
-                                path.clone(),
-                                (*diff).clone(),
-                                window,
-                                cx,
-                            );
+                            if let Some(diff) = &diff {
+                                app.open_recorded_file_diff(
+                                    session,
+                                    path.clone(),
+                                    (**diff).clone(),
+                                    window,
+                                    cx,
+                                );
+                            } else if let Some(key) = &command_key {
+                                app.open_tool_details(session, key, window, cx);
+                            }
                         }
                     }))
                     .child(
@@ -247,16 +307,25 @@ pub(super) fn render(
                                     .bg(rgb(color).opacity(0.1))
                                     .flex_shrink_0(),
                             )
-                            .child(
-                                caption(format!("+{}", change.added))
-                                    .text_color(rgb(palette().diff_add_text))
-                                    .flex_shrink_0(),
-                            )
-                            .child(
-                                caption(format!("-{}", change.removed))
-                                    .text_color(rgb(palette().diff_remove_text))
-                                    .flex_shrink_0(),
-                            ),
+                            .when(change.incomplete, |row| {
+                                row.child(
+                                    caption(text("session_data.files_counts_unknown"))
+                                        .text_color(rgb(palette().muted))
+                                        .flex_shrink_0(),
+                                )
+                            })
+                            .when(!change.incomplete, |row| {
+                                row.child(
+                                    caption(format!("+{}", change.added))
+                                        .text_color(rgb(palette().diff_add_text))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    caption(format!("-{}", change.removed))
+                                        .text_color(rgb(palette().diff_remove_text))
+                                        .flex_shrink_0(),
+                                )
+                            }),
                     ),
             );
         }

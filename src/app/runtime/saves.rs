@@ -17,6 +17,9 @@ pub(in crate::app) struct SentComposer {
 
 pub(in crate::app) struct PendingTurn {
     pub(super) receipt: SaveReceipt,
+    // SaveReceipt is single-use; retain its acknowledgement while Git exits.
+    pub(super) saved: bool,
+    pub(in crate::app) git_error: Option<String>,
     #[cfg(feature = "remote")]
     pub(in crate::app) remote: Option<super::super::remote::RemoteSend>,
     pub(super) release: std::sync::mpsc::Sender<()>,
@@ -175,23 +178,53 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let git_scope = self
+            .git
+            .operation
+            .as_ref()
+            .map(|operation| git::repository_scope(&operation.worktree));
+        let mut waiting_changed = false;
         let ready: Vec<_> = self
             .session_control
             .runs
-            .iter()
+            .iter_mut()
             .filter_map(|(&id, run)| {
-                let pending = run.pending_save.as_ref()?;
-                let result = if self.closing || run.runtime.is_cancelled() {
-                    Some(Err(conduit::i18n::text_static(
-                        "runtime.saves.send_cancelled_the_message_was_not_sent",
-                    )
-                    .into()))
-                } else {
-                    pending.receipt.poll()
-                };
-                result.map(|result| (id, result))
+                let pending = run.pending_save.as_mut()?;
+                if self.closing || !self.writable || run.runtime.is_cancelled() {
+                    return Some((
+                        id,
+                        Err(conduit::i18n::text(
+                            "runtime.saves.send_cancelled_the_message_was_not_sent",
+                        )),
+                    ));
+                }
+                if let Some(error) = pending.git_error.take() {
+                    return Some((id, Err(error)));
+                }
+                if !pending.saved {
+                    match pending.receipt.poll()? {
+                        Ok(()) => pending.saved = true,
+                        Err(error) => return Some((id, Err(error))),
+                    }
+                }
+                if git_scope
+                    .as_ref()
+                    .is_some_and(|scope| *scope == git::repository_scope(&run.worktree))
+                {
+                    let status = conduit::i18n::text_static("runtime.waiting_for_background_git");
+                    if run.status != status {
+                        run.status = status.into();
+                        run.activity = run.status.clone();
+                        waiting_changed = true;
+                    }
+                    return None;
+                }
+                Some((id, Ok(())))
             })
             .collect();
+        if waiting_changed {
+            cx.notify();
+        }
         for (id, result) in ready {
             let mut pending = self
                 .session_control
@@ -386,7 +419,9 @@ impl ConduitApp {
                             .and_then(|sent| sent.target.session)
                             .and_then(|source| self.session_notice_target(source))
                     };
-                    self.session_control.runs.remove(&id);
+                    if let Some(run) = self.session_control.runs.remove(&id) {
+                        self.defer_background_git(&run.worktree);
+                    }
                     self.restore_unsent_turn(id, pending.before);
                     #[cfg(feature = "remote")]
                     if let Some(remote) = remote {

@@ -899,6 +899,54 @@ fn incoming_fetch_counts_divergence_and_only_updates_the_configured_upstream() {
 }
 
 #[test]
+fn incoming_fetch_cancellation_stops_slow_transport_before_reporting_completion() {
+    let repo = seeded_branch_repo();
+    repo.seed_remote();
+    let target = repo.metadata().incoming_fetch_target().unwrap();
+    let head = repo.run(&["rev-parse", "HEAD"]);
+    let index = std::fs::read(repo.path.join(".git/index")).unwrap();
+    let content = std::fs::read(repo.path.join("tracked.txt")).unwrap();
+    let ready = repo.path.join(".git/fetch-ready");
+    let helper = repo.path.join(".git/slow-upload-pack");
+    std::fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\nprintf ready > '{}'\nsleep 30 &\nwait\n",
+            ready.to_string_lossy().replace('\\', "/"),
+        ),
+    )
+    .unwrap();
+    repo.run(&[
+        "config",
+        "remote.origin.uploadpack",
+        &format!("'{}'", helper.to_string_lossy().replace('\\', "/")),
+    ]);
+    let fetch = OperationProbe::fetch_incoming(repo.path.clone(), target.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "slow transport did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let stopped = Instant::now();
+    fetch.cancel();
+    let result = fetch.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        result.is_err(),
+        "cancelled fetch cannot succeed: {result:?}"
+    );
+    assert!(stopped.elapsed() < Duration::from_secs(5));
+    assert_eq!(repo.run(&["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(repo.path.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        std::fs::read(repo.path.join("tracked.txt")).unwrap(),
+        content
+    );
+    assert!(!repo.path.join(".git/index.lock").exists());
+    repo.run(&["config", "--unset", "remote.origin.uploadpack"]);
+    branches::fetch_incoming(&repo.path, &target, &AtomicBool::new(false)).unwrap();
+}
+
+#[test]
 fn branch_fetch_prunes_remote_refs_and_detached_head_can_create_branch() {
     let _locale = crate::test_support::chinese();
     let repo = seeded_branch_repo();

@@ -1,0 +1,150 @@
+use super::*;
+use serde_json::json;
+
+fn command(script: &str) -> ChatItem {
+    serde_json::from_value(json!({
+        "key":"command", "kind":"Tool", "text":"exec_command", "status":"completed",
+        "input":json!({"cmd":script,"workdir":"C:/project"}).to_string(),
+        "detail":json!({"output":"written", "exitCode":0}).to_string()
+    }))
+    .unwrap()
+}
+fn found(script: &str) -> Vec<String> {
+    paths(&command(script), "C:/project")
+        .into_iter()
+        .map(|s| s.replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn powershell_session_recovers_literal_join_path_and_reassigned_targets() {
+    // Same syntax as the reported historical session, with a representative
+    // here-string that itself contains write-looking source and braces.
+    let script = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command powershell.exe -Command {\n$content = @'\nextends VBoxContainer\n[IO.File]::WriteAllText('not-executed.gd', 'example')\n{ example }\n'@\n[IO.File]::WriteAllText((Join-Path (Get-Location) 'scripts/ui/chronicle_view.gd'), $content, [Text.UTF8Encoding]::new($false))\n$path = Join-Path (Get-Location) 'scripts/ui/game_screen.gd'\n$source = [IO.File]::ReadAllText($path)\n$source = $source.Replace('old', 'new')\n[IO.File]::WriteAllText($path, $source, [Text.UTF8Encoding]::new($false))\n$path = Join-Path (Get-Location) 'tests/chronicle_ui_test.gd'\n[IO.File]::WriteAllText($path, $content)\n}";
+    assert_eq!(
+        found(script),
+        [
+            "C:/project/scripts/ui/chronicle_view.gd",
+            "C:/project/scripts/ui/game_screen.gd",
+            "C:/project/tests/chronicle_ui_test.gd"
+        ]
+    );
+}
+
+#[test]
+fn powershell_supports_spaces_unicode_case_cmdlets_and_file_uri_cwd() {
+    assert_eq!(
+        found(
+            r#"$ROOT = 'C:/project'; $Path = Join-Path -Path $root -ChildPath '中文 file.txt'; [system.io.file]::WriteAllBytes($path, $bytes); 'hello' | Set-Content -Encoding utf8 -LiteralPath 'nested/file.txt'; Out-File -FilePath "out.txt"; Add-Content 'append.txt' 'line'"#
+        ),
+        [
+            "C:/project/append.txt",
+            "C:/project/nested/file.txt",
+            "C:/project/out.txt",
+            "C:/project/中文 file.txt"
+        ]
+    );
+    let mut item = command("[IO.File]::WriteAllText('local.txt', 'new')");
+    item.input = json!({"command":"[IO.File]::WriteAllText('local.txt', 'new')", "cwd":"file:///C:/project/nested"}).to_string();
+    assert_eq!(
+        paths(&item, "C:/project")[0].replace('\\', "/"),
+        "C:/project/nested/local.txt"
+    );
+    assert_eq!(
+        found(r#"pwsh -NoProfile -Command "Set-Content -LiteralPath 'quoted.txt' -Value 'new'""#),
+        ["C:/project/quoted.txt"]
+    );
+}
+
+#[test]
+fn powershell_ignores_readonly_examples_uncertain_paths_and_control_flow() {
+    for script in [
+        "# [IO.File]::WriteAllText('comment.txt', 'new')\nGet-Content 'read.txt'",
+        "<# [IO.File]::WriteAllText('comment.txt','new') #>\nWrite-Output 'Set-Content fake.txt example'",
+        "$source = \"[IO.File]::WriteAllText('source.txt', 'example')\"",
+        "$source = @'\n[IO.File]::WriteAllText('here.txt','example')\n'@",
+        "$path='stale.txt'; $path=Get-Target; [IO.File]::WriteAllText($path, 'new')",
+        "if ($false) { [IO.File]::WriteAllText('conditional.txt','new') }",
+        "function Example { [IO.File]::WriteAllText('function.txt','new') }",
+        "Set-Location nested; [IO.File]::WriteAllText('wrong-root.txt','new')",
+        "[IO.File]::WriteAllText((Get-Target), 'new')",
+        "[IO.File]::WriteAllText(\"$env:TEMP/out.txt\", 'new')",
+        "Set-Content -WhatIf -Path 'dry-run.txt' -Value 'new'",
+        "Set-Content -Path '*.txt' -Value 'new'",
+        "echo 'Set-Content bad.txt new'",
+        "{ Set-Content 'not-invoked.txt' 'new' }",
+        "Write-Output ok || Set-Content 'not-run.txt' 'new'",
+        "$path='part'; Set-Content -Path ($path) + '.txt' -Value 'new'",
+        "[IO.File]::WriteAllText('unterminated.txt, 'new')",
+    ] {
+        assert!(found(script).is_empty(), "unexpected write: {script}");
+    }
+}
+
+#[test]
+fn powershell_requires_successful_command_evidence_and_bounded_input() {
+    let original = command("[IO.File]::WriteAllText('file.txt','new')");
+    for detail in [
+        "",
+        r#"{"exitCode":null}"#,
+        r#"{"exitCode":1}"#,
+        r#"{"output":"FullyQualifiedErrorId : UnauthorizedAccess", "exitCode":0}"#,
+    ] {
+        let mut item = original.clone();
+        item.detail = detail.into();
+        assert!(paths(&item, "C:/project").is_empty());
+    }
+    for status in ["running", "failed", "denied"] {
+        let mut item = original.clone();
+        item.status = status.into();
+        assert!(paths(&item, "C:/project").is_empty());
+    }
+    let mut item = original.clone();
+    item.input =
+        json!({"server":"mcp", "tool":"example", "command":"Set-Content fake.txt new"}).to_string();
+    assert!(paths(&item, "C:/project").is_empty());
+    assert!(found(&" ".repeat(MAX_COMMAND_BYTES + 1)).is_empty());
+}
+
+#[test]
+fn powershell_decodes_codex_escaped_argv_without_treating_payload_as_commands() {
+    let script = "powershell.exe -Command {\n$path = Join-Path (Get-Location) 'scripts/中文.txt'\n[IO.File]::WriteAllText($path, \"hello\")\n}";
+    let escaped = shlex::try_join([
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "-Command",
+        script,
+    ])
+    .unwrap();
+    assert_eq!(found(&escaped), ["C:/project/scripts/中文.txt"]);
+    assert!(
+        found("$path='stale.txt'; $path += '.new'; [IO.File]::WriteAllText($path, 'new')")
+            .is_empty()
+    );
+    assert!(found("Set-Content -WhatIf:$true -Path 'dry-run.txt' -Value 'new'").is_empty());
+    assert!(
+        found(&format!(
+            "[IO.File]::WriteAllText({}'file.txt'{}, 'new')",
+            "(".repeat(1000),
+            ")".repeat(1000)
+        ))
+        .is_empty()
+    );
+}
+
+#[test]
+fn powershell_bounds_path_variable_storage_without_using_stale_values() {
+    let mut variables = BTreeMap::new();
+    let mut targets = BTreeSet::new();
+    let tokens = tokenize(&format!("$path='{}'", "x".repeat(MAX_PATH_BYTES + 1))).unwrap();
+    statement(&tokens, "C:/project", &mut variables, &mut targets);
+    assert!(variables.is_empty());
+    for index in 0..MAX_PATH_VARIABLES + 10 {
+        let tokens = tokenize(&format!("$path{index}='file{index}.txt'")).unwrap();
+        statement(&tokens, "C:/project", &mut variables, &mut targets);
+    }
+    assert_eq!(variables.len(), MAX_PATH_VARIABLES);
+    assert!(!variables.contains_key(&format!("$path{}", MAX_PATH_VARIABLES)));
+    let tokens = tokenize("$path0 = (Get-Target)").unwrap();
+    statement(&tokens, "C:/project", &mut variables, &mut targets);
+    assert!(!variables.contains_key("$path0"));
+}

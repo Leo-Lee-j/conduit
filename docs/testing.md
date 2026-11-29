@@ -38,6 +38,7 @@ cargo run --locked
 | 内容分栏的发送目标、预览归属、异步刷新、引用定位、比例持久化及事件驱动预览刷新 | `app::files::panes::tests`（含 `layout` 的真实拖动/窄窗/新视图恢复、`watch` 的磁盘通知/内容校验/隐藏与关闭隔离）、`app::files::watch::tests`、`app::github::tests`、`app::usage::tests`、`store::tests::ui_settings_default_to_five_sessions_and_roundtrip`、`store::tests::content_split_ratio_defaults_and_rejects_invalid_preferences` |
 | 双聊天共用组件、发送绑定、独立导航和草稿恢复 | `app::files::panes::tests::composer_ui`、`app::files::panes::tests::tabs`、`app::composer::tests`、`app::shell::tests::split`、`app::outline::tests`、`app::user_input::focus_tests`、`app::update::tests` |
 | 文件变化、工具证据核对、Unicode 回放及新版本取消 | `content_review_`，覆盖不明确替换/截断 patch/竞争工具拒绝关联、可见快照语义、Markdown 恢复、减少动态效果与跟随暂停 |
+| 后台 Git 让位于发送、保存与退出双条件、linked worktree 互斥、草稿回滚及空闲后恢复 | `app::runtime::saves::tests::git_wait`、`app::git_log::tests`、`git::tests::incoming_fetch_cancellation_stops_slow_transport_before_reporting_completion` |
 | Git 写操作、更新验签、安装回滚、重启恢复 | `git::`、`update::`、`app::update::tests` |
 
 纯布局尺寸、渲染次数、缓存命中次数、主题样式和品牌图标映射交由界面改动时人工验收。滚动保留异步正文、流式输出与待处理输入的行为回归，不逐一锁定控件几何尺寸。缓存测试检查过期结果隔离和数据正确性，不要求指针复用或固定解析次数。新增测试应说明它保护的核心行为；已有覆盖足够时扩展现有用例，不为每个控件或辅助函数增加一组测试。
@@ -67,7 +68,7 @@ cargo test --locked --lib update:: -- --test-threads=1
 | 阅读与文件 | 长回复、代码、Mermaid、文本选择复制、冷正文加载/重试、精确/模糊查找和独立滚动；Markdown 悬浮大纲的层级、折叠、重复标题跳转、窄视口和内容刷新 |
 | 内容分栏 | 两聊天并排独立显示流式消息、草稿和发送目标；切换/搬回/关闭不串会话；跨工作区参考文件不改变发送目标；全区/并排搬移、组内批量关闭、窄窗切组与比例恢复；拖动比例后重启，重新打开并排时恢复比例且不自动重开文件；双文件刷新、旧快照保留及删除重建恢复；同大小同时间戳覆盖、原子替换、重命名和目录替换后继续刷新；隐藏/关闭后旧通知隔离 |
 | 文件变化与回放 | 普通刷新不滚动或切文件；修改块与删除边界；主动回放、暂停/继续/重播、返回当前 Markdown；中文/组合字符/emoji、查找和复制当前可见内容；滚动/换会话/隐藏暂停跟随，新版本结束旧回放 |
-| Git | 部分暂存与未选中文件、按钮状态、分支鼠标菜单、冲突恢复、标签推送失败重试、统一通知 |
+| Git | 部分暂存与未选中文件、按钮状态、分支鼠标菜单、冲突恢复、标签推送失败重试、统一通知；自动远端检查期间发送后自动取消检查并继续发送，自动暂存期间等待完成，手动操作仍拦截；连续追问时后台操作延后 |
 | 终端 | 实际 cwd、中文/空格路径、TUI/鼠标、Ctrl+C 与复制区别、多行粘贴、切换/收起/关闭及子进程清理 |
 | 设置 | 表单未保存离开、只读、模型/来源切换、敏感信息、CLI 检查与安装状态、MCP 检测取消 |
 | 通知 | 后台消息不抢焦点，导航来源正确，过期审批不可执行，长错误可阅读复制 |

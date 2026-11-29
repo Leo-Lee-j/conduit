@@ -1,3 +1,5 @@
+mod git_wait;
+
 use crate::app::queue::tests::{fixture, running};
 use crate::app::{ComposerSelection, ConduitApp, Event, ModelChannel, Provider, Store, queue};
 use crate::app::{NoticeLevel, NoticeSource, NoticeTarget};

@@ -51,8 +51,8 @@ fn session_files_merge_turns_paths_and_keep_only_the_latest_diff() {
     let new = &changes.files["new.txt"];
     assert_eq!(new.status, EditFileStatus::Added);
     assert_eq!((new.added, new.removed), (3, 1));
-    assert!(new.latest.patch.contains("+latest"));
-    assert!(!new.latest.patch.contains("+first"));
+    assert!(new.latest.as_ref().unwrap().patch.contains("+latest"));
+    assert!(!new.latest.as_ref().unwrap().patch.contains("+first"));
     assert_eq!(changes.files["other.txt"].status, EditFileStatus::Modified);
     assert_eq!(changes.files["gone.txt"].status, EditFileStatus::Deleted);
 }
@@ -282,7 +282,14 @@ fn failed_pending_and_denied_edits_do_not_replace_completed_changes() {
     let changes = Changes::collect(&items, "C:/project");
     assert_eq!((changes.added, changes.removed), (5, 3));
     assert_eq!(changes.files["new.txt"].status, EditFileStatus::Added);
-    assert!(changes.files["new.txt"].latest.patch.contains("+latest"));
+    assert!(
+        changes.files["new.txt"]
+            .latest
+            .as_ref()
+            .unwrap()
+            .patch
+            .contains("+latest")
+    );
 }
 
 #[test]
@@ -305,8 +312,13 @@ fn session_files_keep_diff_previews_beyond_the_inline_tool_limit() {
     assert_eq!(changes.files.len(), 12);
     assert_eq!(changes.added, 12);
     for file in changes.files.values() {
-        assert_eq!(DiffFile::parse(&file.latest.patch).unwrap().len(), 1);
-        assert!(file.latest.patch.contains("+content"));
+        assert_eq!(
+            DiffFile::parse(&file.latest.as_ref().unwrap().patch)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(file.latest.as_ref().unwrap().patch.contains("+content"));
     }
 }
 
@@ -329,10 +341,10 @@ fn session_files_and_diff_survive_restart_without_workspace_files() {
     assert_eq!((changes.added, changes.removed), (5, 3));
     let new = &changes.files["new.txt"];
     assert_eq!(new.status, EditFileStatus::Added);
-    let files = DiffFile::parse(&new.latest.patch).unwrap();
+    let files = DiffFile::parse(&new.latest.as_ref().unwrap().patch).unwrap();
     assert_eq!(files.len(), 1);
-    assert!(new.latest.patch.contains("-first"));
-    assert!(new.latest.patch.contains("+latest"));
+    assert!(new.latest.as_ref().unwrap().patch.contains("-first"));
+    assert!(new.latest.as_ref().unwrap().patch.contains("+latest"));
 }
 
 #[cfg(feature = "ui-tests")]
@@ -404,5 +416,155 @@ fn session_files_double_click_opens_latest_diff_without_edit_navigation(
         state.files.value.as_ref().unwrap().clone()
     });
     assert_eq!(value.files.len(), 1);
-    assert!(value.files["src/a.txt"].latest.patch.contains("+latest"));
+    assert!(
+        value.files["src/a.txt"]
+            .latest
+            .as_ref()
+            .unwrap()
+            .patch
+            .contains("+latest")
+    );
+}
+
+#[test]
+fn session_files_command_writes_merge_without_inventing_diffs_and_survive_restart() {
+    let fixture = crate::transcript::tests::Fixture::new();
+    let mut store = fixture.store(1);
+    let mut command = serde_json::from_value::<ChatItem>(json!({
+        "key":"shell-write", "kind":"Tool", "text":"exec_command", "status":"completed",
+        "input":json!({"cmd":"$path = Join-Path (Get-Location) 'new.txt'; [IO.File]::WriteAllText($path, 'after'); Set-Content 'other.txt' 'new'", "workdir":"C:/project"}).to_string(),
+        "detail":json!({"exitCode":0}).to_string()
+    })).unwrap();
+    let first = edit("initial", "new.txt", "add", "@@ -0,0 +1 @@\n+first\n");
+    store.workspaces[0].sessions[0].messages = vec![first.clone(), command.clone()];
+    store.save_to(&fixture.state).unwrap();
+    drop(store);
+    let restored = crate::store::Store::load_from(&fixture.state).unwrap();
+    let loaded = crate::transcript::load(restored.workspaces[0].sessions[0].clone()).unwrap();
+    let changes = Changes::collect(&loaded.messages, "C:/project");
+    assert_eq!(changes.files.len(), 2);
+    assert_eq!((changes.added, changes.removed), (1, 0));
+    assert_eq!(changes.files["new.txt"].status, EditFileStatus::Added);
+    assert!(
+        changes.files["new.txt"].latest.is_none(),
+        "old diff must not masquerade as latest"
+    );
+    assert_eq!(
+        changes.files["new.txt"].command_key.as_deref(),
+        Some("shell-write")
+    );
+    assert!(changes.files.values().all(|f| f.incomplete));
+    let later = edit(
+        "later",
+        "new.txt",
+        "update",
+        "@@ -1 +1 @@\n-after\n+latest\n",
+    );
+    let changes = Changes::collect(&[first.clone(), command.clone(), later], "C:/project");
+    assert!(
+        changes.files["new.txt"]
+            .latest
+            .as_ref()
+            .unwrap()
+            .patch
+            .contains("+latest")
+    );
+    assert!(changes.files["new.txt"].command_key.is_none());
+    assert!(
+        changes.files["new.txt"].incomplete,
+        "a later diff cannot fill missing earlier counts"
+    );
+    command.detail = json!({"exitCode":1}).to_string();
+    let changes = Changes::collect(&[first, command], "C:/project");
+    assert_eq!(changes.files.len(), 1);
+    assert!(!changes.files["new.txt"].incomplete);
+}
+
+#[test]
+fn session_files_command_writes_respect_cwd_and_git_ignores() {
+    let repo = Repository::new();
+    std::fs::write(repo.0.root.join(".gitignore"), "*.tmp\n").unwrap();
+    let root = repo.0.root.to_string_lossy();
+    let command: ChatItem=serde_json::from_value(json!({
+        "key":"shell", "kind":"Tool", "text":"exec_command", "status":"completed",
+        "input":json!({"command":"[IO.File]::WriteAllText('saved.txt','ok'); [IO.File]::WriteAllText('ignored.tmp','temp')", "cwd":repo.0.root.join("nested")}).to_string(),
+        "detail":json!({"exit_code":0}).to_string()
+    })).unwrap();
+    let changes = Changes::collect(&[command], &root);
+    assert_eq!(
+        changes.files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["nested/saved.txt"]
+    );
+}
+
+/// Opt-in, read-only verification of an exported transcript; no CLI is invoked.
+#[test]
+#[ignore = "set CONDUIT_FILE_WRITES_FIXTURE and CONDUIT_FILE_WRITES_ROOT to inspect a local transcript"]
+fn session_files_probe_recorded_commands() {
+    let path = std::env::var("CONDUIT_FILE_WRITES_FIXTURE").unwrap();
+    let root = std::env::var("CONDUIT_FILE_WRITES_ROOT").unwrap();
+    let messages: Vec<ChatItem> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let changes = Changes::collect(&messages, &root);
+    for (path, file) in &changes.files {
+        println!(
+            "{path}: incomplete={}, diff={}",
+            file.incomplete,
+            file.latest.is_some()
+        );
+    }
+    assert!(
+        !changes.files.is_empty(),
+        "expected recoverable command write targets"
+    );
+}
+
+#[cfg(feature = "ui-tests")]
+#[gpui_kit::test]
+fn session_files_command_row_opens_original_tool_without_a_fake_diff(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use conduit::plugins::{builtins, ids::ViewId};
+    use gpui_kit::{Modifiers, MouseButton, MouseUpEvent, VisualTestContext, px, size};
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "session-command-files");
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    };
+    cx.simulate_resize(size(px(1400.), px(1100.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = false;
+            app.session_mut(1).unwrap().messages = vec![serde_json::from_value(json!({
+                "key":"terminal-write", "kind":"Tool", "text":"exec_command", "status":"completed",
+                "input":json!({"cmd":"[IO.File]::WriteAllText('src/a.txt', 'after')"}).to_string(),
+                "detail":json!({"exitCode":0}).to_string()
+            })).unwrap()];
+            assert!(app.open_right_view(&ViewId::new(builtins::SESSION_DATA).unwrap(), window, cx));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    draw(cx);
+    let position = cx
+        .debug_bounds("session-data-file-0")
+        .expect("command target row")
+        .center();
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    cx.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("turn-diff-preview").is_none());
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        let session = app.plugins.session_key().unwrap();
+        assert_eq!(app.tool_details.selected(&session), Some("terminal-write"));
+    });
 }

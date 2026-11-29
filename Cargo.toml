@@ -40,6 +40,7 @@ url = "2"
 percent-encoding = "2"
 unicode-segmentation = "1.12"
 regex = "1"
+shlex = "2"
 winreg = "0.55"
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

@@ -257,6 +257,7 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.store.git.auto_fetch_incoming = true;
+            app.defer_background_git(&repo.0);
             app.refresh_branches();
         });
     });
@@ -283,6 +284,21 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
         }
         panic!("background fetch did not complete (expected failure: {failed})");
     };
+    wait(cx, &app);
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            assert!(
+                app.git.operation.is_none(),
+                "cooldown must defer automatic fetch"
+            );
+            assert!(app.git.incoming_fetch.is_none());
+            // Expire the idle window without sleeping or changing the fetch interval.
+            for until in app.git.background_resume_at.values_mut() {
+                *until = Instant::now();
+            }
+            app.refresh_branches();
+        });
+    });
     wait_for_check(cx, false);
     assert!(cx.debug_bounds("git-branch-incoming-0").is_some());
     assert!(cx.debug_bounds("git-branch-incoming-1").is_none());
@@ -642,4 +658,78 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
     drop(manager);
     drop(app);
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn automatic_staging_resumes_only_after_the_conversation_idle_window(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let repo = Repo::new("idle auto staging");
+    std::fs::write(repo.0.join("history.txt"), "edited after the seed\n").unwrap();
+    let (app, cx, _) = super::super::queue::tests::fixture(cx, "auto-stage-idle");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.store.workspaces[0].path = repo.0.clone();
+            app.git.workspace = Some(repo.0.clone());
+            app.git.probe = None;
+            app.git.branch_probe = None;
+            app.git.repository =
+                Some(git::load_repository(&repo.0, &AtomicBool::new(false)).unwrap());
+            app.git.snapshot = Some(git::load(&repo.0, &AtomicBool::new(false)).unwrap());
+            app.git.auto_stage_after_refresh = true;
+            let events = super::super::queue::tests::running(app, 1);
+            app.poll_git(window, cx);
+            assert!(app.git.operation.is_none());
+            assert!(app.git.auto_stage_after_refresh);
+            events
+                .send(crate::protocol::Event::Finished {
+                    error: None,
+                    cancelled: false,
+                })
+                .unwrap();
+            app.poll_streams(window, cx);
+            assert!(!app.session_control.runs.contains_key(&1));
+            // Isolate the staging request from any read refresh scheduled by completion.
+            app.git.probe = None;
+            app.git.snapshot = Some(git::load(&repo.0, &AtomicBool::new(false)).unwrap());
+            app.git.auto_stage_after_refresh = true;
+            app.poll_git(window, cx);
+            assert!(
+                app.git.operation.is_none(),
+                "completion must not immediately start staging"
+            );
+            assert!(app.git.auto_stage_after_refresh);
+            assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+            for until in app.git.background_resume_at.values_mut() {
+                *until = Instant::now();
+            }
+            app.poll_git(window, cx);
+            assert!(
+                app.git
+                    .operation
+                    .as_ref()
+                    .is_some_and(|operation| operation.automatic_stage)
+            );
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let done = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.poll_git_actions(window, cx);
+                app.git.operation.is_none()
+            })
+        });
+        if done {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "automatic staging did not complete"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        "history.txt"
+    );
 }

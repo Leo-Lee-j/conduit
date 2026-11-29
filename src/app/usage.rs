@@ -627,6 +627,8 @@ mod tests {
         let _locale = crate::test_support::chinese();
         let (host, cx, _) = super::super::queue::tests::fixture(cx, "usage-tabs");
         cx.update(|window, cx| {
+            // Keep tab-state assertions independent of the settings exit animation.
+            cx.set_reduce_motion(true);
             host.update(cx, |app, cx| {
                 app.startup = None;
                 app.open_usage(window, cx);

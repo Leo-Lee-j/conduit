@@ -6,8 +6,35 @@ pub(super) use super::git_state::{GitChangeGroup, GitUi};
 use gpui_kit::component::{checkbox::Checkbox, skeleton::Skeleton};
 
 const INCOMING_FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const BACKGROUND_GIT_QUIET_PERIOD: Duration = Duration::from_secs(10);
 
 impl ConduitApp {
+    pub(super) fn git_send_operation(&self, path: &Path) -> Option<&GitOperation> {
+        self.git.operation.as_ref().filter(|operation| {
+            git::repository_scope(&operation.worktree) == git::repository_scope(path)
+        })
+    }
+
+    pub(super) fn defer_background_git(&mut self, path: &Path) {
+        let now = Instant::now();
+        self.git
+            .background_resume_at
+            .retain(|_, until| *until > now);
+        self.git.background_resume_at.insert(
+            git::repository_scope(path),
+            now + BACKGROUND_GIT_QUIET_PERIOD,
+        );
+    }
+
+    fn background_git_ready(&self, path: &Path) -> bool {
+        !self.worktree_has_runs(path)
+            && self
+                .git
+                .background_resume_at
+                .get(&git::repository_scope(path))
+                .is_none_or(|until| Instant::now() >= *until)
+    }
+
     pub(super) fn stop_git_operation(&mut self, cx: &mut Context<Self>) {
         if let Some(operation) = &self.git.operation {
             operation.probe.cancel();
@@ -221,6 +248,12 @@ impl ConduitApp {
     fn auto_stage_tracked_files(&mut self, cx: &mut Context<Self>) {
         if !self.can_stage_files() {
             // Keep the request until the current task or generation releases Git.
+            return;
+        }
+        if self
+            .selected_workspace_path()
+            .is_none_or(|path| !self.background_git_ready(&path))
+        {
             return;
         }
         // Attempt each refresh once, including failures and dirty submodules.
@@ -1057,20 +1090,39 @@ impl ConduitApp {
         }
         let completed = self.git.operation.as_ref().and_then(|operation| {
             match operation.probe.events.try_recv() {
-                Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(conduit::i18n::text_static(
+                Ok(result) => Some((result, true)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((
+                    Err(conduit::i18n::text_static(
                         "git_ui.git_worker_exited_refresh_repository_status_to",
                     )
-                    .into()))
-                }
+                    .into()),
+                    false,
+                )),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             }
         });
-        if let Some(result) = completed {
+        if let Some((result, completed)) = completed {
             let operation = self.git.operation.take().unwrap();
+            if !completed {
+                let scope = git::repository_scope(&operation.worktree);
+                for run in self.session_control.runs.values_mut() {
+                    if let Some(pending) = &mut run.pending_save
+                        && git::repository_scope(&run.worktree) == scope
+                    {
+                        pending.git_error = result.as_ref().err().cloned();
+                    }
+                }
+            }
             if operation.incoming_fetch {
-                self.finish_incoming_fetch(operation.probe.path.clone(), result.is_ok(), cx);
+                let outcome = if result.is_ok() {
+                    Some(true)
+                } else if completed && operation.probe.cancellation_requested() {
+                    // Yielding to a send is not a failed remote check.
+                    None
+                } else {
+                    Some(false)
+                };
+                self.finish_incoming_fetch(operation.probe.path.clone(), outcome, cx);
                 return;
             }
             let task_worktree = self.git.task_worktree.take();
@@ -1982,7 +2034,7 @@ impl ConduitApp {
             .as_ref()
             .filter(|check| check.workspace == path && check.target == target);
         if previous.is_some_and(|check| check.attempted_at.elapsed() < INCOMING_FETCH_INTERVAL)
-            || self.worktree_has_runs(&path)
+            || !self.background_git_ready(&path)
         {
             return;
         }
@@ -2004,7 +2056,16 @@ impl ConduitApp {
         cx.notify();
     }
 
-    fn finish_incoming_fetch(&mut self, path: PathBuf, succeeded: bool, cx: &mut Context<Self>) {
+    fn finish_incoming_fetch(
+        &mut self,
+        path: PathBuf,
+        outcome: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(succeeded) = outcome else {
+            cx.notify();
+            return;
+        };
         if self.selected_workspace_path().as_ref() != Some(&path) {
             cx.notify();
             return;

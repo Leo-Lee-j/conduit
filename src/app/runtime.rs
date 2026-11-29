@@ -151,12 +151,9 @@ impl ConduitApp {
                 "runtime.a_task_is_already_running_in_this",
             ));
         }
-        if self.git.operation.as_ref().is_some_and(|operation| {
-            self.composer_target()
-                .map(|target| target.workspace)
-                .is_some_and(|path| {
-                    git::repository_scope(&operation.worktree) == git::repository_scope(&path)
-                })
+        if self.composer_target().is_some_and(|target| {
+            self.git_send_operation(&target.workspace)
+                .is_some_and(|operation| !operation.incoming_fetch && !operation.automatic_stage)
         }) {
             return Some(conduit::i18n::text_static(
                 "runtime.a_git_operation_is_running_in_this",
@@ -404,9 +401,10 @@ impl ConduitApp {
             ))?
             .path
             .clone();
-        if self.git.operation.as_ref().is_some_and(|operation| {
-            git::repository_scope(&operation.worktree) == git::repository_scope(&cwd)
-        }) {
+        if self
+            .git_send_operation(&cwd)
+            .is_some_and(|operation| !operation.incoming_fetch && !operation.automatic_stage)
+        {
             return Err(
                 conduit::i18n::text_static("runtime.a_git_operation_is_running_in_this").into(),
             );
@@ -662,6 +660,8 @@ impl ConduitApp {
             run.activity = run.status.clone();
             run.pending_save = Some(PendingTurn {
                 receipt,
+                saved: false,
+                git_error: None,
                 #[cfg(feature = "remote")]
                 remote: None,
                 release,
@@ -680,6 +680,15 @@ impl ConduitApp {
                 run.usage_cached_baseline = Some(0);
                 run.usage_cache_write_baseline = Some(0);
             }
+        }
+        // Reserve the turn before yielding Git: its pending save protects the
+        // repository from new background work, even before the CLI is released.
+        let worktree = self.session_control.runs[&id].worktree.clone();
+        self.defer_background_git(&worktree);
+        if let Some(operation) = self.git_send_operation(&worktree)
+            && operation.incoming_fetch
+        {
+            operation.probe.cancel();
         }
         Ok(id)
     }
