@@ -184,8 +184,7 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn subagent_route(&self) -> Option<&TaskKey> {
-        if self.settings_ui.open
-            || self.active_file.is_some()
+        if self.active_file.is_some()
             || self.active_diff.is_some()
             || self.usage_ui.active.is_some()
             || self.github_ui.active.is_some()

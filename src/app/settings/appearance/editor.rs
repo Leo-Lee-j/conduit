@@ -131,7 +131,7 @@ impl RenderOnce for PropertyList {
             let reset = self.view.clone();
             let mut section = v_flex().w_full().min_w_0().child(
                 h_flex()
-                    .min_h(px(30.))
+                    .min_h(ui_text_size(32.))
                     .gap_2()
                     .flex_wrap()
                     .child(
@@ -146,7 +146,7 @@ impl RenderOnce for PropertyList {
                             .debug_selector(move || {
                                 format!("appearance-reset-group-{}", group as usize)
                             })
-                            .small()
+                            .settings_control()
                             .ghost()
                             .label(conduit::i18n::text_static(
                                 "settings.appearance.reset_group",
@@ -305,7 +305,7 @@ impl ConduitApp {
                     .child(conduit::i18n::text_static("settings.appearance.no_matches"))
                     .child(
                         Button::new("appearance-clear-filters")
-                            .small()
+                            .settings_control()
                             .outline()
                             .label(conduit::i18n::text_static(
                                 "settings.appearance.clear_filters",
@@ -412,7 +412,7 @@ impl ConduitApp {
             .child(
                 Button::new("appearance-modified-only")
                     .debug_selector(|| "appearance-modified-only".into())
-                    .small()
+                    .settings_control()
                     .ghost()
                     .selected(self.settings_ui.appearance_modified_only)
                     .label(conduit::i18n::text_static(
@@ -442,7 +442,7 @@ impl ConduitApp {
                 bar.child(
                     Button::new("settings-show-full-page")
                         .debug_selector(|| "settings-show-full-page".into())
-                        .small()
+                        .settings_control()
                         .ghost()
                         .label(conduit::i18n::text_static(
                             "settings.connections.view_full_page",
@@ -456,7 +456,7 @@ impl ConduitApp {
             .child(
                 Button::new("appearance-toggle-preview")
                     .debug_selector(|| "appearance-toggle-preview".into())
-                    .small()
+                    .settings_control()
                     .ghost()
                     .selected(self.settings_ui.appearance_preview_open)
                     .label(conduit::i18n::text_static(

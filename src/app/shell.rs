@@ -263,9 +263,7 @@ impl Render for ConduitApp {
             .and_then(|id| self.session(id))
             .map(SessionSummary::from);
         let message_count = selected.as_ref().map_or(0, |session| session.message_count);
-        let content_route = if self.settings_ui.open {
-            format!("settings:{}", self.settings_ui.page)
-        } else if let Some(id) = self.github_ui.active {
+        let content_route = if let Some(id) = self.github_ui.active {
             format!("github:{id}")
         } else if let Some(id) = self.usage_ui.active {
             format!("usage:{id}")
@@ -288,7 +286,6 @@ impl Render for ConduitApp {
                 route.starts_with("file:")
                     || route.starts_with("diff:")
                     || route.starts_with("chat:")
-                    || route.starts_with("settings:")
             };
             if state.route.as_deref() != Some(content_route.as_str()) {
                 state.animate = state.route.as_ref().is_some_and(|previous| {
@@ -313,7 +310,6 @@ impl Render for ConduitApp {
         self.sync_timeline(cx);
         if self.store.ui.performance_monitor {
             let timeline_visible = message_count > 0
-                && !self.settings_ui.open
                 && self.usage_ui.active.is_none()
                 && self.github_ui.active.is_none()
                 && self.active_diff.is_none()
@@ -369,7 +365,7 @@ impl Render for ConduitApp {
             self.plugins.dock.width = measured_detail.clamp(260., max_detail_width);
         }
         let detail_width = self.plugins.dock.width;
-        let settings_width = (viewport_width
+        let pane_width = (viewport_width
             - measured_sidebar
             - 38.
             - if viewport_width >= 1100. && self.right_view_visible() {
@@ -378,17 +374,8 @@ impl Render for ConduitApp {
                 0.
             })
         .max(0.);
-        if !self.settings_ui.open {
-            self.update_content_pane_layout(settings_width, window, cx);
-        }
-        let mut conversation = if self.settings_ui.open {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .child(self.render_settings_workspace(window, viewport_width, cx))
-        } else if let Some(panel) = self
+        self.update_content_pane_layout(pane_width, window, cx);
+        let mut conversation = if let Some(panel) = self
             .github_ui
             .active
             .and_then(|id| self.github_ui.panels.get(&id))
@@ -578,21 +565,13 @@ impl Render for ConduitApp {
                         })),
                 ),
         );
-        let conversation = if self.settings_ui.open {
-            conversation.into_any_element()
-        } else {
-            self.render_content_panes(conversation.into_any_element(), cx)
-        };
-        let conversation = if self.settings_ui.open
-            || self.usage_ui.active.is_some()
-            || self.github_ui.active.is_some()
-        {
+        let conversation = self.render_content_panes(conversation.into_any_element(), cx);
+        let conversation = if self.usage_ui.active.is_some() || self.github_ui.active.is_some() {
             conversation
         } else {
             self.with_terminal_panel(conversation, window, cx)
         };
         let conversation = if self.branch_navigation_open()
-            && !self.settings_ui.open
             && self.usage_ui.active.is_none()
             && self.github_ui.active.is_none()
         {
@@ -637,18 +616,12 @@ impl Render for ConduitApp {
             content.into_any_element()
         };
         let conversation = v_flex().flex_1().min_w_0().h_full().child(content).when(
-            !self.settings_ui.open
-                && self.usage_ui.active.is_none()
-                && self.github_ui.active.is_none(),
+            self.usage_ui.active.is_none() && self.github_ui.active.is_none(),
             |layout| layout.child(toolbar),
         );
         // Both sidebars use the same resizable panels and overlay handles.
         // A nested group keeps the right sidebar independent of left navigation.
-        let (detail_panel, overlay) = if self.settings_ui.open {
-            (None, None)
-        } else {
-            self.render_detail_dock(window, cx)
-        };
+        let (detail_panel, overlay) = self.render_detail_dock(window, cx);
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
         let detail_panel = detail_panel.map(|panel| {
             chat::profiling::host_element(panel, ["dock_layout", "dock_prepaint", "dock_paint"])
@@ -675,9 +648,7 @@ impl Render for ConduitApp {
                 .into_any_element(),
             None => conversation.into_any_element(),
         };
-        let body = if self.settings_ui.open {
-            conversation_area
-        } else if self.plugins.collapsed() {
+        let body = if self.plugins.collapsed() {
             h_flex()
                 .size_full()
                 .child(
@@ -698,9 +669,7 @@ impl Render for ConduitApp {
             h_flex()
                 .size_full()
                 .child(div().flex_1().min_w_0().h_full().child(body))
-                .when(!self.settings_ui.open, |layout| {
-                    layout.child(self.render_right_navigation(cx))
-                }),
+                .child(self.render_right_navigation(cx)),
         );
         if let Some(panel) = overlay {
             main_area = main_area.child(panel);
@@ -721,7 +690,10 @@ impl Render for ConduitApp {
                 )
             })
             .child(title_bar)
-            .child(main_area);
+            .child(main_area)
+            .when(self.settings_ui.open, |view| {
+                view.child(self.render_settings_modal(window, cx))
+            });
         if self.store.ui.performance_monitor {
             self.performance.update(cx, |monitor, _| {
                 monitor.record_render(render_started.elapsed());
@@ -742,6 +714,7 @@ impl Render for ConduitApp {
                         .keys(&this.store.ui.shortcuts)
                         .iter()
                         .any(|key| key == shortcuts::DOUBLE_SHIFT)
+                        && !this.settings_ui.open
                         && !this.terminal_focused(window, cx)
                         && !window.has_active_dialog(cx)
                         && this.double_shift.update(event.modifiers, Instant::now())
@@ -750,36 +723,40 @@ impl Render for ConduitApp {
                     }
                 }),
             )
-            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                this.terminal_command(false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
-                this.terminal_command(true, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &LeaveTerminal, window, cx| this.leave_terminal(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
-                this.cycle_terminal(false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                this.cycle_terminal(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &OpenFileSearchShortcut, window, cx| {
-                this.open_file_search(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RecentSessions, window, cx| {
-                this.open_recent_sessions(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSessionSearch, window, cx| {
-                this.open_search_dialog(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettingsShortcut, window, cx| {
-                this.open_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleGitNavigation, _, cx| {
-                this.toggle_git_navigation(cx);
-            }))
+            .when(!self.settings_ui.open, |view| {
+                view.on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                    this.terminal_command(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
+                    this.terminal_command(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &LeaveTerminal, window, cx| {
+                    this.leave_terminal(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
+                    this.cycle_terminal(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
+                    this.cycle_terminal(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &OpenFileSearchShortcut, window, cx| {
+                    this.open_file_search(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &RecentSessions, window, cx| {
+                    this.open_recent_sessions(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &OpenSessionSearch, window, cx| {
+                    this.open_search_dialog(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &OpenSettingsShortcut, window, cx| {
+                    this.open_settings(window, cx);
+                }))
+                .on_action(cx.listener(
+                    |this, _: &ToggleGitNavigation, _, cx| {
+                        this.toggle_git_navigation(cx);
+                    },
+                ))
+            })
             .into_any_element();
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
         let view =

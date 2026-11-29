@@ -267,11 +267,11 @@ fn command(
         match receive.recv_timeout(Duration::from_millis(50)) {
             Ok((out, line)) => {
                 let line = String::from_utf8_lossy(&line);
-                if let Some(url) = authorization(&line) {
-                    if approved.as_ref() != Some(&url) {
-                        let _ = events.send(Event::Authorization(url.clone()));
-                        approved = Some(url);
-                    }
+                if let Some(url) = authorization(&line)
+                    && approved.as_ref() != Some(&url)
+                {
+                    let _ = events.send(Event::Authorization(url.clone()));
+                    approved = Some(url);
                 }
                 let target = if out { &mut output } else { &mut errors };
                 if target.len() + line.len() > 1024 * 1024 {

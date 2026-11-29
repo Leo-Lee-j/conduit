@@ -18,6 +18,7 @@ fn pet_setting_row(
         .id(id)
         .debug_selector(move || id.into())
         .w_full()
+        .min_w_0()
         .flex_wrap()
         .items_center()
         .justify_between()
@@ -27,7 +28,7 @@ fn pet_setting_row(
         .child(
             div()
                 .flex_1()
-                .min_w(px(160.))
+                .min_w(ui_text_size(160.))
                 .text_size(ui_text_size(14.))
                 .child(conduit::i18n::text_static(label)),
         )

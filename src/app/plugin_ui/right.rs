@@ -233,8 +233,7 @@ impl PluginUi {
 
 impl ConduitApp {
     pub(in crate::app) fn session_data_available(&self) -> bool {
-        !self.settings_ui.open
-            && self.active_file.is_none()
+        self.active_file.is_none()
             && self.active_diff.is_none()
             && self.usage_ui.active.is_none()
             && self.github_ui.active.is_none()

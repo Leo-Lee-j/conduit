@@ -472,18 +472,13 @@ impl Render for FileDocumentView {
 
 impl ConduitApp {
     pub(super) fn active_document(&self) -> Option<DocumentTab> {
-        self.settings_ui
-            .open
-            .then_some(DocumentTab::Settings)
-            .or_else(|| {
-                self.usage_ui
-                    .active
-                    .map(DocumentTab::Usage)
-                    .or_else(|| self.github_ui.active.map(DocumentTab::PullRequest))
-                    .or_else(|| self.active_diff.map(DocumentTab::Diff))
-                    .or_else(|| self.active_file.map(DocumentTab::File))
-                    .or_else(|| self.selected_session.map(DocumentTab::Chat))
-            })
+        self.usage_ui
+            .active
+            .map(DocumentTab::Usage)
+            .or_else(|| self.github_ui.active.map(DocumentTab::PullRequest))
+            .or_else(|| self.active_diff.map(DocumentTab::Diff))
+            .or_else(|| self.active_file.map(DocumentTab::File))
+            .or_else(|| self.selected_session.map(DocumentTab::Chat))
     }
 
     pub(super) fn select_document(
@@ -492,10 +487,11 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let overlay = matches!(
-            tab,
-            DocumentTab::Settings | DocumentTab::Usage(_) | DocumentTab::PullRequest(_)
-        );
+        if tab == DocumentTab::Settings {
+            self.open_settings(window, cx);
+            return;
+        }
+        let overlay = matches!(tab, DocumentTab::Usage(_) | DocumentTab::PullRequest(_));
         let overlay_return = self.content_overlay_return();
         if overlay {
             self.remember_content_overlay();
@@ -734,6 +730,12 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Legacy navigation can still address Settings as a document. Closing
+        // that destination must not select a background tab or change panes.
+        if tabs == [DocumentTab::Settings] {
+            self.close_settings(window, cx);
+            return;
+        }
         for tab in tabs {
             if let DocumentTab::PullRequest(id) = tab
                 && let Some(panel) = self.github_ui.panels.get(id).cloned()
@@ -777,13 +779,7 @@ impl ConduitApp {
             });
         let closing_settings = tabs.contains(&DocumentTab::Settings);
         if closing_settings {
-            self.settings_ui.open = false;
-            self.settings_ui.focus_before_open = None;
-            self.extensions_ui.probe = None;
-            self.extensions_ui.cancel_mcp_detection();
-            self.settings_ui
-                .search
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.close_settings(window, cx);
         }
         if closing_active && let Some(id) = self.selected_session {
             self.drafts

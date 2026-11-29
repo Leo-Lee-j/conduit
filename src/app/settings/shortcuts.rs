@@ -305,21 +305,32 @@ impl ConduitApp {
         focus.focus(window, cx);
     }
 
-    pub(super) fn settings_shortcuts_page(&self, view: Entity<Self>) -> SettingsContent {
-        SettingsContent::new(ShortcutList { view })
+    pub(super) fn settings_shortcuts_page(
+        &self,
+        available_width: f32,
+        view: Entity<Self>,
+    ) -> SettingsContent {
+        SettingsContent::new(ShortcutList {
+            available_width,
+            view,
+        })
     }
 }
 
 #[derive(IntoElement)]
 struct ShortcutList {
+    available_width: f32,
     view: Entity<ConduitApp>,
 }
 
 impl RenderOnce for ShortcutList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scale = self.view.read(cx).store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
+        let narrow = self.available_width < 720. * scale;
         let list = window.use_keyed_state("settings-shortcut-list", cx, |window, cx| {
             ShortcutListState::new(
                 ShortcutRows {
+                    narrow,
                     view: self.view.downgrade(),
                     shortcuts: [true, false].map(|global| {
                         SHORTCUTS
@@ -334,6 +345,7 @@ impl RenderOnce for ShortcutList {
             .searchable(false)
             .selectable(false)
         });
+        list.update(cx, |list, _| list.delegate_mut().narrow = narrow);
         List::new(&list)
             .size_full()
             .px(px(settings_content_inset()))
@@ -343,6 +355,7 @@ impl RenderOnce for ShortcutList {
 }
 
 struct ShortcutRows {
+    narrow: bool,
     view: WeakEntity<ConduitApp>,
     shortcuts: [Vec<&'static Shortcut>; 2],
 }
@@ -361,20 +374,20 @@ impl ListDelegate for ShortcutRows {
     fn render_section_header(
         &mut self,
         section: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<ShortcutListState<Self>>,
     ) -> Option<impl IntoElement> {
         let view = self.view.upgrade()?;
         let app = view.read(cx);
         let disabled = !app.writable || app.closing;
-        let narrow = window.viewport_size().width < ui_text_size(900.).to_pixels(window.rem_size());
+        let narrow = self.narrow;
         Some(
             v_flex()
                 .w_full()
                 .min_w_0()
                 // List measures headers at min-content width. Bound its two
                 // rows so Chinese labels cannot inflate the virtual row gap.
-                .h(ui_text_size(68.))
+                .h(ui_text_size(64.))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .child(
@@ -382,7 +395,7 @@ impl ListDelegate for ShortcutRows {
                         .debug_selector(move || format!("shortcuts-section-{section}"))
                         .w_full()
                         .min_w_0()
-                        .min_h(ui_text_size(40.))
+                        .min_h(ui_text_size(36.))
                         .px_3()
                         .py_1()
                         .gap_2()
@@ -454,7 +467,7 @@ impl ListDelegate for ShortcutRows {
     fn render_item(
         &mut self,
         index: IndexPath,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<ShortcutListState<Self>>,
     ) -> Option<ListItem> {
         let view = self.view.upgrade()?;
@@ -465,7 +478,7 @@ impl ListDelegate for ShortcutRows {
         let customized = app.store.ui.shortcuts.contains_key(shortcut.id);
         // Keep binding controls content-sized; extra width belongs to command
         // names. At narrow widths scope moves below its command, not offscreen.
-        let narrow = window.viewport_size().width < ui_text_size(900.).to_pixels(window.rem_size());
+        let narrow = self.narrow;
         let scope = format!(
             "{}{}",
             shortcut.scope.label(),
@@ -483,7 +496,7 @@ impl ListDelegate for ShortcutRows {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .min_h(ui_text_size(44.))
+                    .min_h(ui_text_size(if narrow { 48. } else { 40. }))
                     .py_1()
                     .border_b_1()
                     .border_color(settings_group_border())
@@ -526,8 +539,6 @@ impl ListDelegate for ShortcutRows {
                         .debug_selector(move || format!("shortcut-edit-{}", shortcut.id))
                         .small()
                         .outline()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
                         .w(ui_text_size(220.))
                         .max_w(relative(if narrow { 0.50 } else { 0.40 }))
                         .icon(FullIconName::Pencil)

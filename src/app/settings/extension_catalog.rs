@@ -42,11 +42,7 @@ pub(super) fn resource_badge(label: impl Into<SharedString>, active: bool) -> Di
 }
 
 pub(super) fn resource_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .small()
-        .h(ui_text_size(32.))
-        .min_w(ui_text_size(32.))
-        .text_size(ui_text_size(14.))
+    Button::new(id).settings_control().min_w(ui_text_size(28.))
 }
 
 pub(super) fn resource_meta(id: impl Into<ElementId>, value: String) -> Stateful<Div> {
@@ -103,8 +99,6 @@ impl RenderOnce for ResourceDetails {
                             })
                             .small()
                             .ghost()
-                            .h(ui_text_size(32.))
-                            .text_size(ui_text_size(14.))
                             .selected(expanded)
                             .flex_shrink_0()
                             .accessibility_label(format!(
@@ -253,6 +247,7 @@ impl ConduitApp {
             self.installed_extensions_content(window, available_width, view.clone(), cx)
         })
         .with_toolbar(management_toolbar(
+            available_width,
             self.extensions_ui.engine,
             true,
             Some(tabs.into_any_element()),

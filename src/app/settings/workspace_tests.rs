@@ -31,6 +31,9 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| {
         let _ = window.draw(cx);
+        if window.simulate_next_frame(cx) > 0 {
+            let _ = window.draw(cx);
+        }
     });
 }
 
@@ -154,6 +157,80 @@ fn settings_workspace_native_snapshots() {
 }
 
 #[gpui_kit::test]
+fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    let tabs = app.read_with(cx, |app, _| app.open_tabs.clone());
+    let document = app.read_with(cx, |app, _| app.active_document());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.close_settings(window, cx);
+            app.input.read(cx).focus_handle(cx).focus(window, cx);
+            app.open_settings(window, cx);
+            app.open_settings(window, cx);
+        });
+    });
+    for (width, height) in [(1600., 900.), (850., 500.), (640., 720.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let modal = cx.debug_bounds("settings-modal").unwrap();
+        assert!(modal.size.width <= px(1000.));
+        assert!(modal.size.height <= px(680.));
+        assert!(modal.left() >= px(12.) && modal.top() >= px(12.));
+        assert!(modal.right() <= px(width - 12.) && modal.bottom() <= px(height - 12.));
+        assert!(modal.contains(&cx.debug_bounds("settings-close").unwrap().center()));
+        assert!(
+            modal.contains(
+                &cx.debug_bounds("settings-workspace-footer")
+                    .unwrap()
+                    .center()
+            )
+        );
+        assert!(
+            cx.debug_bounds("title-settings").is_some(),
+            "workbench stays mounted"
+        );
+        for index in 0..36 {
+            cx.simulate_keystrokes("tab");
+            draw(cx);
+            cx.update(|window, cx| {
+                assert!(
+                    app.read(cx).settings_ui.focus.contains_focused(window, cx),
+                    "focus left settings at {width}x{height}, Tab {index}: {:?}",
+                    window.focused(cx)
+                );
+            });
+        }
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.open_tabs, tabs);
+            assert_eq!(app.active_document(), document);
+        });
+    }
+    // A click inside settings must not dismiss it or reach the workbench.
+    let header = cx.debug_bounds("settings-search-bar").unwrap();
+    let inside = point(header.left() + px(20.), header.center().y);
+    cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(inside, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.settings_ui.open));
+    // Backdrop dismissal restores the original input, including after repeated opening.
+    let outside = point(px(4.), px(4.));
+    cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        assert!(!app.settings_ui.open);
+        assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
+    });
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("settings-modal").is_none());
+}
+
+#[gpui_kit::test]
 fn independent_settings_restore_workbench_state_and_preview_is_opt_in(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx) = fixture(cx);
@@ -193,10 +270,7 @@ fn independent_settings_restore_workbench_state_and_preview_is_opt_in(cx: &mut T
             assert_eq!(serde_json::to_value(&app.store).unwrap(), before);
         });
     }
-    let back = cx
-        .debug_bounds("settings-back-to-workbench")
-        .unwrap()
-        .center();
+    let back = cx.debug_bounds("settings-close").unwrap().center();
     cx.simulate_mouse_down(back, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(back, MouseButton::Left, Modifiers::default());
     draw(cx);

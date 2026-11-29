@@ -82,7 +82,7 @@ impl ConduitApp {
             let view = language_view.clone();
             settings_dropdown("application-language")
                 .debug_selector(|| "application-language".into())
-                .w(ui_text_size(160.))
+                .w(ui_text_size(192.))
                 .label(language_label.clone())
                 .disabled(disabled)
                 .dropdown_menu(move |mut menu, _, _| {
@@ -202,7 +202,7 @@ impl ConduitApp {
             let view = update_view.clone();
             Button::new("settings-view-update")
                 .label(conduit::i18n::text_static("update.view_update"))
-                .small()
+                .settings_control()
                 .secondary()
                 .on_click(move |_, window, cx| {
                     view.update(cx, |app, cx| app.open_about_dialog(window, cx));
@@ -227,7 +227,10 @@ impl ConduitApp {
                     cx.notify();
                 });
             },
-        );
+        )
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         settings_page(
             conduit::i18n::text_static("settings.general.data_and_updates"),
             FullIconName::Settings,
@@ -322,7 +325,7 @@ impl ConduitApp {
                 .label(conduit::i18n::text_static(
                     "settings.appearance.restore_defaults",
                 ))
-                .small()
+                .settings_control()
                 .ghost()
                 .disabled(disabled)
                 .when(!disabled, |button| button.cursor_pointer())

@@ -659,8 +659,13 @@ mod tests {
                 );
                 assert_eq!(panel.read(cx).budget.read(cx).value().as_str(), "0.012345");
                 app.select_document(files::DocumentTab::Settings, window, cx);
-                assert_eq!(app.active_document(), Some(files::DocumentTab::Settings));
+                assert!(app.settings_ui.open);
+                assert_eq!(
+                    app.active_document(),
+                    Some(files::DocumentTab::Usage(first))
+                );
                 app.close_documents(&[files::DocumentTab::Settings], window, cx);
+                assert!(!app.settings_ui.open);
                 assert_eq!(
                     app.active_document(),
                     Some(files::DocumentTab::Usage(first))

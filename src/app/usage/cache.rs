@@ -1,5 +1,8 @@
 //! Keep ledger aggregation out of hover, scroll and pagination redraws.
-use super::{insights::Insights, *};
+use super::{
+    insights::{Insights, PeriodRange},
+    *,
+};
 use chrono::NaiveDate;
 use std::rc::Rc;
 
@@ -110,13 +113,16 @@ impl UsagePanel {
                     self.selected_engine,
                 )
             });
+        let range = PeriodRange {
+            first,
+            end,
+            period: granularity,
+        };
         let all_insights = Insights::build(
             ledger,
             &self.workspace,
-            first,
-            end,
+            range,
             today,
-            granularity,
             None,
             &all_report,
             None,
@@ -125,10 +131,8 @@ impl UsagePanel {
             Insights::build(
                 ledger,
                 &self.workspace,
-                first,
-                end,
+                range,
                 today,
-                granularity,
                 self.selected_service.as_deref(),
                 report,
                 self.selected_engine,

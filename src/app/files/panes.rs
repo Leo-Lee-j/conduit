@@ -38,7 +38,7 @@ pub(super) struct State {
 
 impl ConduitApp {
     pub(in crate::app) fn content_overlay_open(&self) -> bool {
-        self.settings_ui.open || self.usage_ui.active.is_some() || self.github_ui.active.is_some()
+        self.usage_ui.active.is_some() || self.github_ui.active.is_some()
     }
 
     pub(in crate::app) fn remember_content_overlay(&mut self) {
@@ -304,7 +304,7 @@ impl ConduitApp {
         };
         // Session/sidebar navigation also enters here without select_document.
         // Route through it once so overlays restore Main and release focus.
-        if self.content_overlay_open() {
+        if self.settings_ui.open || self.content_overlay_open() {
             self.select_document(DocumentTab::Chat(id), window, cx);
             return;
         }

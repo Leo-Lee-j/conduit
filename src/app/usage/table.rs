@@ -117,11 +117,11 @@ impl UsageTable {
                 + 28.
         }
 
-        let header = text_width(&label(key).to_string());
+        let header = text_width(label(key));
         self.rows
             .iter()
             .filter_map(|row| row.cells.get(col))
-            .map(|value| text_width(&value.to_string()))
+            .map(|value| text_width(value.as_ref()))
             .fold(header, f32::max)
             .clamp(64., 180.)
     }

@@ -191,9 +191,7 @@ impl ConduitApp {
                                             Button::new("service-detail-back")
                                                 .debug_selector(|| "service-detail-back".into())
                                                 .ghost()
-                                                .small()
-                                                .h(ui_text_size(32.))
-                                                .text_size(ui_text_size(14.))
+                                                .settings_control()
                                                 .icon(FullIconName::ArrowLeft)
                                                 .label(service_text(
                                                     "settings.services.back_to_list",
@@ -238,9 +236,7 @@ impl ConduitApp {
                         .gap_2()
                         .child(
                             Button::new("services-native-catalog")
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
+                                .settings_control()
                                 .ghost()
                                 .label(service_text("settings.services.native_catalog"))
                                 .on_click(move |_, window, cx| {
@@ -257,9 +253,7 @@ impl ConduitApp {
                         )
                         .child(
                             Button::new("services-config-sources")
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
+                                .settings_control()
                                 .ghost()
                                 .label(service_text("settings.models.view_configuration_sources"))
                                 .on_click(move |_, window, cx| {
@@ -299,6 +293,7 @@ impl ConduitApp {
                 },
             );
         SettingsContent::new(body).with_toolbar(management_toolbar(
+            width,
             engine,
             false,
             None,
@@ -347,9 +342,7 @@ impl ConduitApp {
                     .child(
                         Button::new("services-default-catalog")
                             .debug_selector(|| "services-default-catalog".into())
-                            .small()
-                            .h(ui_text_size(32.))
-                            .text_size(ui_text_size(14.))
+                            .settings_control()
                             .ghost()
                             .label(service_text("settings.services.change_default"))
                             .icon(FullIconName::ChevronRight)
@@ -500,9 +493,7 @@ impl ConduitApp {
             let detail_channel = channel;
             let model_button = Button::new(("service-models", index))
                 .debug_selector(move || format!("service-models-{index}"))
-                .small()
-                .h(ui_text_size(32.))
-                .text_size(ui_text_size(14.))
+                .settings_control()
                 .ghost()
                 .label(if compact {
                     conduit::i18n::format(
@@ -531,9 +522,7 @@ impl ConduitApp {
                 });
             let session_button = Button::new(("service-sessions", index))
                 .debug_selector(move || format!("service-sessions-{index}"))
-                .small()
-                .h(ui_text_size(32.))
-                .text_size(ui_text_size(14.))
+                .settings_control()
                 .ghost()
                 .label(if compact {
                     conduit::i18n::format(
@@ -600,9 +589,7 @@ impl ConduitApp {
                 .child(
                     Button::new(("provider-use-default", index))
                         .debug_selector(move || format!("service-default-{index}"))
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .outline()
                         .label(service_text(if current {
                             "settings.services.current_default"
@@ -625,9 +612,7 @@ impl ConduitApp {
                 )
                 .child(
                     Button::new(("service-details", index))
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .ghost()
                         .icon(FullIconName::Ellipsis)
                         .accessibility_label(service_text("settings.services.details"))

@@ -620,7 +620,7 @@ impl Render for ProviderModels {
                         .when(claude, |actions| {
                             actions.child(
                                 Button::new("provider-model-quick-set")
-                                    .small()
+                                    .settings_control()
                                     .outline()
                                     .label(conduit::i18n::text_static("settings.models.quick_set"))
                                     .disabled(self.disabled || !quick_enabled)
@@ -631,7 +631,7 @@ impl Render for ProviderModels {
                         })
                         .child(
                             Button::new("provider-discover")
-                                .small()
+                                .settings_control()
                                 .outline()
                                 .icon(FullIconName::Download)
                                 .label(conduit::i18n::text_static(if self.disabled {
@@ -660,7 +660,7 @@ impl Render for ProviderModels {
                 })
                 .child(
                     Button::new("provider-model-add")
-                        .small()
+                        .settings_control()
                         .ghost()
                         .icon(FullIconName::Plus)
                         .label(conduit::i18n::text_static("settings.models.add_model"))
@@ -704,7 +704,7 @@ impl Render for ProviderModels {
                     .child(
                         Button::new(("provider-model-default", id))
                             .w(px(82.))
-                            .small()
+                            .settings_control()
                             .ghost()
                             .label(if index == 0 && !claude {
                                 conduit::i18n::text_static("model_picker.default_model").to_owned()
@@ -738,7 +738,7 @@ impl Render for ProviderModels {
                     ))
                     .child(
                         Button::new(("provider-model-remove", id))
-                            .small()
+                            .settings_control()
                             .ghost()
                             .icon(FullIconName::X)
                             .accessibility_label(conduit::i18n::text_static(

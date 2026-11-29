@@ -27,6 +27,8 @@ const PAIR_LIFETIME: u64 = 300;
 const DEVICE_LIFETIME: u64 = 12 * 3600;
 const REQUEST_LIFETIME: u64 = 600;
 const MAX_OPERATIONS: usize = 256;
+// Test hosts must not compete with running desktop instances for their port.
+const LISTEN_PORT: u16 = if cfg!(test) { 0 } else { PORT };
 
 #[derive(Clone)]
 pub(crate) struct Host(Arc<Shared>);
@@ -74,12 +76,12 @@ struct Operation {
 
 impl Host {
     pub(crate) fn start(origin: &str) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
-        Self::bind(origin, PORT)
+        Self::bind(origin, LISTEN_PORT)
     }
 
     pub(crate) fn start_lan() -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
         let address = lan_ipv4()?;
-        Self::bind_lan(address, PORT)
+        Self::bind_lan(address, LISTEN_PORT)
     }
 
     fn bind_lan(

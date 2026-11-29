@@ -1,6 +1,6 @@
 //! Loopback HTTP transport. The desktop entity owns all workspace state.
-mod server;
 pub(crate) mod activity;
+mod server;
 pub(crate) mod tailscale;
 
 use serde::{Deserialize, Serialize};

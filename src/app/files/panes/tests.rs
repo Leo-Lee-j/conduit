@@ -304,7 +304,7 @@ fn content_panes_moves_restore_main_and_narrow_navigation(cx: &mut TestAppContex
             assert!(app.main_pane_visible() && app.reference_pane_visible());
             app.show_content_pane(Pane::Reference, window, cx);
             app.open_settings(window, cx);
-            assert!(app.visible_file_documents().is_empty());
+            assert!(app.visible_file_documents().contains(&id));
             app.close_settings(window, cx);
             app.update_content_pane_layout(500., window, cx);
             assert_eq!(app.files.panes.last, Pane::Reference);

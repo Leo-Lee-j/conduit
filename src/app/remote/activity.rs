@@ -58,10 +58,10 @@ impl ConduitApp {
             0
         };
         for session in sessions.into_iter().skip(offset).take(remote::PAGE_SIZE) {
-            if session.provider == Provider::Codex {
-                if let Some(id) = session.native_id.as_ref().filter(|id| !id.is_empty()) {
-                    self.remote.activity_interests.insert(id.clone(), now);
-                }
+            if session.provider == Provider::Codex
+                && let Some(id) = session.native_id.as_ref().filter(|id| !id.is_empty())
+            {
+                self.remote.activity_interests.insert(id.clone(), now);
             }
         }
         self.poll_remote_activity(cx);

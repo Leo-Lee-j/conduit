@@ -34,6 +34,7 @@ impl ConduitApp {
         let enabled = SettingField::render(move |_, _, cx| {
             let view = enabled_view.clone();
             Switch::new("session-auto-archive-enabled")
+                .small()
                 .checked(view.read(cx).store.ui.auto_archive.enabled)
                 .accessibility_label(conduit::i18n::text_static(
                     "settings.sessions.auto_archive_enabled",
@@ -42,14 +43,17 @@ impl ConduitApp {
                 .on_click(move |enabled, _, cx| {
                     view.update(cx, |app, cx| app.set_auto_archive_enabled(*enabled, cx));
                 })
-        });
+        })
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         let period = SettingField::render(move |_, _, cx| {
             let view = view.clone();
             let policy = &view.read(cx).store.ui.auto_archive;
             let selected = policy.after;
             settings_dropdown("session-auto-archive-days")
                 .debug_selector(|| "session-auto-archive-days".into())
-                .w(ui_text_size(160.))
+                .w(ui_text_size(224.))
                 .label(selected.label())
                 .accessibility_label(conduit::i18n::text_static(
                     "settings.sessions.auto_archive_after",
@@ -104,7 +108,10 @@ impl ConduitApp {
                     cx.notify();
                 });
             },
-        );
+        )
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         settings_section(conduit::i18n::text_static(
             "settings.sessions.empty_cleanup",
         ))
@@ -127,7 +134,7 @@ impl ConduitApp {
         let permission_field = SettingField::render(move |_, _, _| {
             let view = permission_view.clone();
             settings_dropdown("default-session-permission")
-                .w(ui_text_size(160.))
+                .w(ui_text_size(224.))
                 .label(permission.label())
                 .disabled(disabled)
                 .dropdown_menu(move |mut menu, _, _| {
@@ -253,7 +260,10 @@ impl ConduitApp {
                     cx.notify();
                 });
             },
-        );
+        )
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         let mode_view = view.clone();
         let mode = SettingField::render(move |_, _, cx| {
             let auto_rename = mode_view.read(cx).store.ui.auto_rename;

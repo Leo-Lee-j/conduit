@@ -631,9 +631,7 @@ impl ConduitApp {
                     h_flex().w_full().gap_3().flex_wrap().child(
                         Button::new(("engine-setup", index))
                             .primary()
-                            .small()
-                            .h(ui_text_size(32.))
-                            .text_size(ui_text_size(14.))
+                            .settings_control()
                             .label(conduit::i18n::text_static(
                                 "settings.cli.installation_and_sign_in_instructions",
                             ))
@@ -662,9 +660,7 @@ impl ConduitApp {
                                         .debug_selector(move || {
                                             format!("settings-check-updates-{index}")
                                         })
-                                        .small()
-                                        .h(ui_text_size(32.))
-                                        .text_size(ui_text_size(14.))
+                                        .settings_control()
                                         .when(install_available || installing, |button| {
                                             button.primary()
                                         })
@@ -744,9 +740,7 @@ impl ConduitApp {
                             .flex_wrap()
                             .child(
                                 Button::new(("settings-update-guide", index))
-                                    .small()
-                                    .h(ui_text_size(32.))
-                                    .text_size(ui_text_size(14.))
+                                    .settings_control()
                                     .ghost()
                                     .label(conduit::i18n::text_static(
                                         "settings.cli.official_release_notes",
@@ -802,9 +796,7 @@ impl ConduitApp {
                             .flex_wrap()
                             .child(
                                 Button::new(("settings-choose", index))
-                                    .small()
-                                    .h(ui_text_size(32.))
-                                    .text_size(ui_text_size(14.))
+                                    .settings_control()
                                     .outline()
                                     .icon(FullIconName::FolderOpen)
                                     .label(conduit::i18n::text_static("settings.cli.choose_file"))
@@ -818,9 +810,7 @@ impl ConduitApp {
                             .when(has_path, |row| {
                                 row.child(
                                     Button::new(("settings-clear", index))
-                                        .small()
-                                        .h(ui_text_size(32.))
-                                        .text_size(ui_text_size(14.))
+                                        .settings_control()
                                         .ghost()
                                         .label(conduit::i18n::text_static(
                                             "settings.cli.restore_automatic_detection",
@@ -835,9 +825,7 @@ impl ConduitApp {
                             })
                             .child(
                                 Button::new(("engine-guide", index))
-                                    .small()
-                                    .h(ui_text_size(32.))
-                                    .text_size(ui_text_size(14.))
+                                    .settings_control()
                                     .ghost()
                                     .label(conduit::i18n::text_static(
                                         "settings.cli.installation_and_sign_in_instructions",

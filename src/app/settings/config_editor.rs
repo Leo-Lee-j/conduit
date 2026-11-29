@@ -109,7 +109,7 @@ impl Render for McpForm {
                         .gap_2()
                         .child(
                             Button::new("mcp-local")
-                                .small()
+                                .settings_control()
                                 .outline()
                                 .label(conduit::i18n::text_static(
                                     "settings.config_editor.local_command",
@@ -122,7 +122,7 @@ impl Render for McpForm {
                         )
                         .child(
                             Button::new("mcp-remote")
-                                .small()
+                                .settings_control()
                                 .outline()
                                 .label(conduit::i18n::text_static(
                                     "settings.config_editor.remote_http",

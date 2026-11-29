@@ -121,7 +121,7 @@ fn theme_options(selected: AppearanceMode, view: Entity<ConduitApp>, disabled: b
         choices = choices.child(
             Button::new(id)
                 .debug_selector(move || id.into())
-                .small()
+                .settings_control()
                 .ghost()
                 .selected(selected == mode)
                 .label(conduit::i18n::text_static(key))
@@ -155,7 +155,7 @@ fn icon_size_options(selected: UiIconSize, view: Entity<ConduitApp>, disabled: b
         options = options.child(
             Button::new(("appearance-functional-icon-size", index))
                 .debug_selector(move || format!("appearance-functional-icon-size-{index}"))
-                .small()
+                .settings_control()
                 .ghost()
                 .selected(size == selected)
                 .label(size.label())

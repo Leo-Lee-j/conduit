@@ -23,6 +23,13 @@ pub(super) struct Forecast {
     pub daily_average: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PeriodRange {
+    pub first: NaiveDate,
+    pub end: NaiveDate,
+    pub period: UsagePeriod,
+}
+
 pub(super) struct Insights {
     pub period: UsagePeriod,
     pub days: Vec<Day>,
@@ -48,14 +55,13 @@ impl Insights {
     pub fn build(
         ledger: &Ledger,
         workspace: &Path,
-        first: NaiveDate,
-        end: NaiveDate,
+        range: PeriodRange,
         today: NaiveDate,
-        period: UsagePeriod,
         selected: Option<&str>,
         report: &Report,
         engine: Option<Provider>,
     ) -> Self {
+        let PeriodRange { first, end, period } = range;
         let elapsed_days = if first > today {
             0
         } else {
@@ -280,10 +286,8 @@ mod tests {
         Insights::build(
             ledger,
             Path::new("C:/usage"),
-            first,
-            end,
+            PeriodRange { first, end, period },
             today,
-            period,
             None,
             &report,
             None,

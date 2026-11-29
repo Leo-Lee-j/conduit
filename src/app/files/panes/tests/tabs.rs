@@ -307,10 +307,11 @@ fn content_panes_reference_chat_navigation_exits_overlays_in_narrow_windows(
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(window, cx);
-            assert!(app.main_pane_visible());
-            assert!(!app.reference_pane_visible());
+            assert!(!app.main_pane_visible());
+            assert!(app.reference_pane_visible());
             // Match the direct entry used by sidebar session navigation.
             app.select_reference_chat(2, window, cx);
+            assert!(!app.settings_ui.open);
             assert!(!app.content_overlay_open());
             assert!(app.files.panes.overlay.is_none());
             assert_eq!(app.active_file, Some(main_file));

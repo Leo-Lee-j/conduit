@@ -203,7 +203,8 @@ pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
     SettingGroup::new()
         .variant(GroupBoxVariant::Normal)
         .title(title)
-        .content_style(&settings_group_style().gap_2())
+        .gap_2()
+        .content_style(&settings_group_style().gap_1())
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.
@@ -234,15 +235,17 @@ pub(super) fn value_field(value: String) -> SettingField<SharedString> {
     SettingField::render(move |_, _, _| {
         let tooltip_value = value.clone();
         div()
-            .max_w(px(320.))
-            .truncate()
+            .max_w(ui_text_size(320.))
+            .min_h(ui_text_size(28.))
+            .flex()
+            .items_center()
             .text_size(ui_text_size(12.))
             .text_color(rgb(palette().muted))
             .id("settings-value")
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip_value.clone()).build(window, cx)
             })
-            .child(value.clone())
+            .child(div().min_w_0().truncate().child(value.clone()))
     })
 }
 
@@ -294,6 +297,9 @@ pub(super) fn switch_field(
             });
         },
     )
+    .h(ui_text_size(28.))
+    .flex()
+    .items_center()
 }
 
 /// A −/+ stepper for a bounded integer setting.
@@ -325,7 +331,7 @@ pub(super) fn count_stepper_field(
                     .accessibility_label(decrease_label)
                     .small()
                     .h(ui_text_size(26.))
-                    .w(ui_text_size(24.))
+                    .w(ui_text_size(28.))
                     .px_0()
                     .ghost()
                     .disabled(!can_decrease)
@@ -343,7 +349,7 @@ pub(super) fn count_stepper_field(
             )
             .child(
                 h_flex()
-                    .w(ui_text_size(36.))
+                    .w(ui_text_size(40.))
                     .justify_center()
                     .text_size(ui_text_size(14.))
                     .text_color(rgb(if disabled {
@@ -359,7 +365,7 @@ pub(super) fn count_stepper_field(
                     .accessibility_label(increase_label)
                     .small()
                     .h(ui_text_size(26.))
-                    .w(ui_text_size(24.))
+                    .w(ui_text_size(28.))
                     .px_0()
                     .ghost()
                     .disabled(!can_increase)
@@ -493,7 +499,7 @@ fn typography_stepper(
                 .accessibility_label(decrease_label)
                 .small()
                 .h(ui_text_size(26.))
-                .w(ui_text_size(24.))
+                .w(ui_text_size(28.))
                 .px_0()
                 .ghost()
                 .disabled(!enabled || !can_decrease)
@@ -506,7 +512,7 @@ fn typography_stepper(
         )
         .child(
             h_flex()
-                .w(ui_text_size(36.))
+                .w(ui_text_size(40.))
                 .justify_center()
                 .text_size(ui_text_size(14.))
                 .text_color(rgb(if disabled {
@@ -523,7 +529,7 @@ fn typography_stepper(
                 .accessibility_label(increase_label)
                 .small()
                 .h(ui_text_size(26.))
-                .w(ui_text_size(24.))
+                .w(ui_text_size(28.))
                 .px_0()
                 .ghost()
                 .disabled(!enabled || !can_increase)
@@ -589,6 +595,9 @@ impl ConduitApp {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
         if self.settings_ui.open {
             self.settings_ui
                 .search
@@ -597,12 +606,9 @@ impl ConduitApp {
                 .focus(window, cx);
             return;
         }
-        self.remember_content_overlay();
-        if !self.open_tabs.contains(&files::DocumentTab::Settings) {
-            self.open_tabs.push(files::DocumentTab::Settings);
-        }
         self.settings_ui.focus_before_open = window.focused(cx).map(|focus| focus.downgrade());
         self.settings_ui.open = true;
+        TextSelection::clear(window, cx);
         self.double_shift.cancel();
         self.settings_ui
             .search
@@ -620,25 +626,17 @@ impl ConduitApp {
         let return_focus = self.settings_ui.focus_before_open.take();
         self.settings_ui.open = false;
         self.settings_ui.restore_navigation_focus.set(false);
-        self.open_tabs
-            .retain(|tab| *tab != files::DocumentTab::Settings);
         self.extensions_ui.probe = None;
         self.extensions_ui.cancel_mcp_detection();
         self.settings_ui
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some(active) = self
-            .active_document()
-            .or_else(|| self.content_overlay_return())
-        {
-            self.select_document(active, window, cx);
-        } else {
-            self.input.read(cx).focus_handle(cx).focus(window, cx);
-        }
-        // Selecting the document focuses its primary input; returning from settings
-        // must restore the actual previous control, including a retained plugin.
+        // The workbench stays mounted beneath settings, including its selected
+        // document, split panes and drafts. Only restore keyboard focus.
         if let Some(focus) = return_focus.and_then(|focus| focus.upgrade()) {
             focus.focus(window, cx);
+        } else {
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }

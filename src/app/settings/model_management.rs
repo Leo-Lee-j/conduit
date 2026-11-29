@@ -171,9 +171,7 @@ impl Render for ModelEditor {
                 .justify_end()
                 .child(
                     Button::new("model-editor-cancel")
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .label(conduit::i18n::text_static("git_branches.cancel"))
                         .ghost()
                         .disabled(self.saving)
@@ -181,9 +179,7 @@ impl Render for ModelEditor {
                 )
                 .child(
                     Button::new("model-editor-save")
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .debug_selector(|| "model-editor-save".into())
                         .label(conduit::i18n::text_static(
                             "settings.model_management.save_model",
@@ -355,7 +351,7 @@ impl ConduitApp {
                     .child(
                         Button::new("model-add")
                             .debug_selector(|| "model-add".into())
-                            .small().h(ui_text_size(32.)).text_size(ui_text_size(14.))
+                            .settings_control()
                             .outline()
                             .label(conduit::i18n::text_static("settings.model_management.add_model"))
                             .disabled(disabled)
@@ -491,9 +487,7 @@ impl ConduitApp {
                                 .flex_wrap()
                                 .child(
                                     Button::new(("model-default", index))
-                                        .small()
-                                        .h(ui_text_size(32.))
-                                        .text_size(ui_text_size(14.))
+                                        .settings_control()
                                         .outline()
                                         .label(conduit::i18n::text_static(
                                             "settings.models.use_for_new_sessions",
@@ -513,9 +507,7 @@ impl ConduitApp {
                                 )
                                 .child(
                                     Button::new(("model-edit", index))
-                                        .small()
-                                        .h(ui_text_size(32.))
-                                        .text_size(ui_text_size(14.))
+                                        .settings_control()
                                         .ghost()
                                         .label(conduit::i18n::text_static(
                                             "settings.extensions.edit",
@@ -535,9 +527,7 @@ impl ConduitApp {
                                 .child(
                                     Button::new(("model-hide", index))
                                         .debug_selector(move || format!("model-hide-{index}"))
-                                        .small()
-                                        .h(ui_text_size(32.))
-                                        .text_size(ui_text_size(14.))
+                                        .settings_control()
                                         .ghost()
                                         .label(if hidden {
                                             conduit::i18n::text_static(
@@ -568,9 +558,7 @@ impl ConduitApp {
                                 .when(custom, |row| {
                                     row.child(
                                         Button::new(("model-remove", index))
-                                            .small()
-                                            .h(ui_text_size(32.))
-                                            .text_size(ui_text_size(14.))
+                                            .settings_control()
                                             .ghost()
                                             .label(conduit::i18n::text_static(
                                                 "settings.model_management.remove_local_definition",
@@ -598,9 +586,7 @@ impl ConduitApp {
                 let more = view.clone();
                 list = list.child(
                     Button::new("models-load-more")
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .outline()
                         .label(conduit::i18n::text_static(
                             "settings.model_management.show_50_more_models",

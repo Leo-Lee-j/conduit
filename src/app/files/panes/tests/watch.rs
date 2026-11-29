@@ -194,7 +194,7 @@ fn content_watch_content_verification_catches_unchanged_metadata(cx: &mut TestAp
 
 #[cfg(windows)]
 #[gpui_kit::test]
-fn content_watch_discards_notifications_on_close_hide_and_workspace_change(
+fn content_watch_keeps_settings_background_current_and_discards_closed_or_hidden_files(
     cx: &mut TestAppContext,
 ) {
     let _locale = crate::test_support::chinese();
@@ -214,35 +214,25 @@ fn content_watch_discards_notifications_on_close_hide_and_workspace_change(
     settle(cx);
     warm(&app, cx);
     let current = cx.update(|_, cx| app.read(cx).files.panes.active.unwrap());
-    fs::write(root.join("other/reference.txt"), "hidden edit").unwrap();
+    fs::write(root.join("other/reference.txt"), "edit beneath settings").unwrap();
     thread::sleep(Duration::from_millis(200));
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settle(cx);
-    let sequences = cx.update(|_, cx| {
-        let app = app.read(cx);
-        assert!(app.visible_file_documents().is_empty());
-        (
-            app.files.documents[&main].sequence,
-            app.files.documents[&current].sequence,
-        )
-    });
-    tick(&app, cx);
     cx.update(|_, cx| {
         let app = app.read(cx);
+        assert!(app.visible_file_documents().contains(&main));
+        assert!(app.visible_file_documents().contains(&current));
+    });
+    await_state(&app, cx, "settings background", Instant::now(), |app| {
+        app.files.documents[&current].text == "edit beneath settings"
+    });
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert!(app.settings_ui.open);
         assert!(!app.files.documents.contains_key(&other));
-        assert_eq!(
-            (
-                app.files.documents[&main].sequence,
-                app.files.documents[&current].sequence
-            ),
-            sequences
-        );
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.close_settings(window, cx)));
     settle(cx);
-    await_state(&app, cx, "reveal", Instant::now(), |app| {
-        app.files.documents[&current].text == "hidden edit"
-    });
     // Clearing the main workspace hides its file while the cross-workspace
     // reference intentionally stays visible. A queued main-file event is stale.
     fs::write(root.join("main.txt"), "late workspace edit").unwrap();

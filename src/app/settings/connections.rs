@@ -63,9 +63,7 @@ impl ConduitApp {
             actions = actions.child(
                 Button::new("connections-show-full-page")
                     .debug_selector(|| "settings-show-full-page".into())
-                    .small()
-                    .h(ui_text_size(32.))
-                    .text_size(ui_text_size(14.))
+                    .settings_control()
                     .ghost()
                     .label(conduit::i18n::text_static(
                         "settings.connections.view_full_page",
@@ -81,9 +79,7 @@ impl ConduitApp {
             let refresh = view.clone();
             actions = actions.child(
                 Button::new("settings-models-refresh")
-                    .small()
-                    .h(ui_text_size(32.))
-                    .text_size(ui_text_size(14.))
+                    .settings_control()
                     .outline()
                     .icon(FullIconName::RefreshCw)
                     .accessibility_label(conduit::i18n::text_static(
@@ -115,9 +111,7 @@ impl ConduitApp {
                 actions = actions.child(
                     Button::new("add-custom-provider")
                         .debug_selector(|| "settings-add-service".into())
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .primary()
                         .icon(FullIconName::Plus)
                         .accessibility_label(conduit::i18n::text_static(
@@ -166,9 +160,7 @@ impl ConduitApp {
                         .flex_wrap()
                         .child(
                             Button::new("settings-view-extensions")
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
+                                .settings_control()
                                 .ghost()
                                 .icon(FullIconName::Blocks)
                                 .label(conduit::i18n::text_static(
@@ -183,9 +175,7 @@ impl ConduitApp {
                         )
                         .child(
                             Button::new("settings-view-mcp")
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
+                                .settings_control()
                                 .ghost()
                                 .icon(FullIconName::Server)
                                 .label(conduit::i18n::text_static(
@@ -216,6 +206,7 @@ impl ConduitApp {
                 .header_style(&StyleRefinement::default().hidden()),
         ))
         .with_toolbar(management_toolbar(
+            available_width,
             engine,
             false,
             None,
@@ -350,8 +341,7 @@ impl ConduitApp {
                                         h_flex().child(
                                             Button::new("engine-detail-back")
                                                 .debug_selector(|| "engine-detail-back".into())
-                                                .small()
-                                                .h(ui_text_size(32.))
+                                                .settings_control()
                                                 .ghost()
                                                 .icon(FullIconName::ArrowLeft)
                                                 .label(conduit::i18n::text_static(
@@ -381,8 +371,7 @@ impl ConduitApp {
                                         .border_color(settings_group_border())
                                         .child(
                                             Button::new("settings-view-extensions")
-                                                .small()
-                                                .h(ui_text_size(32.))
+                                                .settings_control()
                                                 .ghost()
                                                 .icon(FullIconName::Blocks)
                                                 .label(conduit::i18n::text_static(
@@ -399,8 +388,7 @@ impl ConduitApp {
                                         )
                                         .child(
                                             Button::new("settings-view-mcp")
-                                                .small()
-                                                .h(ui_text_size(32.))
+                                                .settings_control()
                                                 .ghost()
                                                 .icon(FullIconName::Server)
                                                 .label(conduit::i18n::text_static(

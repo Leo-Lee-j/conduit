@@ -2,6 +2,60 @@
 use super::*;
 
 impl ConduitApp {
+    pub(in crate::app) fn render_settings_modal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        let margin = if viewport.width < px(700.) { 12. } else { 24. };
+        let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
+        let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
+        let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
+        div()
+            .id("settings-modal-layer")
+            .debug_selector(|| "settings-modal-layer".into())
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .child(
+                div()
+                    .id("settings-modal-backdrop")
+                    .debug_selector(|| "settings-modal-backdrop".into())
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::rgba(0x00000080))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !window.has_active_dialog(cx) {
+                            this.close_settings(window, cx);
+                        }
+                    })),
+            )
+            .child(
+                v_flex()
+                    .id("settings-modal")
+                    .debug_selector(|| "settings-modal".into())
+                    .relative()
+                    .w(px(width))
+                    .h(px(height))
+                    .flex_shrink_0()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette().border))
+                    .bg(rgb(palette().canvas))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .occlude()
+                    .role(Role::Dialog)
+                    .aria_label(conduit::i18n::text_static("files.settings"))
+                    .child(self.render_settings_workspace(window, width - 2., cx)),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::app) fn render_settings_workspace(
         &self,
         window: &mut Window,
@@ -81,7 +135,7 @@ impl ConduitApp {
             .min_h_0()
             .w_full()
             .min_w_0()
-            .bg(chrome_background(palette().canvas))
+            .bg(rgb(palette().canvas))
             .text_color(rgb(palette().text))
             .child(
                 h_flex()
@@ -96,21 +150,14 @@ impl ConduitApp {
                     .border_b_1()
                     .border_color(rgb(palette().border))
                     .child(
-                        Button::new("settings-back-to-workbench")
-                            .debug_selector(|| "settings-back-to-workbench".into())
-                            .small()
-                            .ghost()
-                            .h(ui_text_size(32.))
-                            .icon(FullIconName::ArrowLeft)
-                            .label(conduit::i18n::text_static(
-                                "settings.workspace.back_to_workbench",
-                            ))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                            ),
+                        div()
+                            .flex_shrink_0()
+                            .font_semibold()
+                            .text_size(ui_text_size(16.))
+                            .child(conduit::i18n::text_static("files.settings")),
                     )
                     .child(
-                        div().flex_1().min_w_0().max_w(px(480.)).child(
+                        div().flex_1().min_w_0().child(
                             settings_input(&self.settings_ui.search)
                                 .prefix(FullIconName::Search)
                                 .aria_label(conduit::i18n::text_static(
@@ -118,16 +165,25 @@ impl ConduitApp {
                                 ))
                                 .cleanable(true),
                         ),
+                    )
+                    .child(
+                        Button::new("settings-close")
+                            .debug_selector(|| "settings-close".into())
+                            .small()
+                            .ghost()
+                            .size(ui_text_size(32.))
+                            .icon(FullIconName::X)
+                            .accessibility_label(conduit::i18n::text_static("search.key_close"))
+                            .tooltip(conduit::i18n::text_static("chat.turn_diff.close_esc"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                            ),
                     ),
             )
             .child(self.settings_body(window, navigation_width, available_width, cx.entity(), cx))
             .child(self.settings_save_status())
             .on_action(cx.listener(|this, _: &OpenSettingsShortcut, window, cx| {
-                this.settings_ui
-                    .search
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+                this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSettingsSearch, window, cx| {
                 if !window.has_active_dialog(cx) {
@@ -143,6 +199,7 @@ impl ConduitApp {
                     this.settings_escape(window, cx);
                 }
             }))
+            .focus_trap("settings-focus-trap", &self.settings_ui.focus)
             .into_any_element()
     }
 

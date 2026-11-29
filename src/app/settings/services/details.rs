@@ -136,9 +136,7 @@ impl ConduitApp {
                     Button::new(("service-detail-tab", index))
                         .debug_selector(move || format!("service-detail-tab-{index}"))
                         .ghost()
-                        .small()
-                        .h(ui_text_size(32.))
-                        .text_size(ui_text_size(14.))
+                        .settings_control()
                         .label(title)
                         .selected(tab == candidate)
                         .on_click(move |_, _, cx| {
@@ -335,9 +333,7 @@ impl ConduitApp {
                     .child(
                         Button::new("service-edit-local")
                             .debug_selector(|| "service-edit-local".into())
-                            .small()
-                            .h(ui_text_size(32.))
-                            .text_size(ui_text_size(14.))
+                            .settings_control()
                             .outline()
                             .label(service_text(if imported {
                                 "settings.services.edit_imported"
@@ -363,9 +359,7 @@ impl ConduitApp {
                         row.child(
                             Button::new("service-delete-local")
                                 .debug_selector(|| "service-delete-local".into())
-                                .small()
-                                .h(ui_text_size(32.))
-                                .text_size(ui_text_size(14.))
+                                .settings_control()
                                 .ghost()
                                 .icon(FullIconName::Trash)
                                 .accessibility_label(service_text(
@@ -393,9 +387,7 @@ impl ConduitApp {
             footer.child(
                 Button::new("service-detail-default")
                     .debug_selector(|| "service-detail-default".into())
-                    .small()
-                    .h(ui_text_size(32.))
-                    .text_size(ui_text_size(14.))
+                    .settings_control()
                     .primary()
                     .label(service_text(if current {
                         "settings.services.current_default"
@@ -664,9 +656,7 @@ impl RenderOnce for ServiceModels {
                     .child(
                         Button::new(("service-model-default", index))
                             .debug_selector(move || format!("service-model-default-{index}"))
-                            .small()
-                            .h(ui_text_size(32.))
-                            .text_size(ui_text_size(14.))
+                            .settings_control()
                             .ghost()
                             .label(service_text(if selected {
                                 "settings.services.current_default"

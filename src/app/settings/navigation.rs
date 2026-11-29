@@ -289,7 +289,9 @@ impl ConduitApp {
                 SettingsRoute::Appearance => {
                     self.settings_appearance_content(content_width, view.clone(), cx)
                 }
-                SettingsRoute::Shortcuts => self.settings_shortcuts_page(view.clone()),
+                SettingsRoute::Shortcuts => {
+                    self.settings_shortcuts_page(content_width, view.clone())
+                }
                 SettingsRoute::Plugins => self.settings_plugins_content(view.clone()),
                 SettingsRoute::Engines | SettingsRoute::Services => {
                     self.settings_connections_content(content_width, view.clone())

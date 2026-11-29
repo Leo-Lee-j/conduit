@@ -38,6 +38,7 @@ pub(super) fn engine_tabs(
         let selected = candidate == engine;
         tabs = tabs.child(
             Button::new(("management-engine", index))
+                .settings_control()
                 .debug_selector(move || {
                     format!(
                         "{}-engine-{index}",
@@ -49,10 +50,7 @@ pub(super) fn engine_tabs(
                 .ghost()
                 .selected(selected)
                 .flex_shrink_0()
-                .px_3()
-                .h(ui_text_size(32.))
-                .text_size(ui_text_size(14.))
-                .rounded_md()
+                .px_2()
                 .child(
                     h_flex()
                         .debug_selector(move || format!("management-engine-content-{index}"))
@@ -78,6 +76,7 @@ pub(super) fn engine_tabs(
 
 #[derive(IntoElement)]
 struct ManagementToolbar {
+    available_width: f32,
     engine: Provider,
     extensions: bool,
     mode_tabs: Option<AnyElement>,
@@ -86,13 +85,9 @@ struct ManagementToolbar {
 }
 
 impl RenderOnce for ManagementToolbar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let font_size = self.view.read(cx).store.ui.ui_font_size;
-        let viewport_width = f32::from(window.viewport_size().width);
-        let content_width = (viewport_width
-            - navigation::settings_navigation_width(viewport_width, font_size))
-        .min(SETTINGS_CONTENT_MAX_WIDTH);
-        let compact = content_width < 820. * (font_size / DEFAULT_UI_FONT_SIZE);
+        let compact = self.available_width < 780. * (font_size / DEFAULT_UI_FONT_SIZE);
         let engine = self.engine;
         let extensions = self.extensions;
         let tabs = if compact {
@@ -103,7 +98,7 @@ impl RenderOnce for ManagementToolbar {
                 .child(
                     settings_dropdown("management-engine-picker")
                         .debug_selector(|| "management-engine-picker".into())
-                        .w(ui_text_size(184.))
+                        .w(ui_text_size(192.))
                         .max_w_full()
                         .label(engine.label())
                         .dropdown_menu(move |mut menu, _, _| {
@@ -161,6 +156,7 @@ impl RenderOnce for ManagementToolbar {
 
 /// Compact windows keep the engine context on one row with page actions.
 pub(super) fn management_toolbar(
+    available_width: f32,
     engine: Provider,
     extensions: bool,
     mode_tabs: Option<AnyElement>,
@@ -168,6 +164,7 @@ pub(super) fn management_toolbar(
     view: Entity<ConduitApp>,
 ) -> AnyElement {
     ManagementToolbar {
+        available_width,
         engine,
         extensions,
         mode_tabs,

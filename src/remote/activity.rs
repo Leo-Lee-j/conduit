@@ -143,10 +143,10 @@ impl Reader {
             return Observation::unknown(now);
         };
         let stamp = (meta.len(), meta.modified().ok());
-        if let Some((len, modified, turn, complete)) = self.files.get(id) {
-            if (*len, *modified) == stamp {
-                return turn.observation(id, now, *complete);
-            }
+        if let Some((len, modified, turn, complete)) = self.files.get(id)
+            && (*len, *modified) == stamp
+        {
+            return turn.observation(id, now, *complete);
         }
         // The parser is off the UI thread, bounded, and never keeps message bodies.
         let Ok(file) = File::open(path) else {
@@ -202,12 +202,12 @@ fn discover(path: &Path, depth: usize, paths: &mut HashMap<String, PathBuf>) {
         } else if kind.is_file() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if let Some(stem) = name.strip_suffix(".jsonl") {
-                if let Some(id) = stem.get(stem.len().saturating_sub(36)..).filter(|id| {
+            if let Some(stem) = name.strip_suffix(".jsonl")
+                && let Some(id) = stem.get(stem.len().saturating_sub(36)..).filter(|id| {
                     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-                }) {
-                    paths.entry(id.to_owned()).or_insert_with(|| entry.path());
-                }
+                })
+            {
+                paths.entry(id.to_owned()).or_insert_with(|| entry.path());
             }
         }
     }
