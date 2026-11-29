@@ -835,6 +835,8 @@ impl ConduitApp {
             connection_settings: settings::ConnectionsUi::new(new_session_provider, model_search),
             settings_ui: settings::SettingsUi {
                 open: false,
+                closing: false,
+                presentation_id: 0,
                 focus_before_open: None,
                 focus: cx.focus_handle(),
                 page: 0,

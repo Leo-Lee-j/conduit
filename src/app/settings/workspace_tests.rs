@@ -133,7 +133,7 @@ fn settings_workspace_native_snapshots() {
                         old.update(cx, |_, window, _| window.remove_window()).unwrap();
                     }
                     // Capture dialog rest states, after the native entrance fade.
-                    let settle_ms = if label.ends_with("editor") || label == "service-new" { 450 } else { 150 };
+                    let settle_ms = if label.ends_with("editor") || label == "service-new" { 450 } else { 300 };
                     cx.background_executor().timer(Duration::from_millis(settle_ms)).await;
                     let saved = std::rc::Rc::new(std::cell::Cell::new(false));
                     let completed = saved.clone();
@@ -228,6 +228,121 @@ fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut Tes
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(cx.debug_bounds("settings-modal").is_none());
+}
+
+#[gpui_kit::test]
+fn settings_exit_retains_focus_and_reopening_cancels_dismissal(cx: &mut TestAppContext) {
+    fn frame(cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |app, cx| {
+            app.close_settings(window, cx);
+            app.input.update(cx, |input, cx| {
+                input.set_value("retained draft", window, cx);
+                input.focus_handle(cx).focus(window, cx);
+            });
+            app.open_settings(window, cx);
+            app.settings_ui.search.update(cx, |input, cx| {
+                input.set_value("settings", window, cx);
+            });
+        });
+    });
+    frame(cx);
+    let resting_top = cx.debug_bounds("settings-modal").unwrap().top();
+    let duration = cx.update(|_, cx| {
+        cx.set_reduce_motion(false);
+        gpui_kit::component::ActiveTheme::theme(cx)
+            .motion_tokens()
+            .duration_normal
+    });
+    let close = cx.debug_bounds("settings-close").unwrap().center();
+    cx.simulate_mouse_down(close, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(close, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    cx.update(|window, cx| {
+        app.read_with(cx, |app, cx| {
+            assert!(
+                app.settings_ui.open && app.settings_ui.closing,
+                "exit state: open={}, closing={}, reduce_motion={}",
+                app.settings_ui.open,
+                app.settings_ui.closing,
+                cx.reduce_motion()
+            );
+            assert!(app.settings_ui.focus.contains_focused(window, cx));
+            assert!(!app.input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(app.settings_ui.search.read(cx).value(), "settings");
+        });
+    });
+    // A repeated dismissal must not restart the exit or clear the visible form.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.close_settings(window, cx)));
+    cx.simulate_keystrokes("escape");
+    cx.background_executor.advance_clock(duration / 2);
+    frame(cx);
+    let exiting_top = cx.debug_bounds("settings-modal").unwrap().top();
+    assert!(exiting_top < resting_top);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    frame(cx);
+    assert_eq!(
+        cx.debug_bounds("settings-modal").unwrap().top(),
+        exiting_top
+    );
+    cx.background_executor.advance_clock(duration);
+    frame(cx);
+    cx.update(|window, cx| {
+        app.read_with(cx, |app, cx| {
+            assert!(app.settings_ui.open && !app.settings_ui.closing);
+            assert_eq!(app.settings_ui.search.read(cx).value(), "settings");
+            assert!(
+                app.settings_ui
+                    .search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+    });
+    // Backdrop close completes before restoring the original workbench focus.
+    cx.simulate_mouse_down(
+        point(px(4.), px(4.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(4.), px(4.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    frame(cx);
+    cx.background_executor
+        .advance_clock(duration + std::time::Duration::from_millis(1));
+    frame(cx);
+    frame(cx);
+    assert!(cx.debug_bounds("settings-modal").is_none());
+    cx.update(|window, cx| {
+        app.read_with(cx, |app, cx| {
+            assert!(!app.settings_ui.open && !app.settings_ui.closing);
+            assert!(app.settings_ui.search.read(cx).value().is_empty());
+            assert_eq!(app.input.read(cx).value(), "retained draft");
+            assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
+        });
+    });
+    // A zero-duration theme keeps immediate close, even with reduced motion off.
+    cx.update(|window, cx| {
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.motion.duration_normal = std::time::Duration::ZERO;
+        });
+        app.update(cx, |app, cx| {
+            app.open_settings(window, cx);
+            app.close_settings(window, cx);
+            assert!(!app.settings_ui.open && !app.settings_ui.closing);
+            assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
+        });
+    });
 }
 
 #[gpui_kit::test]

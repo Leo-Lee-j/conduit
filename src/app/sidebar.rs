@@ -43,6 +43,18 @@ fn fading_background(color: gpui_kit::Rgba) -> gpui_kit::Background {
     )
 }
 
+fn opaque_fading_background(
+    color: gpui_kit::Rgba,
+    background: gpui_kit::Rgba,
+) -> gpui_kit::Background {
+    // Preserve the subtle tint without blending with tree guides beneath the row.
+    gpui_kit::linear_gradient(
+        90.,
+        gpui_kit::linear_color_stop(background.blend(color), 0.),
+        gpui_kit::linear_color_stop(background, 1.),
+    )
+}
+
 fn tree_guide(id: String, axis: f32, height: f32) -> Div {
     div()
         .debug_selector(move || id.clone())
@@ -910,7 +922,6 @@ impl ConduitApp {
             .relative()
             .w_full()
             .h(px(list_height))
-            .child(element)
             .when(
                 matches!(row, cache::Row::Workspace { .. }) && !last_child
                     || matches!(row, cache::Row::Project { key, .. }
@@ -976,6 +987,8 @@ impl ConduitApp {
                         .bg(rgb(palette().border)),
                 )
             })
+            // Paint navigation rows over guides, so opaque header highlights hide them.
+            .child(element)
             .when(
                 !row.is_header()
                     && self
@@ -1360,6 +1373,7 @@ impl ConduitApp {
         let pinned = self.store.ui.pinned_workspaces.contains(&workspace.path);
         let can_reorder = self.workspace_reorderable(&workspace.path);
         let workspace_hover_color = workspace_tint(workspace_color, 0.24);
+        let row_background = rgb(palette().sidebar_bg);
         let compact_path = workspace.path.clone();
         let drag_path = workspace.path.clone();
         let drop_path = workspace.path.clone();
@@ -1423,11 +1437,11 @@ impl ConduitApp {
             .text_color(rgb(palette().text))
             .cursor_pointer()
             .hover(move |style| match workspace_hover_color {
-                Some(color) => style.bg(fading_background(color)),
-                None => style.bg(fading_background(rgb(palette().surface_hover))),
+                Some(color) => style.bg(opaque_fading_background(color, row_background)),
+                None => style.bg(opaque_fading_background(rgb(palette().surface_hover), row_background)),
             })
-            .when_some(workspace_tint(workspace_color, 0.18), |row, color| row.bg(fading_background(color)))
-            .when(restrained_projects && workspace_selected && workspace_color.is_none(), |row| row.bg(fading_background(rgb(palette().highlight_bg))))
+            .when_some(workspace_tint(workspace_color, 0.18), |row, color| row.bg(opaque_fading_background(color, row_background)))
+            .when(restrained_projects && workspace_selected && workspace_color.is_none(), |row| row.bg(opaque_fading_background(rgb(palette().highlight_bg), row_background)))
             .when(can_reorder, |row| {
                 row.on_drag(
                     WorkspaceDrag {

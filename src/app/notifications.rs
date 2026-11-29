@@ -31,7 +31,12 @@ pub(super) struct NotificationUi {
     overflow: usize,
     overflow_shown: usize,
     pub unread_only: bool,
-    pub scroll: ScrollHandle,
+    pub scroll: ListState,
+    rows: Vec<u64>,
+    list_unread_only: bool,
+    list_revision: Option<u64>,
+    #[cfg(all(test, feature = "ui-tests"))]
+    row_renders: std::cell::Cell<usize>,
     return_focus: Option<FocusHandle>,
     focus: FocusHandle,
     pub view: Option<Entity<NotificationPanel>>,
@@ -77,7 +82,12 @@ impl NotificationUi {
             overflow: 0,
             overflow_shown: 0,
             unread_only: false,
-            scroll: ScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(160.)),
+            rows: Vec::new(),
+            list_unread_only: false,
+            list_revision: None,
+            #[cfg(all(test, feature = "ui-tests"))]
+            row_renders: Default::default(),
             return_focus: None,
             focus: cx.focus_handle(),
             view: None,
@@ -92,6 +102,56 @@ impl NotificationUi {
             approvals: HashMap::new(),
         }
     }
+    /// Keep item identities and the reading position while lazily measuring cards.
+    fn sync_list(&mut self) {
+        let revision = self.center.revision();
+        if self.list_revision == Some(revision) && self.list_unread_only == self.unread_only {
+            return;
+        }
+        let rows: Vec<_> = self
+            .center
+            .records()
+            .iter()
+            .filter(|record| !self.unread_only || record.read_at.is_none())
+            .map(|record| record.id)
+            .collect();
+        if self.list_unread_only != self.unread_only {
+            self.scroll.reset(rows.len());
+            self.list_unread_only = self.unread_only;
+        } else if self.rows != rows {
+            let top = self.scroll.logical_scroll_top();
+            let anchor = self.rows.get(top.item_ix);
+            let prefix = self
+                .rows
+                .iter()
+                .zip(&rows)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = self.rows[prefix..]
+                .iter()
+                .rev()
+                .zip(rows[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.scroll.splice(
+                prefix..self.rows.len() - suffix,
+                rows.len() - prefix - suffix,
+            );
+            if top.item_ix == 0 && top.offset_in_item == px(0.) {
+                // At the top, show new arrivals instead of following the old first row.
+                self.scroll.scroll_to(ListOffset::default());
+            } else if let Some(index) = anchor.and_then(|id| rows.iter().position(|row| row == id))
+            {
+                self.scroll.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: top.offset_in_item,
+                });
+            }
+        }
+        self.rows = rows;
+        self.list_revision = Some(revision);
+    }
+
     pub(super) fn finish(&mut self) -> bool {
         let started = *self.shutdown.get_or_insert_with(Instant::now);
         self.history.submit(&self.center, true);
@@ -224,6 +284,11 @@ impl ConduitApp {
     }
     pub(super) fn refresh_notifications(&mut self, cx: &mut Context<Self>) {
         self.expire_notification_approvals();
+        self.notifications.sync_list();
+        // Live approval/update controls can change height without a history revision.
+        // Remeasure lazily: off-screen cards retain size hints, not element trees.
+        let scroll = &self.notifications.scroll;
+        scroll.remeasure_items(0..scroll.item_count());
         self.notifications.rendered_revision = self.notifications.center.revision();
         if let Some(view) = &self.notifications.view {
             view.update(cx, |_, cx| cx.notify());
@@ -326,6 +391,9 @@ impl ConduitApp {
                 })
             })
             .clone();
+        // Keep the panel registered as a live dependency when replaying cached frames.
+        // Wheel events notify the panel directly, without rebuilding the surrounding app.
+        let _ = view.read(cx);
         // gpui-pre 0.3.9 replays cached drawing and input handlers, but not the
         // accessibility subtree. Rebuild it while assistive technology is active
         // so history rows and their actions remain available on every frame.
@@ -367,15 +435,9 @@ impl ConduitApp {
             .child(body);
         RightBody::Content(content.into_any_element()).into()
     }
-    fn notification_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn notification_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.notifications.sync_list();
         let unread_only = self.notifications.unread_only;
-        let records: Vec<_> = self
-            .notifications
-            .center
-            .records()
-            .iter()
-            .filter(|record| !unread_only || record.read_at.is_none())
-            .collect();
         let mut list = v_flex()
             .id("notification-list")
             .role(Role::List)
@@ -388,9 +450,7 @@ impl ConduitApp {
             .flex_1()
             .min_h_0()
             .p_3()
-            .gap_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.notifications.scroll)
+            .overflow_hidden()
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
                 // Invalidate the cached panel so drag selection repaints its highlight.
                 if event.pressed_button == Some(MouseButton::Left)
@@ -399,7 +459,7 @@ impl ConduitApp {
                     view.update(cx, |_, cx| cx.notify());
                 }
             }));
-        if records.is_empty() {
+        if self.notifications.rows.is_empty() {
             list = list.child(
                 v_flex()
                     .py_8()
@@ -425,8 +485,29 @@ impl ConduitApp {
                     ),
             );
         }
-        for record in records {
-            list = list.child(self.notification_row(record, cx));
+        if !self.notifications.rows.is_empty() {
+            let app = cx.weak_entity();
+            list = list.child(
+                gpui_kit::list(self.notifications.scroll.clone(), move |index, _, cx| {
+                    app.update(cx, |app, cx| {
+                        let Some(record) = app
+                            .notifications
+                            .rows
+                            .get(index)
+                            .and_then(|id| app.notifications.center.get(*id))
+                        else {
+                            return div().into_any_element();
+                        };
+                        div()
+                            .w_full()
+                            .pb_1()
+                            .child(app.notification_row(record, cx))
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+                })
+                .size_full(),
+            );
         }
         v_flex()
             .size_full()
@@ -439,6 +520,7 @@ impl ConduitApp {
                     .flex_wrap()
                     .child(
                         Button::new("notifications-all")
+                            .debug_selector(|| "notifications-all".into())
                             .small()
                             .ghost()
                             .label(conduit::i18n::text_static("notifications.all"))
@@ -450,6 +532,7 @@ impl ConduitApp {
                     )
                     .child(
                         Button::new("notifications-unread")
+                            .debug_selector(|| "notifications-unread".into())
                             .small()
                             .ghost()
                             .label(conduit::i18n::text_static("notifications.unread"))
@@ -584,6 +667,10 @@ impl ConduitApp {
 
     fn notification_row(&self, record: &Record, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::base::TestSupportExt as _;
+        #[cfg(all(test, feature = "ui-tests"))]
+        self.notifications
+            .row_renders
+            .set(self.notifications.row_renders.get() + 1);
         let id = record.id;
         let unread = record.read_at.is_none();
         let approval = self.notification_approval_state(id);

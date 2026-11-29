@@ -50,10 +50,10 @@ impl ConduitApp {
                                             cx.stop_propagation();
                                         },
                                     ))
-                                    .child(element)
                                     .when(nested, |row| {
                                         row.child(
                                             div()
+                                                .debug_selector(|| "sticky-project-guide".into())
                                                 .absolute()
                                                 .left(px(TREE_AXIS + 8.))
                                                 .top_0()
@@ -62,6 +62,7 @@ impl ConduitApp {
                                                 .bg(rgb(palette().border)),
                                         )
                                     })
+                                    .child(element)
                                     .into_any_element(),
                                 offset,
                             ))

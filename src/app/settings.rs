@@ -599,6 +599,14 @@ impl ConduitApp {
             return;
         }
         if self.settings_ui.open {
+            // Reverse an unfinished exit without losing the original return focus.
+            if self.settings_ui.closing {
+                self.settings_ui.closing = false;
+                if matches!(self.settings_ui.page, 4 | 9) {
+                    self.ensure_extensions(window, cx, false);
+                }
+                cx.notify();
+            }
             self.settings_ui
                 .search
                 .read(cx)
@@ -608,6 +616,8 @@ impl ConduitApp {
         }
         self.settings_ui.focus_before_open = window.focused(cx).map(|focus| focus.downgrade());
         self.settings_ui.open = true;
+        self.settings_ui.closing = false;
+        self.settings_ui.presentation_id = self.settings_ui.presentation_id.wrapping_add(1);
         TextSelection::clear(window, cx);
         self.double_shift.cancel();
         self.settings_ui
@@ -623,8 +633,25 @@ impl ConduitApp {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings_ui.open || self.settings_ui.closing {
+            return;
+        }
+        self.settings_ui.closing = true;
+        self.extensions_ui.probe = None;
+        self.extensions_ui.cancel_mcp_detection();
+        if cx.reduce_motion() || cx.theme().motion_tokens().duration_normal.is_zero() {
+            self.finish_close_settings(window, cx);
+            return;
+        }
+        // Retain the focus trap and visible content until the exit finishes.
+        self.settings_ui.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn finish_close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let return_focus = self.settings_ui.focus_before_open.take();
         self.settings_ui.open = false;
+        self.settings_ui.closing = false;
         self.settings_ui.restore_navigation_focus.set(false);
         self.extensions_ui.probe = None;
         self.extensions_ui.cancel_mcp_detection();

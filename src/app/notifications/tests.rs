@@ -8,6 +8,7 @@ use gpui_kit::{
 
 mod approvals;
 mod auto_archive;
+mod virtual_list;
 
 #[gpui_kit::test]
 fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContext) {
@@ -366,6 +367,8 @@ fn fixture(
     sessions: bool,
 ) -> (Entity<ConduitApp>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // These tests assert navigation synchronously, independently of exit animations.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -399,6 +402,7 @@ fn fixture(
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
         let _ = window.draw(cx);
     });
     cx.run_until_parked();

@@ -773,3 +773,156 @@ fn time_groups_preserve_pinned_limits_and_roll_over_without_new_messages(cx: &mu
         })
     });
 }
+
+#[test]
+fn workspace_background_keeps_tint_but_has_no_transparent_stops() {
+    for base in [0x17212b, 0xf6f8fa] {
+        let base = gpui_kit::rgb(base);
+        for color in [0xff0000ff, 0xff008080, 0xff000000] {
+            for opacity in [0.18, 0.24] {
+                let tint = super::workspace_tint(Some(color), opacity).unwrap();
+                let background = super::opaque_fading_background(tint, base);
+                let value = serde_json::to_value(background).unwrap();
+                assert_eq!(value["gradient_angle_or_pattern_height"], 90.);
+                let [start, end]: [gpui_kit::LinearColorStop; 2] =
+                    serde_json::from_value(value["colors"].clone()).unwrap();
+                assert_eq!(start.color.a, 1.);
+                assert_eq!(end.color.a, 1.);
+                assert_eq!(start.percentage, 0.);
+                assert_eq!(end.percentage, 1.);
+                let expected: gpui_kit::Hsla = serde_json::from_value(
+                    serde_json::to_value(gpui_kit::Hsla::from(base.blend(tint))).unwrap(),
+                )
+                .unwrap();
+                let expected_base: gpui_kit::Hsla = serde_json::from_value(
+                    serde_json::to_value(gpui_kit::Hsla::from(base)).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(start.color, expected);
+                assert_eq!(end.color, expected_base);
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn workspace_highlights_cover_guides_in_normal_and_sticky_headers(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "sidebar-opaque-workspace");
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = false;
+            app.store.ui.auto_collapse_inactive_workspaces = false;
+            app.store.ui.auto_sort_workspaces = false;
+            for (workspace, name) in app
+                .store
+                .workspaces
+                .iter_mut()
+                .zip(["project", "project-2"])
+            {
+                workspace.path = root.join(name);
+                workspace.sessions[0].created_at = super::unix_now() - 100;
+            }
+            // Ensure there is real overflow so the virtual list keeps the sticky offset.
+            app.store.workspaces[0].sessions.extend((3..=30).map(|id| {
+                let mut session = crate::app::tests::session();
+                session.id = id;
+                session.created_at = super::unix_now() - 100;
+                session
+            }));
+            app.expanded_workspaces.insert(0);
+            app.refresh_sidebar();
+            cx.notify();
+        });
+    });
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    for mode in [
+        gpui_kit::component::ThemeMode::Light,
+        gpui_kit::component::ThemeMode::Dark,
+    ] {
+        cx.update(|_, cx| crate::app::apply_theme(mode, "Conduit Light", "Conduit Dark", cx));
+        for color in [0xff0000ff, 0xff008080] {
+            for sticky in [false, true] {
+                cx.update(|_, cx| {
+                    app.update(cx, |app, cx| {
+                        let path = app.store.workspaces[0].path.clone();
+                        app.store.ui.workspace_colors.insert(path, color);
+                        let offset = if sticky {
+                            app.sidebar.rows[0].list_height(app.sidebar.rows.get(1)) + 4.
+                        } else {
+                            0.
+                        };
+                        app.sidebar
+                            .scroll
+                            .set_offset(gpui_kit::point(px(0.), px(-offset)));
+                        app.sidebar_view.update(cx, |_, cx| cx.notify());
+                        cx.notify();
+                    });
+                });
+                draw(cx);
+                for hovered in [false, true] {
+                    let row = cx.debug_bounds("workspace-item-0").unwrap();
+                    let mouse = if hovered {
+                        row.center()
+                    } else {
+                        gpui_kit::point(px(900.), px(700.))
+                    };
+                    cx.simulate_mouse_move(mouse, None, Modifiers::default());
+                    draw(cx);
+                    let row = cx.debug_bounds("workspace-item-0").unwrap();
+                    let guide_ids: &[&str] = if sticky {
+                        &["sticky-project-guide"]
+                    } else {
+                        &["workspace-guide-0-header", "project-guide-workspace-0"]
+                    };
+                    let guides: Vec<_> = guide_ids
+                        .iter()
+                        .map(|id| cx.debug_bounds(id).unwrap())
+                        .collect();
+                    cx.update(|window, _| {
+                        let quads = window.painted_quads();
+                        let scale = window.scale_factor();
+                        // GPUI snaps painted edges to device pixels, unlike debug layout bounds.
+                        let same_bounds = |painted: gpui_kit::Bounds<gpui_kit::ScaledPixels>, layout: gpui_kit::Bounds<gpui_kit::Pixels>| {
+                            let layout = layout.scale(scale);
+                            [(painted.left(), layout.left()), (painted.top(), layout.top()),
+                             (painted.right(), layout.right()), (painted.bottom(), layout.bottom())]
+                                .into_iter().all(|(a, b)| (a.0 - b.0).abs() <= 0.5)
+                        };
+                        let tint =
+                            super::workspace_tint(Some(color), if hovered { 0.24 } else { 0.18 })
+                                .unwrap();
+                        let expected = super::opaque_fading_background(
+                            tint,
+                            gpui_kit::rgb(super::palette().sidebar_bg),
+                        );
+                        let row_quad = quads
+                            .iter()
+                            .position(|quad| {
+                                same_bounds(quad.bounds, row) && quad.background == expected
+                            })
+                            .unwrap_or_else(|| panic!("workspace gradient is painted: mode={mode:?}, color={color:#x}, sticky={sticky}, hovered={hovered}"));
+                        let value = serde_json::to_value(quads[row_quad].background).unwrap();
+                        let stops: [gpui_kit::LinearColorStop; 2] =
+                            serde_json::from_value(value["colors"].clone()).unwrap();
+                        assert!(
+                            stops.iter().all(|stop| stop.color.a == 1.),
+                            "header must mask underlying guides"
+                        );
+                        for guide in guides {
+                            let guide_quad = quads
+                                .iter()
+                                .position(|quad| same_bounds(quad.bounds, guide))
+                                .expect("tree guide is still painted");
+                            assert!(
+                                guide_quad < row_quad,
+                                "tree guides must be behind workspace highlights"
+                            );
+                        }
+                    });
+                }
+            }
+        }
+    }
+}

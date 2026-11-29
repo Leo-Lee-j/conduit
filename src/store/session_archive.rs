@@ -35,16 +35,30 @@ impl AutoArchiveDays {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoArchiveSettings {
     pub enabled: bool,
     pub after: AutoArchiveDays,
+    /// Keep each workspace's five most recently active unarchived main sessions.
+    pub keep_recent: bool,
     /// Local calendar day, persisted so restarting cannot repeat the daily sweep.
     pub last_check_day: Option<i32>,
     /// Restoring an archived session gives it a full new inactivity period.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub restored_at: HashMap<u64, u64>,
+}
+
+impl Default for AutoArchiveSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            after: AutoArchiveDays::default(),
+            keep_recent: true,
+            last_check_day: None,
+            restored_at: HashMap::new(),
+        }
+    }
 }
 
 impl AutoArchiveSettings {
@@ -112,6 +126,20 @@ mod tests {
     fn auto_archive_daily_check_and_restore_grace_survive_serialization() {
         let old = serde_json::from_str::<AutoArchiveSettings>("{}").unwrap();
         assert!(!old.enabled);
+        assert!(old.keep_recent);
+        assert!(AutoArchiveSettings::default().keep_recent);
+        let legacy: AutoArchiveSettings = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "after": "15",
+            "last_check_day": 100,
+            "restored_at": {"1": 900_000}
+        }))
+        .unwrap();
+        assert!(legacy.keep_recent);
+        assert!(legacy.enabled);
+        assert_eq!(legacy.after, AutoArchiveDays::Fifteen);
+        assert_eq!(legacy.last_check_day, Some(100));
+        assert_eq!(legacy.restored_at.get(&1), Some(&900_000));
         assert_eq!(old.after, AutoArchiveDays::Seven);
         assert!(!old.due(100));
         let settings = AutoArchiveSettings {
@@ -120,13 +148,20 @@ mod tests {
             restored_at: [(1, 900_000)].into(),
             ..Default::default()
         };
-        let restored: AutoArchiveSettings =
-            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-        assert!(!restored.due(100));
-        assert!(!restored.due(99));
-        assert!(restored.due(101));
-        assert!(!restored.eligible(&session(), 900_000));
-        assert!(restored.eligible(&session(), 900_000 + 7 * 24 * 60 * 60));
+        for keep_recent in [true, false] {
+            let settings = AutoArchiveSettings {
+                keep_recent,
+                ..settings.clone()
+            };
+            let restored: AutoArchiveSettings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.keep_recent, keep_recent);
+            assert!(!restored.due(100));
+            assert!(!restored.due(99));
+            assert!(restored.due(101));
+            assert!(!restored.eligible(&session(), 900_000));
+            assert!(restored.eligible(&session(), 900_000 + 7 * 24 * 60 * 60));
+        }
         assert!(serde_json::from_str::<AutoArchiveDays>("\"2\"").is_err());
     }
 

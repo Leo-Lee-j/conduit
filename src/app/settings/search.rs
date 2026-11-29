@@ -238,6 +238,8 @@ impl ConduitApp {
             for key in [
                 "settings.sessions.auto_archive",
                 "settings.sessions.auto_archive_description",
+                "settings.sessions.auto_archive_keep_recent",
+                "settings.sessions.auto_archive_keep_recent_description",
             ] {
                 archive_search.push(' ');
                 archive_search.push_str(&conduit::i18n::text_for(&locale, key));

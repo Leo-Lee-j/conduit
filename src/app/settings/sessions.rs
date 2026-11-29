@@ -47,6 +47,25 @@ impl ConduitApp {
         .h(ui_text_size(28.))
         .flex()
         .items_center();
+        let keep_recent_view = view.clone();
+        let keep_recent = SettingField::render(move |_, _, cx| {
+            let view = keep_recent_view.clone();
+            Switch::new("session-auto-archive-keep-recent")
+                .small()
+                .checked(view.read(cx).store.ui.auto_archive.keep_recent)
+                .accessibility_label(conduit::i18n::text_static(
+                    "settings.sessions.auto_archive_keep_recent",
+                ))
+                .disabled(disabled)
+                .on_click(move |keep_recent, _, cx| {
+                    view.update(cx, |app, cx| {
+                        app.set_auto_archive_keep_recent(*keep_recent, cx)
+                    });
+                })
+        })
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         let period = SettingField::render(move |_, _, cx| {
             let view = view.clone();
             let policy = &view.read(cx).store.ui.auto_archive;
@@ -83,6 +102,14 @@ impl ConduitApp {
                 conduit::i18n::text_static("settings.sessions.auto_archive_after"),
                 period,
             )
+            .disabled(disabled),
+            SettingItem::new(
+                conduit::i18n::text_static("settings.sessions.auto_archive_keep_recent"),
+                keep_recent,
+            )
+            .description(conduit::i18n::text_static(
+                "settings.sessions.auto_archive_keep_recent_description",
+            ))
             .disabled(disabled),
         ])
     }

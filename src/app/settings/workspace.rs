@@ -1,5 +1,8 @@
 //! A retained settings destination. Forms may open dialogs above it.
 use super::*;
+use gpui_kit::base::motion::{Presence, Transition};
+
+const SETTINGS_MODAL_RADIUS_REM: f32 = 0.75;
 
 impl ConduitApp {
     pub(in crate::app) fn render_settings_modal(
@@ -12,6 +15,34 @@ impl ConduitApp {
         let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
         let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
         let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
+        let motion = cx.theme().motion_tokens();
+        // Keep both directions inside the viewport, including compact windows.
+        let travel = motion
+            .distance_short
+            .to_pixels(window.rem_size())
+            .max(px(0.))
+            .min(px(margin));
+        let presentation_id = self.settings_ui.presentation_id;
+        let sample = Presence::new(
+            (presentation_id, "settings-modal-presence"),
+            !self.settings_ui.closing,
+        )
+        .transition(Transition::new(motion.duration_normal).easing(motion.easing_enter.clone()))
+        .sample(window, cx);
+        if self.settings_ui.closing && !sample.should_render() {
+            let view = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    if app.settings_ui.open
+                        && app.settings_ui.closing
+                        && app.settings_ui.presentation_id == presentation_id
+                    {
+                        app.finish_close_settings(window, cx);
+                    }
+                });
+            });
+        }
+        let visibility = sample.progress.clamp(0., 1.);
         div()
             .id("settings-modal-layer")
             .debug_selector(|| "settings-modal-layer".into())
@@ -21,6 +52,16 @@ impl ConduitApp {
             .items_center()
             .justify_center()
             .occlude()
+            .when(self.settings_ui.closing, |layer| {
+                layer
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+                    .capture_key_down(|_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .capture_key_up(|_, _, cx| cx.stop_propagation())
+            })
             .child(
                 div()
                     .id("settings-modal-backdrop")
@@ -28,6 +69,7 @@ impl ConduitApp {
                     .absolute()
                     .inset_0()
                     .bg(gpui_kit::rgba(0x00000080))
+                    .opacity(visibility)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if !window.has_active_dialog(cx) {
                             this.close_settings(window, cx);
@@ -39,10 +81,12 @@ impl ConduitApp {
                     .id("settings-modal")
                     .debug_selector(|| "settings-modal".into())
                     .relative()
+                    .opacity(visibility)
+                    .top(-travel * (1. - visibility))
                     .w(px(width))
                     .h(px(height))
                     .flex_shrink_0()
-                    .rounded_xl()
+                    .rounded(rems(SETTINGS_MODAL_RADIUS_REM))
                     .border_1()
                     .border_color(rgb(palette().border))
                     .bg(rgb(palette().canvas))
@@ -53,6 +97,16 @@ impl ConduitApp {
                     .aria_label(conduit::i18n::text_static("files.settings"))
                     .child(self.render_settings_workspace(window, width - 2., cx)),
             )
+            .when(self.settings_ui.closing, |layer| {
+                // Cover descendant hitboxes so scrolling cannot edit the exiting form.
+                layer.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+                )
+            })
             .into_any_element()
     }
 
@@ -135,7 +189,7 @@ impl ConduitApp {
             .min_h_0()
             .w_full()
             .min_w_0()
-            .bg(rgb(palette().canvas))
+            // Overflow clips rectangularly; let the modal paint its rounded background.
             .text_color(rgb(palette().text))
             .child(
                 h_flex()
@@ -181,12 +235,12 @@ impl ConduitApp {
                     ),
             )
             .child(self.settings_body(window, navigation_width, available_width, cx.entity(), cx))
-            .child(self.settings_save_status())
+            .child(self.settings_save_status(window))
             .on_action(cx.listener(|this, _: &OpenSettingsShortcut, window, cx| {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSettingsSearch, window, cx| {
-                if !window.has_active_dialog(cx) {
+                if !this.settings_ui.closing && !window.has_active_dialog(cx) {
                     this.settings_ui
                         .search
                         .read(cx)
@@ -277,6 +331,9 @@ impl ConduitApp {
     }
 
     fn settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_ui.closing {
+            return;
+        }
         if self.settings_ui.search.read(cx).value().is_empty() {
             if self.settings_ui.page == 1
                 && (!self
@@ -311,7 +368,7 @@ impl ConduitApp {
         }
     }
 
-    fn settings_save_status(&self) -> AnyElement {
+    fn settings_save_status(&self, window: &Window) -> AnyElement {
         let disabled = !self.writable || self.closing;
         let (icon, color, message) = if let Some(error) = &self.persistence.error {
             (
@@ -353,6 +410,10 @@ impl ConduitApp {
             .flex_wrap()
             .border_t_1()
             .border_color(rgb(palette().border))
+            // Match the inner edge of the modal's one-pixel border.
+            .rounded_b(
+                (rems(SETTINGS_MODAL_RADIUS_REM).to_pixels(window.rem_size()) - px(1.)).max(px(0.)),
+            )
             .bg(chrome_background(palette().canvas))
             .text_size(ui_text_size(12.))
             .child(Icon::new(icon).small().text_color(rgb(color)))

@@ -82,6 +82,23 @@ impl ConduitApp {
         cx.notify();
     }
 
+    pub(in crate::app) fn set_auto_archive_keep_recent(
+        &mut self,
+        keep_recent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.writable || self.closing || self.store.ui.auto_archive.keep_recent == keep_recent {
+            return;
+        }
+        self.store.ui.auto_archive.keep_recent = keep_recent;
+        if self.store.ui.auto_archive.enabled {
+            self.auto_archive_sessions(true, cx);
+        } else {
+            self.persist();
+        }
+        cx.notify();
+    }
+
     pub(in crate::app) fn auto_archive_sessions(&mut self, force: bool, cx: &mut Context<Self>) {
         if !self.writable || self.closing || !self.store.ui.auto_archive.enabled {
             return;
@@ -99,8 +116,17 @@ impl ConduitApp {
             .workspaces
             .iter()
             .filter_map(|workspace| {
-                let mut candidates: Vec<_> = workspace
+                let mut sessions: Vec<_> = workspace
                     .visible_sessions()
+                    .filter(|session| !session.archived)
+                    .collect();
+                sessions.sort_by_cached_key(|session| (session.last_activity_at(), session.id));
+                if self.store.ui.auto_archive.keep_recent {
+                    // Reserve the newest sessions before applying inactivity and safety checks.
+                    sessions.truncate(sessions.len().saturating_sub(5));
+                }
+                let candidates: Vec<_> = sessions
+                    .into_iter()
                     .filter(|session| self.store.ui.auto_archive.eligible(session, now))
                     .filter(|session| !self.auto_archive_protected(session.id, cx))
                     .map(|session| {
@@ -111,7 +137,6 @@ impl ConduitApp {
                         )
                     })
                     .collect();
-                candidates.sort_by_key(|(activity, id, _)| (*activity, *id));
                 (!candidates.is_empty())
                     .then(|| (workspace.path.clone(), workspace.name(), candidates))
             })
