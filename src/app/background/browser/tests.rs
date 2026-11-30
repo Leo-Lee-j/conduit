@@ -22,9 +22,10 @@ fn inline_browser_and_background_switch_have_independent_lifetimes(cx: &mut Test
         let app = cx.new(|cx| {
             let mut app = ConduitApp::with_store(window, cx, Ok(Store::default()), false, false);
             app.startup = None;
-            app.settings_ui.open = true;
             app.settings_ui.page = SettingsRoute::Appearance.index();
             app.settings_ui.group = Some(BACKGROUND_GROUP);
+            // Keep the inline browser visible without the unrelated typography preview.
+            app.settings_ui.appearance_preview_open = false;
             app
         });
         *output.borrow_mut() = Some(app.clone());
@@ -34,6 +35,8 @@ fn inline_browser_and_background_switch_have_independent_lifetimes(cx: &mut Test
     cx.simulate_resize(size(px(1100.), px(700.)));
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            // Open the real settings dialog; the flag alone does not present it.
+            app.open_settings(window, cx);
             app.set_background_enabled(true, window, cx);
             assert!(app.store.ui.background.enabled);
             assert!(app.background.browser.is_none());
@@ -41,7 +44,15 @@ fn inline_browser_and_background_switch_have_independent_lifetimes(cx: &mut Test
         })
     });
     draw(cx);
-    let point = cx.debug_bounds("background-browse").unwrap().center();
+    let browse = cx.update(|window, _| {
+        gpui_kit::base::test_support::find(window, &[], &"background-browse".into())
+            .expect("background browser button must render in settings")
+    });
+    assert!(
+        browse.visible(),
+        "background browser button must be visible: {browse:?}"
+    );
+    let point = browse.bounds().center();
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);

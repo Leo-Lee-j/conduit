@@ -174,12 +174,13 @@ fn imports_shared_and_local_idea_spring_boot_configs_for_maven_module() {
             "-Dspring-boot.run.arguments=--server.port=8081 '--message=hello world'",
         ]
     );
+    let working_dir = command.args[5]
+        .strip_prefix("-Dspring-boot.run.workingDirectory=")
+        .expect("missing Spring Boot working directory argument");
+    // Windows temp_dir() may use an 8.3 alias while command() resolves the long path.
     assert_eq!(
-        command.args[5],
-        format!(
-            "-Dspring-boot.run.workingDirectory={}",
-            fixture.0.join("config").display()
-        )
+        Path::new(working_dir).canonicalize().unwrap(),
+        fixture.0.join("config").canonicalize().unwrap()
     );
     let local = result
         .candidates
