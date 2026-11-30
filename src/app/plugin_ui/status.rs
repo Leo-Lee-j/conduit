@@ -224,7 +224,7 @@ impl ConduitApp {
         let id = entry.element_id.clone();
         if entry.item.command.is_some() {
             let request = entry.request.clone();
-            Button::new(SharedString::from(id.clone()))
+            let button = Button::new(SharedString::from(id.clone()))
                 .cursor_pointer()
                 .debug_selector(move || id.clone())
                 .ghost()
@@ -243,7 +243,39 @@ impl ConduitApp {
                     if let Some(request) = &request {
                         app.dispatch_plugin_command(request, window, cx);
                     }
-                }))
+                }));
+            if entry.item.id.as_str() != builtins::RUN_STATUS {
+                return button.into_any_element();
+            }
+            let app = cx.weak_entity();
+            div()
+                .flex_shrink_0()
+                .child(button)
+                .context_menu(move |mut menu, _, cx| {
+                    let Some(entity) = app.upgrade() else {
+                        return menu;
+                    };
+                    let host = entity.read(cx);
+                    for (id, label) in [
+                        (builtins::RUN_OPEN, "run_configs.title"),
+                        (builtins::RUN_STOP, "run_configs.stop"),
+                        (builtins::RUN_RESTART, "terminal.restart"),
+                    ] {
+                        if let Some(request) = host.plugins.host_command(id) {
+                            let app = app.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(conduit::i18n::text_static(label)).on_click(
+                                    move |_, window, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.dispatch_plugin_command(&request, window, cx)
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                    }
+                    menu
+                })
                 .into_any_element()
         } else {
             let tooltip = SharedString::from(entry.tooltip.clone());

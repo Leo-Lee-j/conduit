@@ -382,7 +382,28 @@ impl ConduitApp {
             );
         }
         content
+            .child(self.settings_run_configs(view.clone()))
             .child(self.settings_encourager_content(view))
+            .into_any_element()
+    }
+
+    fn settings_run_configs(&self, view: Entity<Self>) -> AnyElement {
+        let title = conduit::i18n::text_static("run_configs.title");
+        h_flex()
+            .gap_2()
+            .py_2()
+            .items_center()
+            .child(Icon::new(FullIconName::Play).small())
+            .child(div().flex_1().font_medium().child(title))
+            .child(
+                Switch::new("run-configs-plugin-toggle")
+                    .checked(self.store.ui.run_configs_enabled)
+                    .accessibility_label(title)
+                    .disabled(!self.writable || self.closing)
+                    .on_click(move |value, window, cx| {
+                        view.update(cx, |app, cx| app.toggle_run_configs(*value, window, cx));
+                    }),
+            )
             .into_any_element()
     }
 

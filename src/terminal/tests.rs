@@ -21,6 +21,7 @@ fn cmd(cwd: PathBuf) -> Runtime {
         PathBuf::from(std::env::var_os("ComSpec").unwrap()),
         vec!["/d".into(), "/q".into()],
         cwd,
+        Vec::new(),
     )
 }
 #[test]
@@ -111,6 +112,7 @@ fn powershell(script: &str) -> Runtime {
             script.into(),
         ],
         std::env::temp_dir(),
+        Vec::new(),
     )
 }
 
@@ -128,11 +130,7 @@ fn termination_unblocks_full_input_and_output_pipes() {
     thread::sleep(Duration::from_millis(150));
     runtime.stop();
     wait(&runtime, |s| !s.active());
-    assert!(
-        matches!(runtime.state(), RunState::Exited(_)),
-        "{:?}",
-        runtime.state()
-    );
+    assert_eq!(runtime.state(), RunState::Interrupted);
     assert!(runtime.send(vec![b'x']).is_err());
 }
 
@@ -184,4 +182,67 @@ fn stopping_terminal_reaps_descendant_processes() {
         unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
         WAIT_OBJECT_0
     );
+}
+
+#[test]
+fn configured_batch_preserves_unicode_cwd_and_environment() {
+    let _locale = crate::test_support::chinese();
+    let path = std::env::temp_dir().join(format!("conduit run 中文 {}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    let script = path.join("check args.cmd");
+    std::fs::write(
+        &script,
+        b"@echo off\r\n>result.txt echo %~1/%CONDUIT_RUN_TEST%\r\nexit /b 7\r\n",
+    )
+    .unwrap();
+    let run = |arg: &str| {
+        Runtime::command(
+            script.clone(),
+            vec![arg.into()],
+            path.clone(),
+            vec![
+                ("CONDUIT_RUN_TEST".into(), "first".into()),
+                ("conduit_run_test".into(), "second".into()),
+            ],
+        )
+    };
+    let blocked = run("invalid \x1b character");
+    wait(&blocked, |s| matches!(s, RunState::Failed(_)));
+    assert!(!path.join("result.txt").exists());
+    let runtime = run("hello world");
+    wait(&runtime, |s| !s.active());
+    assert_eq!(runtime.state(), RunState::Exited(7));
+    let result = path.join("result.txt");
+    assert_eq!(
+        std::fs::read_to_string(&result).unwrap().trim(),
+        "hello world/second"
+    );
+    std::fs::remove_file(result).unwrap();
+    std::fs::remove_file(script).unwrap();
+    std::fs::remove_dir(path).unwrap();
+}
+
+#[test]
+fn interrupt_while_resolving_a_command_reports_interrupted() {
+    use std::sync::mpsc;
+
+    let (resolving_tx, resolving_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let runtime = Runtime::resolve_command(None, move || {
+        resolving_tx.send(()).unwrap();
+        finish_rx.recv().unwrap();
+        let (exe, args) = super::ShellProfile::Cmd.resolve()?;
+        Ok(super::Command {
+            exe,
+            args,
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+        })
+    });
+    resolving_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    runtime.stop();
+    assert_eq!(runtime.state(), RunState::Stopping);
+    finish_tx.send(()).unwrap();
+    wait(&runtime, |state| !state.active());
+    assert_eq!(runtime.state(), RunState::Interrupted);
 }

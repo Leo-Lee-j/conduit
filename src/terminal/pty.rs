@@ -1,5 +1,6 @@
 //! A suspended child joins a non-inheritable kill-on-close Job before execution.
 #![cfg(windows)]
+use super::command::Prepared;
 use anyhow::{Context, Result, bail};
 use std::{
     ffi::OsStr,
@@ -10,7 +11,6 @@ use std::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
@@ -104,13 +104,14 @@ pub struct Pty {
 }
 impl Pty {
     pub fn spawn(
-        executable: &Path,
-        args: &[String],
-        cwd: &Path,
+        launch: &Prepared,
         cols: u16,
         rows: u16,
         on_reader: impl FnOnce(File),
     ) -> Result<(Self, File)> {
+        let exe = wide(launch.exe.as_os_str())?;
+        let dir = wide(launch.cwd.as_os_str())?;
+        let mut command = wide(OsStr::new(&launch.command_line))?;
         let (input_read, input_write) = pipe()?;
         let (output_read, output_write) = pipe()?;
         unsafe {
@@ -152,14 +153,6 @@ impl Pty {
             // into the child, bypassing ConPTY (notably cargo test / cargo run).
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.lpAttributeList = attributes.ptr();
-            let exe = wide(executable.as_os_str())?;
-            let dir = wide(crate::child::normalized_dir(cwd).as_os_str())?;
-            let mut command = crate::child::quote_arg(&executable.to_string_lossy());
-            for arg in args {
-                command.push(' ');
-                command.push_str(&crate::child::quote_arg(arg));
-            }
-            let mut command = wide(OsStr::new(&command))?;
             let mut info: PROCESS_INFORMATION = zeroed();
             checked(CreateProcessW(
                 exe.as_ptr(),
@@ -167,8 +160,8 @@ impl Pty {
                 null(),
                 null(),
                 0,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-                null(),
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                launch.environment(),
                 dir.as_ptr(),
                 &startup.StartupInfo,
                 &mut info,
@@ -176,7 +169,7 @@ impl Pty {
             .with_context(|| {
                 conduit::i18n::format(
                     "child.start",
-                    &[("arg0", format!("{}", executable.display()))],
+                    &[("arg0", format!("{}", launch.exe.display()))],
                 )
             })?;
             let process = OwnedHandle::from_raw_handle(info.hProcess);

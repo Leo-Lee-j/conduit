@@ -122,6 +122,7 @@ pub struct Workflow {
     pub presets: Vec<Preset>,
     pub artifacts: Vec<crate::artifacts::Artifact>,
     pub environments: Vec<crate::environments::Environment>,
+    pub(crate) run_configs: Vec<crate::run_configs::RunConfig>,
     next_id: u64,
 }
 
@@ -134,6 +135,7 @@ impl Workflow {
             .chain(self.presets.iter().map(|p| p.id))
             .chain(self.artifacts.iter().map(|a| a.id))
             .chain(self.environments.iter().map(|e| e.id))
+            .chain(self.run_configs.iter().map(|config| config.id))
             .max()
             .unwrap_or(0)
             .max(self.next_id);
@@ -218,6 +220,43 @@ impl Workflow {
         let id = artifact.id;
         self.artifacts.push(artifact);
         Ok(id)
+    }
+
+    pub fn save_run_config(
+        &mut self,
+        mut config: crate::run_configs::RunConfig,
+    ) -> Result<u64, String> {
+        config.name = config.name.trim().to_owned();
+        config.validate().map_err(|error| error.to_string())?;
+        if config.id != 0 {
+            let saved = self
+                .run_configs
+                .iter_mut()
+                .find(|saved| saved.id == config.id && saved.workspace == config.workspace)
+                .ok_or_else(|| error("workflow.missing"))?;
+            let id = config.id;
+            *saved = config;
+            return Ok(id);
+        }
+        if self.run_configs.len() >= 50 {
+            return Err(error("workflow.limit"));
+        }
+        config.id = self.allocate()?;
+        let id = config.id;
+        self.run_configs.push(config);
+        Ok(id)
+    }
+
+    pub fn delete_run_config(&mut self, workspace: &Path, id: u64) -> bool {
+        let Some(index) = self
+            .run_configs
+            .iter()
+            .position(|config| config.id == id && config.workspace == workspace)
+        else {
+            return false;
+        };
+        self.run_configs.remove(index);
+        true
     }
 
     pub fn save_environment(

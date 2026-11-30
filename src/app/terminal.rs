@@ -1,4 +1,5 @@
 use super::*;
+use crate::run_configs::{Key as RunKey, RunConfig};
 use crate::terminal::{RunState, Runtime, ShellProfile};
 use conduit::plugins::context::WorkspaceKey;
 use gpui_kit::component::badge::Badge;
@@ -9,12 +10,43 @@ mod view;
 struct Session {
     id: u64,
     workspace: WorkspaceKey,
-    profile: ShellProfile,
-    environment: Option<crate::environments::Environment>,
+    source: Source,
     runtime: Arc<Runtime>,
     view: Entity<view::TerminalView>,
     last_state: RunState,
     close_requested: bool,
+    restart_requested: bool,
+    last_ready: bool,
+}
+
+#[derive(Clone)]
+enum Source {
+    Shell(ShellProfile),
+    Remote(crate::environments::Environment),
+    Run {
+        key: RunKey,
+        name: String,
+        candidate: Option<Box<RunConfig>>,
+    },
+}
+
+impl Source {
+    fn title(&self) -> &str {
+        match self {
+            Self::Shell(profile) => profile.label(),
+            Self::Remote(environment) => &environment.name,
+            Self::Run { name, .. } => name,
+        }
+    }
+    fn is_run(&self) -> bool {
+        matches!(self, Self::Run { .. })
+    }
+}
+
+fn run_runtime(config: RunConfig) -> Arc<Runtime> {
+    Arc::new(Runtime::resolve_command(config.ready.clone(), move || {
+        config.command()
+    }))
 }
 #[derive(Default)]
 pub(super) struct TerminalUi {
@@ -155,7 +187,7 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.launch_terminal(profile, None, window, cx);
+        self.launch_terminal(Source::Shell(profile), None, window, cx);
     }
 
     pub(super) fn environment_terminal(
@@ -172,7 +204,7 @@ impl ConduitApp {
             return Err(conduit::i18n::text("workflow.unavailable"));
         }
         let workspace = environment.workspace.clone();
-        if !self.launch_terminal(ShellProfile::Auto, Some(environment), window, cx) {
+        if !self.launch_terminal(Source::Remote(environment), None, window, cx) {
             return Err(self
                 .terminals
                 .feedback
@@ -189,8 +221,8 @@ impl ConduitApp {
 
     fn launch_terminal(
         &mut self,
-        profile: ShellProfile,
-        environment: Option<crate::environments::Environment>,
+        source: Source,
+        run: Option<RunConfig>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -205,17 +237,24 @@ impl ConduitApp {
             cx.notify();
             return false;
         };
-        if self.terminals.sessions.len() >= 8
-            || self
-                .terminals
+        let is_run = source.is_run();
+        let (global_limit, workspace_limit) = if is_run { (12, 6) } else { (8, 4) };
+        let same_kind = || {
+            self.terminals
                 .sessions
                 .iter()
-                .filter(|s| s.workspace == key)
-                .count()
-                >= 4
+                .filter(|s| s.source.is_run() == is_run)
+        };
+        if same_kind().count() >= global_limit
+            || same_kind().filter(|s| s.workspace == key).count() >= workspace_limit
         {
             self.terminals.feedback = Some(
-                conduit::i18n::text_static("terminal.up_to_4_terminals_per_workspace_and").into(),
+                conduit::i18n::text_static(if is_run {
+                    "run_configs.terminal_limit"
+                } else {
+                    "terminal.up_to_4_terminals_per_workspace_and"
+                })
+                .into(),
             );
             self.terminals.open = true;
             cx.notify();
@@ -225,31 +264,34 @@ impl ConduitApp {
         self.terminals.close_confirmed = false;
         self.terminals.next_id += 1;
         let id = self.terminals.next_id;
-        let runtime = Arc::new(if let Some(environment) = &environment {
-            match environment.command() {
-                Ok((exe, args)) => Runtime::command(exe, args, key.path().into()),
+        let runtime = match &source {
+            Source::Remote(environment) => match environment.command() {
+                Ok((exe, args)) => {
+                    Arc::new(Runtime::command(exe, args, key.path().into(), Vec::new()))
+                }
                 Err(error) => {
                     self.terminals.feedback = Some(format!("{error:#}"));
                     self.terminals.open = true;
                     cx.notify();
                     return false;
                 }
-            }
-        } else {
-            Runtime::start(profile, key.path().into())
-        });
+            },
+            Source::Shell(profile) => Arc::new(Runtime::start(*profile, key.path().into())),
+            Source::Run { .. } => run_runtime(run.expect("run configuration for new tab")),
+        };
         let view = cx.new(|cx| view::TerminalView::new(runtime.clone(), cx));
         view.read(cx).focus.clone().focus(window, cx);
         self.terminals.selected.insert(key.clone(), id);
         self.terminals.sessions.push(Session {
             id,
             workspace: key,
-            profile,
-            environment,
+            source,
             runtime,
             view,
             last_state: RunState::Starting,
             close_requested: false,
+            restart_requested: false,
+            last_ready: false,
         });
         self.terminals.open = true;
         self.terminals.feedback = None;
@@ -358,6 +400,7 @@ impl ConduitApp {
             return;
         }
         s.close_requested = true;
+        s.restart_requested = false;
         s.runtime.stop();
         if last_pending_terminal {
             self.hide_terminal(window, cx);
@@ -382,10 +425,15 @@ impl ConduitApp {
         else {
             return;
         };
-        let profile = s.profile;
-        let environment = s.environment.clone();
-        self.terminals.sessions.retain(|s| s.id != id);
-        self.launch_terminal(profile, environment, window, cx);
+        if s.source.is_run() {
+            if let Some(config) = self.config_for_terminal(s) {
+                let _ = self.launch_run_terminal(config, true, window, cx);
+            }
+        } else {
+            let source = s.source.clone();
+            self.terminals.sessions.retain(|s| s.id != id);
+            self.launch_terminal(source, None, window, cx);
+        }
     }
     pub(super) fn poll_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.terminal_key();
@@ -403,7 +451,27 @@ impl ConduitApp {
             self.terminals.confirm_close = None;
             changed = true;
         }
+        let restart: Vec<_> = self
+            .terminals
+            .sessions
+            .iter()
+            .filter(|s| s.restart_requested && !s.runtime.active())
+            .map(|s| (s.id, self.config_for_terminal(s)))
+            .collect();
+        for (id, config) in restart {
+            if let Some(config) = config {
+                self.replace_run_terminal(id, config, cx);
+            } else if let Some(session) = self.terminals.sessions.iter_mut().find(|s| s.id == id) {
+                session.restart_requested = false;
+            }
+            changed = true;
+        }
         for s in &mut self.terminals.sessions {
+            let ready = s.runtime.ready().is_some();
+            if ready != s.last_ready {
+                s.last_ready = ready;
+                changed = true;
+            }
             let state = s.runtime.state();
             if state != s.last_state {
                 s.last_state = state;
@@ -598,9 +666,7 @@ impl ConduitApp {
             let s = self.terminals.sessions.iter().find(|s| s.id == id).unwrap();
             let title = format!(
                 "{} {}{}",
-                s.environment
-                    .as_ref()
-                    .map_or(s.profile.label(), |e| e.name.as_str()),
+                s.source.title(),
                 id,
                 if s.runtime.active() {
                     ""
@@ -707,10 +773,10 @@ impl ConduitApp {
                             cx.notify();
                             return;
                         }
-                        let source = session.environment.as_ref().map_or_else(
-                            || session.profile.label().to_string(),
-                            |e| format!("{}:{}", e.host, e.directory),
-                        );
+                        let source = match &session.source {
+                            Source::Remote(e) => format!("{}:{}", e.host, e.directory),
+                            source => source.title().to_string(),
+                        };
                         let context = conduit::i18n::format(
                             "artifact.terminal_context",
                             &[
@@ -862,24 +928,30 @@ impl ConduitApp {
                                 .truncate()
                                 .text_size(ui_text_size(11.))
                                 .text_color(rgb(palette().muted))
-                                .child(status.label()),
+                                .child(s.runtime.status_label(&status)),
                         )
-                        .when(!active, |row| {
-                            row.child(
-                                Button::new("terminal-restart")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(conduit::i18n::text_static(if s.environment.is_some() {
-                                        "environment.reconnect"
-                                    } else {
-                                        "terminal.restart"
-                                    }))
-                                    .disabled(!can_create)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.restart_terminal(id, w, cx)
-                                    })),
-                            )
-                        }),
+                        .when(
+                            !active
+                                && (!s.source.is_run() || self.config_for_terminal(s).is_some()),
+                            |row| {
+                                row.child(
+                                    Button::new("terminal-restart")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(conduit::i18n::text_static(
+                                            if matches!(&s.source, Source::Remote(_)) {
+                                                "environment.reconnect"
+                                            } else {
+                                                "terminal.restart"
+                                            },
+                                        ))
+                                        .disabled(!can_create)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.restart_terminal(id, w, cx)
+                                        })),
+                                )
+                            },
+                        ),
                 );
             }
             panel = panel.child(
@@ -913,5 +985,226 @@ impl ConduitApp {
             );
         }
         panel.into_any_element()
+    }
+}
+impl ConduitApp {
+    fn config_for_terminal(&self, session: &Session) -> Option<RunConfig> {
+        if !self.store.ui.run_configs_enabled
+            || !self.writable
+            || self.closing
+            || self.updater.preparing()
+        {
+            return None;
+        }
+        match &session.source {
+            Source::Run {
+                key: RunKey::Saved(id),
+                ..
+            } => self
+                .store
+                .workflow
+                .run_configs
+                .iter()
+                .find(|config| config.id == *id && config.workspace == session.workspace.path())
+                .cloned(),
+            Source::Run { candidate, .. } => candidate.as_deref().cloned(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn running_candidate(&self, workspace: &Path, key: &RunKey) -> Option<&RunConfig> {
+        match &self
+            .run_session(workspace, key)
+            .filter(|s| !s.close_requested)?
+            .source
+        {
+            Source::Run { candidate, .. } => candidate.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn run_candidates<'a>(
+        &'a self,
+        workspace: &'a Path,
+    ) -> impl Iterator<Item = &'a RunConfig> + 'a {
+        self.terminals
+            .sessions
+            .iter()
+            .filter_map(move |session| match &session.source {
+                Source::Run { candidate, .. }
+                    if !session.close_requested && session.workspace.path() == workspace =>
+                {
+                    candidate.as_deref()
+                }
+                _ => None,
+            })
+    }
+
+    pub(super) fn adopt_run_terminal(
+        &mut self,
+        workspace: &Path,
+        prior: &RunKey,
+        id: u64,
+        name: String,
+    ) {
+        if let Some(session) = self.terminals.sessions.iter_mut().find(|session| {
+            session.workspace.path() == workspace
+                && matches!(&session.source, Source::Run { key, .. } if key == prior)
+        }) {
+            session.source = Source::Run {
+                key: RunKey::Saved(id),
+                name,
+                candidate: None,
+            };
+        }
+    }
+
+    fn run_session(&self, workspace: &Path, key: &RunKey) -> Option<&Session> {
+        self.terminals.sessions.iter().find(|session| {
+            session.workspace.path() == workspace
+                && matches!(&session.source, Source::Run { key: stored, .. } if stored == key)
+        })
+    }
+
+    pub(super) fn run_terminal(&self, workspace: &Path, key: &RunKey) -> Option<&Runtime> {
+        self.run_session(workspace, key)
+            .filter(|session| !session.close_requested)
+            .map(|session| session.runtime.as_ref())
+    }
+
+    pub(super) fn run_restart_pending(&self, workspace: &Path, key: &RunKey) -> bool {
+        self.run_session(workspace, key)
+            .is_some_and(|session| session.restart_requested)
+    }
+
+    pub(super) fn show_run_logs(
+        &mut self,
+        workspace: &Path,
+        key: &RunKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_key().as_ref().map(WorkspaceKey::path) != Some(workspace) {
+            return;
+        }
+        if let Some(session) = self
+            .run_session(workspace, key)
+            .filter(|s| !s.close_requested)
+        {
+            self.focus_run_terminal(session.id, window, cx);
+        }
+    }
+
+    pub(super) fn stop_run_terminal(&mut self, workspace: &Path, key: &RunKey) -> bool {
+        let Some(session) = self.terminals.sessions.iter_mut().find(|session| {
+            session.workspace.path() == workspace
+                && matches!(&session.source, Source::Run { key: stored, .. } if stored == key)
+        }) else {
+            return false;
+        };
+        let restart_cancelled = std::mem::take(&mut session.restart_requested);
+        let active = session.runtime.active();
+        if active {
+            session.runtime.stop();
+        }
+        active || restart_cancelled
+    }
+
+    fn focus_run_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_terminal_focus(window, cx);
+        self.terminals.open = true;
+        self.terminals.feedback = None;
+        self.select_terminal(id, window, cx);
+    }
+
+    fn replace_run_terminal(&mut self, id: u64, config: RunConfig, cx: &mut Context<Self>) {
+        let Some(session) = self.terminals.sessions.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let runtime = run_runtime(config.clone());
+        session.view.update(cx, |view, cx| {
+            let focus = view.focus.clone();
+            *view = view::TerminalView::new(runtime.clone(), cx);
+            view.focus = focus;
+            cx.notify();
+        });
+        session.runtime = runtime;
+        session.last_state = RunState::Starting;
+        session.last_ready = false;
+        session.restart_requested = false;
+        session.source = run_source(&config);
+        self.terminals.close_confirmed = false;
+    }
+
+    pub(super) fn launch_run_terminal(
+        &mut self,
+        config: RunConfig,
+        restart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.store.ui.run_configs_enabled
+            || !self.writable
+            || self.closing
+            || self.updater.preparing()
+            || self.terminal_key().as_ref().map(WorkspaceKey::path)
+                != Some(config.workspace.as_path())
+        {
+            return Err(conduit::i18n::text("workflow.unavailable"));
+        }
+        let key = config.key();
+        if let RunKey::Saved(id) = key
+            && !self
+                .store
+                .workflow
+                .run_configs
+                .iter()
+                .any(|saved| saved.id == id && saved.workspace == config.workspace)
+        {
+            return Err(conduit::i18n::text("workflow.missing"));
+        }
+        if let Some(session) = self.terminals.sessions.iter_mut().find(|s| {
+            s.workspace.path() == config.workspace
+                && matches!(&s.source, Source::Run { key: stored, .. } if stored == &key)
+        }) {
+            let id = session.id;
+            if session.close_requested {
+                return Err(conduit::i18n::text("run_configs.closing_tab"));
+            }
+            if session.runtime.active() {
+                if restart {
+                    if let Source::Run {
+                        candidate: Some(snapshot),
+                        ..
+                    } = &mut session.source
+                    {
+                        **snapshot = config;
+                    }
+                    session.restart_requested = true;
+                    session.runtime.stop();
+                }
+            } else {
+                self.replace_run_terminal(id, config, cx);
+            }
+            self.focus_run_terminal(id, window, cx);
+            return Ok(());
+        }
+        if self.launch_terminal(run_source(&config), Some(config), window, cx) {
+            Ok(())
+        } else {
+            Err(self
+                .terminals
+                .feedback
+                .clone()
+                .unwrap_or_else(|| conduit::i18n::text("workflow.unavailable")))
+        }
+    }
+}
+
+fn run_source(config: &RunConfig) -> Source {
+    Source::Run {
+        key: config.key(),
+        name: config.name.clone(),
+        candidate: (config.id == 0).then(|| Box::new(config.clone())),
     }
 }

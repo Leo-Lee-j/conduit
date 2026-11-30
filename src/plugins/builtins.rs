@@ -19,6 +19,13 @@ pub const NEW_TERMINAL: &str = "conduit.core.new-terminal";
 pub const WORKSPACE_STATUS: &str = "conduit.core.workspace-status";
 pub const ENCOURAGER: &str = "conduit.programmer-encourager";
 pub const ENCOURAGER_VIEW: &str = "conduit.programmer-encourager.panel";
+pub const RUN_CONFIGS: &str = "conduit.run-configs";
+pub const RUN_PANEL: &str = "conduit.run-configs.panel";
+pub const RUN_OPEN: &str = "conduit.run-configs.open-panel";
+pub const RUN_SELECTED: &str = "conduit.run-configs.run-selected";
+pub const RUN_STOP: &str = "conduit.run-configs.stop";
+pub const RUN_RESTART: &str = "conduit.run-configs.restart";
+pub const RUN_STATUS: &str = "conduit.run-configs.status";
 pub const EXAMPLE: &str = "example.workspace-overview";
 pub const EXAMPLE_INDEX: &str = "example.workspace-overview.index";
 pub const EXAMPLE_SUMMARY: &str = "example.workspace-overview.summary";
@@ -187,6 +194,42 @@ pub fn programmer_encourager() -> Result<ContributionSet> {
     )?);
     Ok(set)
 }
+pub fn run_configs() -> Result<ContributionSet> {
+    let mut set = ContributionSet::empty(Owner::host(PluginId::new(RUN_CONFIGS)?));
+    let title = conduit::i18n::text_static("run_configs.title");
+    set.views
+        .push(view(RUN_PANEL, title, Location::Right, Scope::Workspace)?);
+    for (id, label, requires_writable) in [
+        (RUN_OPEN, "run_configs.title", false),
+        (RUN_SELECTED, "run_configs.run", true),
+        (RUN_STOP, "run_configs.stop", true),
+        (RUN_RESTART, "terminal.restart", true),
+    ] {
+        set.commands.push(CommandDescriptor {
+            id: CommandId::new(id)?,
+            title: conduit::i18n::text_static(label).into(),
+            scope: Scope::Workspace,
+            arguments: ArgumentPolicy::None,
+            required_capabilities: BTreeSet::new(),
+            requires_writable,
+        });
+    }
+    set.status_items.push(StatusItem {
+        id: ItemId::new(RUN_STATUS)?,
+        scope: Scope::Workspace,
+        alignment: Alignment::Right,
+        priority: 40,
+        initial: StatusValue {
+            text: title.into(),
+            tooltip: None,
+        },
+        icon: Some("play".into()),
+        command: Some(CommandId::new(RUN_SELECTED)?),
+        when: When::parse(Some("workspace.open"))?,
+    });
+    Ok(set)
+}
+
 pub fn workspace_overview() -> Result<ContributionSet> {
     let mut set = ContributionSet::empty(Owner::host(PluginId::new(EXAMPLE)?));
     set.commands.push(CommandDescriptor {
@@ -245,7 +288,7 @@ pub fn register(include_example: bool) -> Result<Builtins> {
     let core = core()?;
     let example = include_example.then(workspace_overview).transpose()?;
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork", "layout-dashboard"] {
+    for icon in ["folder", "file", "git-fork", "layout-dashboard", "play"] {
         catalog.allow_icon(icon)?;
     }
     for set in std::iter::once(&core).chain(example.iter()) {
@@ -266,6 +309,14 @@ pub fn register(include_example: bool) -> Result<Builtins> {
             owner: PluginId::new(ENCOURAGER)?,
             location: Location::Right,
             scope: Scope::Global,
+        },
+    )?;
+    catalog.allow_renderer(
+        RUN_PANEL,
+        RendererSpec {
+            owner: PluginId::new(RUN_CONFIGS)?,
+            location: Location::Right,
+            scope: Scope::Workspace,
         },
     )?;
     let mut registry = Registry::new(catalog);

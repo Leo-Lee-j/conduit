@@ -34,6 +34,7 @@ mod providers;
 #[cfg(feature = "remote")]
 mod remote;
 mod review;
+mod run_configs;
 mod store;
 mod subagents;
 #[cfg(target_os = "windows")]

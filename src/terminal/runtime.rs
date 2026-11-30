@@ -1,5 +1,5 @@
 use super::{
-    ShellProfile,
+    Command, ShellProfile,
     pty::Pty,
     screen::{DisplayInfo, Listener, Screen, Snapshot},
 };
@@ -10,7 +10,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
@@ -24,25 +24,28 @@ use windows_sys::Win32::{
 const MAX_INPUT: usize = 1024 * 1024;
 const QUEUE_BYTES: usize = 2 * MAX_INPUT;
 const RESPONSE_BYTES: usize = 64 * 1024;
+const INTERRUPT_GRACE: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunState {
     Starting,
     Running,
     Stopping,
+    Interrupted,
     Exited(u32),
     Failed(String),
     CleanupFailed(String),
 }
 impl RunState {
     pub fn active(&self) -> bool {
-        !matches!(self, Self::Exited(_) | Self::Failed(_))
+        !matches!(self, Self::Interrupted | Self::Exited(_) | Self::Failed(_))
     }
     pub fn label(&self) -> String {
         match self {
             Self::Starting => conduit::i18n::text_static("terminal.runtime.starting").into(),
             Self::Running => conduit::i18n::text_static("events.running").into(),
             Self::Stopping => conduit::i18n::text_static("terminal.runtime.terminating").into(),
+            Self::Interrupted => conduit::i18n::text_static("terminal.runtime.interrupted").into(),
             Self::Exited(code) => {
                 conduit::i18n::format("terminal.runtime.exited", &[("code", format!("{}", code))])
             }
@@ -77,6 +80,7 @@ struct Pending {
     bytes: usize,
     responses: usize,
     closed: bool,
+    interrupt: bool,
 }
 pub(super) struct InputQueue {
     pending: Mutex<Pending>,
@@ -137,6 +141,16 @@ impl InputQueue {
         *self.fault.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
         self.wake.signal();
     }
+    fn interrupt(&self) {
+        let mut q = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if !q.closed {
+            // Keep the accounting for a write already in flight. Queued user
+            // input must not be sent after the interrupt.
+            q.items.clear();
+            q.interrupt = true;
+            self.ready.notify_one();
+        }
+    }
     fn close(&self) {
         let mut q = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         q.closed = true;
@@ -148,6 +162,7 @@ impl InputQueue {
 }
 
 pub(crate) struct Runtime {
+    ready: Option<Arc<OnceLock<crate::run_configs::ready::Signal>>>,
     display: Arc<DisplayInfo>,
     screen: Arc<Mutex<Screen>>,
     state: Arc<Mutex<RunState>>,
@@ -160,13 +175,39 @@ pub(crate) struct Runtime {
 }
 impl Runtime {
     pub fn start(profile: ShellProfile, cwd: PathBuf) -> Self {
-        Self::launch(move || profile.resolve().map(|(exe, args)| (exe, args, cwd)))
+        Self::launch(None, move || {
+            profile.resolve().map(|(exe, args)| Command {
+                exe,
+                args,
+                cwd,
+                env: Vec::new(),
+            })
+        })
     }
-    pub fn command(exe: PathBuf, args: Vec<String>, cwd: PathBuf) -> Self {
-        Self::launch(move || Ok((exe, args, cwd)))
+    pub fn command(
+        exe: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self::launch(None, move || {
+            Ok(Command {
+                exe,
+                args,
+                cwd,
+                env,
+            })
+        })
+    }
+    pub fn resolve_command(
+        pattern: Option<String>,
+        resolve: impl FnOnce() -> anyhow::Result<Command> + Send + 'static,
+    ) -> Self {
+        Self::launch(pattern, resolve)
     }
     fn launch(
-        resolve: impl FnOnce() -> anyhow::Result<(PathBuf, Vec<String>, PathBuf)> + Send + 'static,
+        pattern: Option<String>,
+        resolve: impl FnOnce() -> anyhow::Result<Command> + Send + 'static,
     ) -> Self {
         let wake = Arc::new(Wake::new());
         let input = Arc::new(InputQueue::new(wake.clone()));
@@ -191,8 +232,11 @@ impl Runtime {
             geometry: geometry.clone(),
             desired_size: desired_size.clone(),
         };
-        thread::spawn(move || worker.run(resolve));
+        let ready = pattern.as_ref().map(|_| Arc::new(OnceLock::new()));
+        let signal = ready.clone();
+        thread::spawn(move || worker.run(resolve, pattern.zip(signal)));
         Self {
+            ready,
             display,
             screen,
             state,
@@ -204,11 +248,24 @@ impl Runtime {
             desired_size,
         }
     }
+    pub fn ready(&self) -> Option<&crate::run_configs::ready::Signal> {
+        self.ready.as_ref()?.get()
+    }
+    pub fn status_label(&self, state: &RunState) -> String {
+        if *state == RunState::Running && self.ready.is_some() && self.ready().is_none() {
+            return conduit::i18n::text("run_configs.waiting_ready");
+        }
+        state.label()
+    }
     pub fn state(&self) -> RunState {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, RunState::Starting | RunState::Running)
+            && self.stop.load(Ordering::Acquire)
+        {
+            RunState::Stopping
+        } else {
+            state.clone()
+        }
     }
     pub fn active(&self) -> bool {
         self.state().active()
@@ -299,8 +356,22 @@ impl Worker {
             self.dirty.store(true, Ordering::Release);
         }
     }
-    fn run(self, resolve: impl FnOnce() -> anyhow::Result<(PathBuf, Vec<String>, PathBuf)>) {
-        let command = resolve().and_then(|(exe, args, cwd)| {
+    fn run(
+        self,
+        resolve: impl FnOnce() -> anyhow::Result<Command>,
+        readiness: Option<(String, Arc<OnceLock<crate::run_configs::ready::Signal>>)>,
+    ) {
+        let mut matcher = readiness.and_then(|(pattern, signal)| {
+            Some((
+                alacritty_terminal::vte::Parser::new(),
+                crate::run_configs::ready::Matcher::new(
+                    crate::run_configs::ready_regex(&pattern).ok()?,
+                ),
+                signal,
+            ))
+        });
+        let command = resolve().and_then(|command| {
+            let cwd = &command.cwd;
             anyhow::ensure!(
                 cwd.is_absolute() && cwd.is_dir(),
                 conduit::i18n::format(
@@ -312,13 +383,17 @@ impl Worker {
                 !self.stop.load(Ordering::Acquire),
                 conduit::i18n::text("terminal.runtime.startup_cancelled")
             );
-            Ok((exe, args, cwd))
+            command.prepare()
         });
-        let (exe, args, cwd) = match command {
+        let command = match command {
             Ok(c) => c,
             Err(e) => {
                 self.input.close();
-                self.state(RunState::Failed(e.to_string()));
+                self.state(if self.stop.load(Ordering::Acquire) {
+                    RunState::Interrupted
+                } else {
+                    RunState::Failed(e.to_string())
+                });
                 return;
             }
         };
@@ -327,7 +402,7 @@ impl Worker {
         let wake = self.wake.clone();
         let reader_fault = self.input.clone();
         let mut reader = None;
-        let result = Pty::spawn(&exe, &args, &cwd, 100, 30, |mut pipe| {
+        let result = Pty::spawn(&command, 100, 30, |mut pipe| {
             reader = Some(thread::spawn(move || {
                 let mut bytes = [0; 16384];
                 let mut parsing = true;
@@ -335,6 +410,12 @@ impl Worker {
                     match pipe.read(&mut bytes) {
                         Ok(0) => break,
                         Ok(count) => {
+                            if let Some((parser, lines, signal)) = &mut matcher
+                                && let Some(found) = lines.feed(parser, &bytes[..count])
+                            {
+                                let _ = signal.set(found);
+                                matcher = None;
+                            }
                             // After a reported parser failure, keep draining until
                             // the owner has stopped the Job and closed ConPTY.
                             if !parsing {
@@ -401,17 +482,24 @@ impl Worker {
         let writer = thread::spawn(move || {
             loop {
                 let mut q = input.pending.lock().unwrap_or_else(PoisonError::into_inner);
-                while q.items.is_empty() && !q.closed {
+                while q.items.is_empty() && !q.interrupt && !q.closed {
                     q = input.ready.wait(q).unwrap_or_else(PoisonError::into_inner);
                 }
                 if q.closed {
                     break;
                 }
-                let (bytes, response) = q.items.pop_front().unwrap();
+                let item = if std::mem::take(&mut q.interrupt) {
+                    None
+                } else {
+                    q.items.pop_front()
+                };
                 drop(q);
-                let result = pipe.write_all(&bytes);
+                let result =
+                    pipe.write_all(item.as_ref().map_or(&[3], |(bytes, _)| bytes.as_slice()));
                 let mut q = input.pending.lock().unwrap_or_else(PoisonError::into_inner);
-                if !q.closed {
+                if !q.closed
+                    && let Some((bytes, response)) = item
+                {
                     if response {
                         q.responses -= bytes.len();
                     } else {
@@ -435,9 +523,9 @@ impl Worker {
             self.state(RunState::Running);
         }
         let mut last_resize = Instant::now() - Duration::from_millis(34);
-        let (code, failure) = loop {
+        let (code, failure, interrupted) = loop {
             if self.stop.load(Ordering::Acquire) {
-                break (1, None);
+                break (1, None, true);
             }
             if let Some(error) = self
                 .input
@@ -446,11 +534,11 @@ impl Worker {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
             {
-                break (1, Some(error));
+                break (1, Some(error), false);
             }
             match pty.exit_code() {
-                Ok(Some(code)) => break (code, None),
-                Err(e) => break (1, Some(e.to_string())),
+                Ok(Some(code)) => break (code, None, false),
+                Err(e) => break (1, Some(e.to_string()), false),
                 _ => {}
             }
             if reader.as_ref().is_some_and(|r| r.is_finished()) {
@@ -462,6 +550,7 @@ impl Worker {
                         )
                         .into(),
                     ),
+                    false,
                 );
             }
             let desired = self.desired_size.load(Ordering::Acquire);
@@ -470,7 +559,7 @@ impl Worker {
             {
                 let (cols, rows) = (desired as u16, (desired >> 16) as u16);
                 if let Err(error) = pty.resize(cols, rows) {
-                    break (1, Some(error.to_string()));
+                    break (1, Some(error.to_string()), false);
                 }
                 last_resize = Instant::now();
                 self.screen
@@ -510,10 +599,17 @@ impl Worker {
             };
             let handles = [self.wake.0.as_raw_handle(), pty.process_handle()];
             if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) } == WAIT_FAILED {
-                break (1, Some(std::io::Error::last_os_error().to_string()));
+                break (1, Some(std::io::Error::last_os_error().to_string()), false);
             }
         };
         self.state(RunState::Stopping);
+        if interrupted && matches!(pty.exit_code(), Ok(None)) {
+            self.input.interrupt();
+            let deadline = Instant::now() + INTERRUPT_GRACE;
+            while Instant::now() < deadline && !matches!(pty.active_processes(), Ok(0)) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         self.input.close();
         let started = Instant::now();
         let mut console = None;
@@ -559,6 +655,8 @@ impl Worker {
                 )
                 .into(),
             )
+        } else if interrupted {
+            RunState::Interrupted
         } else {
             RunState::Exited(code)
         });

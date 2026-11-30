@@ -14,6 +14,7 @@ mod commands;
 mod example;
 pub(super) mod management;
 pub(super) mod right;
+mod run_configs;
 mod session_data;
 #[cfg(conduit_shell_desktop)]
 #[path = "plugin_ui/plugin_shell.rs"]
@@ -46,6 +47,7 @@ pub(super) struct PluginUi {
     renderer_registrations: BTreeMap<String, conduit::plugins::registry::Registration>,
     commands: BTreeMap<conduit::plugins::ids::CommandId, commands::NativeCommand>,
     status_providers: BTreeMap<conduit::plugins::ids::ItemId, status::StatusProvider>,
+    run_configs: Option<run_configs::State>,
     encourager_registration: Option<conduit::plugins::registry::Registration>,
     status_width: f32,
     instances: conduit::plugins::instances::InstanceCache<example::OverviewInstance, Task<()>>,
@@ -145,6 +147,7 @@ impl PluginUi {
             renderer_registrations,
             commands: BTreeMap::new(),
             status_providers: BTreeMap::new(),
+            run_configs: None,
             encourager_registration: None,
             status_width: 0.,
             instances: Default::default(),
@@ -390,6 +393,7 @@ fn activity_icon(name: &str) -> Option<FullIconName> {
         "folder" => Some(FullIconName::Folder),
         "file" => Some(FullIconName::File),
         "git-fork" => Some(FullIconName::GitFork),
+        "play" => Some(FullIconName::Play),
         "layout-dashboard" => Some(FullIconName::LayoutDashboard),
         _ => None,
     }

@@ -43,6 +43,8 @@ struct GeminiAdapter {
     settings: AcpSettings,
     tools: HashMap<String, Value>,
     reply: u64,
+    reply_key: Option<String>,
+    retry_reply: Option<String>,
     thoughts: crate::protocol::ThoughtStream,
     presentation: Presentation,
     context_window: u64,
@@ -63,6 +65,8 @@ impl GeminiAdapter {
             settings: Default::default(),
             tools: HashMap::new(),
             reply: 0,
+            reply_key: None,
+            retry_reply: None,
             thoughts: Default::default(),
             presentation: Default::default(),
             context_window: 0,
@@ -176,13 +180,35 @@ impl GeminiAdapter {
             return;
         }
         let update = &params["update"];
+        // Gemini publishes transport retries as thought chunks, including raw
+        // provider errors. They are progress, not model reasoning or reply text.
+        if let Some(activity) = retry_activity(update) {
+            self.thoughts.finish(&mut step.events);
+            if self.retry_reply.is_none() {
+                self.retry_reply = self.reply_key.take();
+            }
+            step.events.push(Event::Activity(activity));
+            return;
+        }
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
                 self.thoughts.finish(&mut step.events);
                 if let Some(text) = self.presentation.content(&update["content"], step) {
-                    step.events.push(Event::Delta {
-                        key: format!("gemini-reply-{}", self.reply),
-                        text,
+                    let reset =
+                        update["_meta"]["retry"] == true && update["_meta"]["reset"] == true;
+                    if reset {
+                        self.reply_key = self.retry_reply.take().or(self.reply_key.take());
+                    } else {
+                        self.retry_reply = None;
+                    }
+                    let key = self
+                        .reply_key
+                        .get_or_insert_with(|| format!("gemini-reply-{}", self.reply))
+                        .clone();
+                    step.events.push(if reset {
+                        Event::Text { key, text }
+                    } else {
+                        Event::Delta { key, text }
                     });
                 }
             }
@@ -191,6 +217,7 @@ impl GeminiAdapter {
                     && self.thoughts.push("gemini", text, &mut step.events)
                 {
                     self.reply += 1;
+                    self.reply_key = None;
                 }
             }
             Some("tool_call" | "tool_call_update") if !self.request.text_only => {
@@ -200,6 +227,8 @@ impl GeminiAdapter {
                 if !self.tools.contains_key(id) {
                     self.thoughts.finish(&mut step.events);
                     self.reply += 1;
+                    self.reply_key = None;
+                    self.retry_reply = None;
                 }
                 let tool = self.tools.entry(id.into()).or_insert_with(|| json!({}));
                 for (key, value) in tool_view(update).as_object().into_iter().flatten() {
@@ -516,6 +545,33 @@ impl CliAdapter for GeminiAdapter {
             self.request.permission = PermissionLevel::FullAccess;
         }
     }
+}
+
+fn retry_activity(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "agent_thought_chunk" || update["content"]["type"] != "text" {
+        return None;
+    }
+    if update["_meta"]["retry"] == true {
+        return Some(conduit::i18n::text("failure.retrying"));
+    }
+    // Match the CLI's complete retry envelope, not prose that mentions retries.
+    let text = update["content"]["text"].as_str()?;
+    let (attempt, error) = text.strip_prefix("[Retry ")?.split_once("] ")?;
+    let (current, total) = attempt.split_once('/')?;
+    let current = current.parse::<u32>().ok()?;
+    let total = total.parse::<u32>().ok()?;
+    let (_, delay) = error.rsplit_once(". Retrying in ")?;
+    let delay = delay.strip_suffix("s...")?.parse::<u64>().ok()?;
+    if current == 0 || current > total || delay == 0 {
+        return None;
+    }
+    Some(conduit::i18n::format(
+        "failure.retrying_attempt",
+        &[
+            ("current", current.to_string()),
+            ("total", total.to_string()),
+        ],
+    ))
 }
 
 fn option<'a>(params: &'a Value, kind: &str) -> Option<&'a str> {

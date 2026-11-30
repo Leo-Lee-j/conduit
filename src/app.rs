@@ -814,7 +814,8 @@ impl ConduitApp {
             cx.new(|cx| files::FileDocumentView::new(app.clone(), files::Pane::Main, cx));
         let reference_file_view =
             cx.new(|cx| files::FileDocumentView::new(app, files::Pane::Reference, cx));
-        let encourager_enabled = store.ui.encourager.enabled;
+        let mut plugins = plugin_ui::PluginUi::new_with_encourager(store.ui.encourager.enabled);
+        let _ = plugins.set_run_configs_enabled(store.ui.run_configs_enabled);
         let mut app = Self {
             background: background::BackgroundState::new(cx),
             automation: Default::default(),
@@ -868,7 +869,7 @@ impl ConduitApp {
             usage_ui: usage::UsageUi::default(),
             github_ui: github::GithubUi::default(),
             files: files::FileBrowser::default(),
-            plugins: plugin_ui::PluginUi::new_with_encourager(encourager_enabled),
+            plugins,
             tab_menu_target: None,
             input,
             drafts: HashMap::new(),

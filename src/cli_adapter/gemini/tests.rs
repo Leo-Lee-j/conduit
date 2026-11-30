@@ -310,6 +310,121 @@ fn messages_tools_usage_and_unsupported_requests_have_stable_events() {
 }
 
 #[test]
+fn retry_diagnostics_are_activity_instead_of_reasoning_including_text_only_runs() {
+    let _locale = crate::test_support::chinese();
+    for text_only in [false, true] {
+        let mut req = request();
+        req.text_only = text_only;
+        let (mut adapter, _) = ready(req);
+        for attempt in [1, 2, 10] {
+            let diagnostic = format!(
+                "[Retry {attempt}/10] {{\"error\":{{\"message\":\"<html>502 Bad gateway {} </html>\"}}}}. Retrying in 2s...",
+                "PRIVATE_RESPONSE".repeat(3000)
+            );
+            let step = adapter.accept(notification(
+                "original",
+                json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":diagnostic}}),
+            ));
+            assert!(!step.done && step.error.is_none() && step.writes.is_empty());
+            assert!(matches!(&step.events[..], [Event::Activity(text)]
+                if text == &conduit::i18n::format("failure.retrying_attempt", &[("current", attempt.to_string()), ("total", "10".into())])));
+        }
+        let step = adapter.accept(notification(
+            "original",
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}}),
+        ));
+        assert!(
+            matches!(&step.events[..], [Event::Delta {text, ..}] if text == "recovered answer")
+        );
+    }
+}
+
+#[test]
+fn retry_reset_replaces_the_partial_reply_and_following_chunks_keep_its_key() {
+    let (mut adapter, writes) = ready(request());
+    let step = adapter.accept(notification(
+        "original",
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"abandoned partial answer"}}),
+    ));
+    let Event::Delta { key: original, .. } = &step.events[0] else {
+        panic!("partial reply missing")
+    };
+    for _ in 0..2 {
+        let step = adapter.accept(notification(
+            "original",
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"_[Stream interrupted. Retrying response...]_"},"_meta":{"retry":true}}),
+        ));
+        assert!(matches!(&step.events[..], [Event::Activity(_)]));
+    }
+    adapter.accept(notification(
+        "original",
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"real reasoning after retry"}}),
+    ));
+    let step = adapter.accept(notification(
+        "original",
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replacement"},"_meta":{"retry":true,"reset":true}}),
+    ));
+    assert!(step.events.iter().any(
+        |event| matches!(event, Event::Text {key, text} if key == original && text == "replacement")
+    ));
+    let step = adapter.accept(notification(
+        "original",
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" continued"}}),
+    ));
+    assert!(
+        matches!(&step.events[..], [Event::Delta {key, text}] if key == original && text == " continued")
+    );
+    let step = adapter
+        .accept(json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"end_turn"}}));
+    assert!(step.done && step.error.is_none());
+}
+
+#[test]
+fn retry_activity_finishes_real_reasoning_and_preserves_ordinary_content() {
+    let (mut adapter, _) = ready(request());
+    let thought = |text: &str| {
+        notification(
+            "original",
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}),
+        )
+    };
+    adapter.accept(thought("real reasoning"));
+    let retry = "[Retry 1/10] HTTP 502. Retrying in 1s...";
+    let step = adapter.accept(thought(retry));
+    assert!(
+        matches!(&step.events[..], [Event::ReasoningSummary {text, snapshot:true, ..}, Event::Activity(_)] if text.is_empty())
+    );
+    for text in [
+        "I will retry the search.",
+        "[Retry 1/10] quoted example",
+        "[Retry 0/10] HTTP 502. Retrying in 1s...",
+        "[Retry 11/10] HTTP 502. Retrying in 1s...",
+        "[Retry 1/10] HTTP 502. Retrying in soon...",
+    ] {
+        let step = adapter.accept(thought(text));
+        assert!(
+            matches!(&step.events[..], [Event::ReasoningSummary {text: actual, snapshot:false, ..}] if actual == text)
+        );
+    }
+    let step = adapter.accept(notification(
+        "original",
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":retry}}),
+    ));
+    assert!(
+        step.events
+            .iter()
+            .any(|event| matches!(event, Event::Delta {text, ..} if text == retry))
+    );
+    let wrong_session = notification(
+        "other",
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":retry}}),
+    );
+    assert!(adapter.accept(wrong_session).events.is_empty());
+    adapter.cancel_message();
+    assert!(adapter.accept(thought(retry)).events.is_empty());
+}
+
+#[test]
 fn command_and_unsupported_route_inputs_are_rejected_before_launch() {
     for prompt in [" /help", "$danger"] {
         let mut req = request();

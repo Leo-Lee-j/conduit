@@ -131,6 +131,13 @@ pub(super) const PAGES: [(&str, &str, &str); 12] = [
 
 const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 8, 10, 6, 4, 9, 11, 7];
 
+const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
+const SETTINGS_NAV_SECTION_BOTTOM: f32 = 4.;
+const SETTINGS_NAV_ITEM_GAP: f32 = 4.;
+const SETTINGS_NAV_ITEM_HEIGHT: f32 = 32.;
+const SETTINGS_NAV_ITEM_PADDING_Y: f32 = 4.;
+const SETTINGS_NAV_CONTENT_GAP: f32 = 8.;
+
 /// Use the actual settings pane and UI font, not the outer window width.
 /// A compact pane has a full text category selector instead of an icon-only rail.
 pub(super) fn settings_navigation_width(available_width: f32, font_size: f32) -> f32 {
@@ -194,20 +201,21 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> impl IntoElement {
         let font_scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-        let mut navigation = v_flex().gap_1().w_full();
+        let mut navigation = v_flex()
+            .gap(px(SETTINGS_NAV_ITEM_GAP * font_scale))
+            .w_full();
         let mut group = "";
         for index in PAGE_ORDER {
             let (section, title, _) = PAGES[index];
             let section = conduit::i18n::source(section);
             let title = conduit::i18n::source(title);
             if group != section {
-                let first_group = group.is_empty();
                 group = section;
                 navigation = navigation.child(
                     div()
-                        .pt(px(if first_group { 12. } else { 16. }))
-                        .pb_1()
-                        .px_3()
+                        .pt(px(SETTINGS_NAV_SECTION_TOP * font_scale))
+                        .pb(px(SETTINGS_NAV_SECTION_BOTTOM * font_scale))
+                        .px(px(12. * font_scale))
                         .text_size(ui_text_size(12.))
                         .line_height(ui_text_size(16.))
                         .font_medium()
@@ -232,12 +240,11 @@ impl ConduitApp {
                 Button::new(("settings-navigation", index))
                     .debug_selector(move || format!("settings-nav-{index}"))
                     .accessibility_label(title)
-                    .tooltip(title)
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
-                            .gap_2()
+                            .gap(px(SETTINGS_NAV_CONTENT_GAP * font_scale))
                             .child(Icon::new(icon).size(px(16. * font_scale)).flex_shrink_0())
                             .child(
                                 div()
@@ -250,8 +257,8 @@ impl ConduitApp {
                     )
                     .ghost()
                     .h_auto()
-                    .min_h(px(32. * font_scale))
-                    .py(px(5. * font_scale))
+                    .min_h(px(SETTINGS_NAV_ITEM_HEIGHT * font_scale))
+                    .py(px(SETTINGS_NAV_ITEM_PADDING_Y * font_scale))
                     .w_full()
                     .justify_start()
                     .text_size(ui_text_size(14.))
@@ -275,6 +282,7 @@ impl ConduitApp {
         view: Entity<Self>,
         cx: &App,
     ) -> impl IntoElement {
+        let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
         let disabled = !self.writable || self.closing;
         let compact = navigation_width == 0.;
         let content_width =
@@ -350,15 +358,15 @@ impl ConduitApp {
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()
-                                .px_2()
-                                .pb_3()
+                                .px(px(8. * scale))
+                                .pb(px(12. * scale))
                                 .overflow_y_scroll()
                                 .child(self.settings_navigation(route, searching, view.clone())),
                         )
                         .child(
                             div()
-                                .px_4()
-                                .py_3()
+                                .px(px(12. * scale))
+                                .py(px(12. * scale))
                                 .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().muted))
                                 .child(format!("Conduit {}", env!("CARGO_PKG_VERSION"))),

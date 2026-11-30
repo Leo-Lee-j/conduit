@@ -63,6 +63,8 @@ pub struct UiSettings {
     /// Installed data plugins stay enabled unless explicitly disabled.
     #[serde(default)]
     pub plugins: conduit::plugin_packages::Preferences,
+    #[serde(default)]
+    pub run_configs_enabled: bool,
     /// Optional, host-managed programmer encouragement panel and API preferences.
     #[serde(default)]
     pub encourager: EncouragerSettings,
@@ -309,6 +311,7 @@ impl Default for UiSettings {
         Self {
             plugins: Default::default(),
             encourager: Default::default(),
+            run_configs_enabled: false,
             language: Default::default(),
             system_notifications: false,
             terminal_profile: Default::default(),
