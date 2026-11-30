@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::Provider;
 use std::fs;
 
 pub(super) fn request() -> AdapterRequest {
@@ -296,5 +297,31 @@ fn command_and_unsupported_route_inputs_are_rejected_before_launch() {
     assert!(GeminiAdapter::new(req).launch().is_err());
     let mut req = request();
     req.native_id = Some("../escape".into());
+    assert!(GeminiAdapter::new(req).launch().is_err());
+}
+
+#[test]
+fn service_models_are_selected_without_replacing_the_native_catalog() {
+    let mut req = request();
+    req.route
+        .config
+        .insert("gemini_service".into(), json!(true));
+    req.route.default_model = Some("vendor-gemini-custom".into());
+    let mut adapter = GeminiAdapter::new(req);
+    adapter.accept(init());
+    let step = adapter.accept(session(false));
+    assert!(!step.events.iter().any(|e| matches!(e, Event::AcpConfig(_))));
+    let step = adapter.accept(json!({"id":3,"result":{}}));
+    assert_eq!(step.writes[0]["method"], "session/set_model");
+    assert_eq!(step.writes[0]["params"]["modelId"], "vendor-gemini-custom");
+    let mut req = request();
+    req.model = Some("vendor-gemini-custom".into());
+    let mut adapter = GeminiAdapter::new(req);
+    adapter.accept(init());
+    adapter.accept(session(false));
+    let step = adapter.accept(json!({"id":3,"result":{}}));
+    assert!(step.done && step.error.is_some() && step.writes.is_empty());
+    let mut req = request();
+    req.route = RuntimeRoute::endpoint(Provider::Gemini, "empty", "https://example.invalid", None);
     assert!(GeminiAdapter::new(req).launch().is_err());
 }

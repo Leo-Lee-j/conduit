@@ -151,7 +151,7 @@ impl ProviderModels {
                 this.rows.push(row);
             }
         }
-        if this.rows.is_empty() && engine == Provider::Codex {
+        if this.rows.is_empty() && engine != Provider::Claude {
             this.add_row(window, cx);
         }
         this.initial = Some(this.snapshot(cx));
@@ -639,7 +639,14 @@ impl Render for ProviderModels {
                                 } else {
                                     "settings.models.fetch_model_list"
                                 }))
-                                .disabled(self.disabled)
+                                .disabled(self.disabled || self.engine == Provider::Gemini)
+                                .tooltip(conduit::i18n::text_static(
+                                    if self.engine == Provider::Gemini {
+                                        "gemini.manual_models"
+                                    } else {
+                                        "settings.models.fetch_model_list"
+                                    },
+                                ))
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(FetchModels))),
                         ),
                 ),

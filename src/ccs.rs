@@ -124,7 +124,19 @@ fn route_from_settings(
     use anyhow::bail;
     match engine {
         Provider::Qoder => bail!(conduit::i18n::text("qoder.native_route")),
-        Provider::Gemini => bail!(conduit::i18n::text("gemini.native_route")),
+        Provider::Gemini => {
+            let env = &settings["env"];
+            let key = gemini_api_key(settings)
+                .context(conduit::i18n::text_static("gemini.service_authentication"))?;
+            let url = env["GOOGLE_GEMINI_BASE_URL"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("https://generativelanguage.googleapis.com");
+            crate::providers::discovery::endpoint(url)?;
+            let mut route = RuntimeRoute::endpoint(engine, "CCS", url, Some(key.into()));
+            route.default_model = gemini_model(settings).map(str::to_owned);
+            Ok(route)
+        }
         Provider::OpenCode => bail!(conduit::i18n::text(
             "ccs.ccs_routing_is_not_yet_supported_for"
         )),
@@ -259,7 +271,21 @@ pub fn load_from(path: &Path) -> CcsCatalog {
             return catalog;
         }
     }
-    if providers.is_empty() {
+    match gemini_providers(&connection) {
+        Ok((gemini, skipped)) => {
+            providers.extend(gemini);
+            if skipped {
+                catalog.note = Some(conduit::i18n::text("ccs.gemini_api_key_only"));
+            }
+        }
+        Err(_) => {
+            catalog.error = Some(conduit::i18n::text(
+                "ccs.invalid_ccs_provider_configuration",
+            ));
+            return catalog;
+        }
+    }
+    if providers.is_empty() && catalog.note.is_none() {
         catalog.note =
             Some(conduit::i18n::text_static("ccs.no_claude_codex_models_to_list_in").into());
     }
@@ -303,6 +329,13 @@ pub fn load_from(path: &Path) -> CcsCatalog {
                         .map(str::to_owned)
                 })
                 .unwrap_or_default(),
+            (Provider::Gemini, _) => settings
+                .as_ref()
+                .and_then(|s| s.pointer("/env/GOOGLE_GEMINI_BASE_URL"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("https://generativelanguage.googleapis.com")
+                .to_owned(),
             _ => String::new(),
         };
         if !provider.base_url.is_empty() {
@@ -331,6 +364,72 @@ pub fn load_from(path: &Path) -> CcsCatalog {
     }
     catalog.providers = providers;
     catalog
+}
+
+fn gemini_api_key(settings: &serde_json::Value) -> Option<&str> {
+    let env = &settings["env"];
+    if env["GOOGLE_GENAI_USE_VERTEXAI"]
+        .as_str()
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        || env["GOOGLE_GENAI_USE_VERTEXAI"].as_bool() == Some(true)
+    {
+        return None;
+    }
+    env["GEMINI_API_KEY"]
+        .as_str()
+        .filter(|key| !key.trim().is_empty() && !key.chars().any(char::is_control))
+}
+
+fn gemini_model(settings: &serde_json::Value) -> Option<&str> {
+    ["/env/GEMINI_MODEL", "/config/model/name"]
+        .into_iter()
+        .filter_map(|path| settings.pointer(path).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .find(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+}
+
+fn gemini_providers(connection: &Connection) -> rusqlite::Result<(Vec<CcsProvider>, bool)> {
+    let mut statement = connection.prepare(
+        "SELECT id, name, is_current, settings_config FROM providers
+         WHERE app_type = 'gemini' AND json_valid(settings_config)
+         ORDER BY is_current DESC, sort_index, name",
+    )?;
+    let mut providers = Vec::new();
+    let mut skipped = false;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)? != 0,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, name, current, raw) = row?;
+        let settings: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if gemini_api_key(&settings).is_none() {
+            skipped = true;
+            continue;
+        }
+        let mut models = Vec::new();
+        if let Some(model) = gemini_model(&settings) {
+            models::push_model(
+                &mut models,
+                model,
+                model,
+                conduit::i18n::text_static("chat.default"),
+            );
+        }
+        providers.push(CcsProvider {
+            provider: Provider::Gemini,
+            id,
+            name,
+            current,
+            models,
+            base_url: String::new(),
+        });
+    }
+    Ok((providers, skipped))
 }
 
 fn claude_providers(connection: &Connection) -> rusqlite::Result<Vec<CcsProvider>> {
@@ -657,10 +756,31 @@ mod tests {
                 )
                 .unwrap();
         }
+        let gemini_settings = serde_json::json!({"env": {
+            "GEMINI_API_KEY":"snapshot-gemini-secret",
+            "GOOGLE_GEMINI_BASE_URL":"https://gemini.invalid",
+            "GEMINI_MODEL":"gemini-snapshot"
+        }});
+        connection
+            .execute(
+                "INSERT INTO providers VALUES ('shared-id', 'gemini', 'Snapshot', ?1, 0, 1)",
+                [gemini_settings.to_string()],
+            )
+            .unwrap();
         let mut store = Store::default();
         let imported = load_from(&path);
         assert!(imported.error.is_none());
         store.refresh_ccs_providers(&imported);
+        store.session_defaults.insert(
+            Provider::Gemini,
+            crate::store::SessionDefaults {
+                channel: crate::providers::ModelChannel::Provider(ModelProvider::ccs_id(
+                    Provider::Gemini,
+                    "shared-id",
+                )),
+                model: Some("gemini-snapshot".into()),
+            },
+        );
         let saved = path.with_extension("state.json");
         store.save_to(&saved).unwrap();
         let json = std::fs::read_to_string(&saved).unwrap();
@@ -668,6 +788,7 @@ mod tests {
             "snapshot-codex-secret",
             "snapshot-claude-secret",
             "snapshot-header-secret",
+            "snapshot-gemini-secret",
         ] {
             assert!(!json.contains(secret));
             assert!(!format!("{imported:?}").contains(secret));
@@ -735,7 +856,34 @@ mod tests {
                 .id,
             "shared-id"
         );
-        assert_eq!(restarted.providers.len(), 2);
+        assert_eq!(restarted.providers.len(), 3);
+        assert_eq!(
+            restarted.session_defaults[&Provider::Gemini].channel,
+            crate::providers::ModelChannel::Provider(ModelProvider::ccs_id(
+                Provider::Gemini,
+                "shared-id"
+            ))
+        );
+        assert_eq!(
+            restarted.session_defaults[&Provider::Gemini]
+                .model
+                .as_deref(),
+            Some("gemini-snapshot")
+        );
+        let gemini = restarted
+            .providers
+            .iter()
+            .find(|p| p.id == ModelProvider::ccs_id(Provider::Gemini, "shared-id"))
+            .unwrap();
+        assert_eq!(gemini.catalog()[0].id, "gemini-snapshot");
+        let route = gemini.runtime_route(&path).unwrap();
+        assert!(route.gemini_service());
+        assert_eq!(route.env["GEMINI_API_KEY"], "snapshot-gemini-secret");
+        assert_eq!(
+            route.env["GOOGLE_GEMINI_BASE_URL"],
+            "https://gemini.invalid"
+        );
+        assert_eq!(route.default_model.as_deref(), Some("gemini-snapshot"));
         let codex = restarted
             .providers
             .iter()
@@ -786,6 +934,67 @@ mod tests {
         std::fs::write(&invalid, b"not a database").unwrap();
         let catalog = load_from(&invalid);
         assert!(catalog.error.is_some());
+    }
+
+    #[test]
+    fn gemini_imports_supported_credentials_and_keeps_selection_read_only() {
+        let path = database("gemini-routes");
+        create_database(&path);
+        let connection = Connection::open(&path).unwrap();
+        for (id, settings) in [
+            (
+                "a",
+                serde_json::json!({"env":{"GEMINI_API_KEY":"gemini-a","GEMINI_MODEL":"gemini-a-model","GOOGLE_GEMINI_BASE_URL":"https://a.invalid"}}),
+            ),
+            (
+                "b",
+                serde_json::json!({"env":{"GEMINI_API_KEY":"gemini-b","GEMINI_MODEL":"  "},"config":{"model":{"name":"gemini-b-model"}}}),
+            ),
+            (
+                "no-model",
+                serde_json::json!({"env":{"GEMINI_API_KEY":"gemini-no-model"}}),
+            ),
+            (
+                "oauth",
+                serde_json::json!({"env":{},"config":{"security":{"auth":{"selectedType":"oauth-personal"}}}}),
+            ),
+            (
+                "vertex",
+                serde_json::json!({"env":{"GEMINI_API_KEY":"vertex-key","GOOGLE_GENAI_USE_VERTEXAI":"true"}}),
+            ),
+            ("empty", serde_json::json!({"env":{"GEMINI_API_KEY":"  "}})),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO providers VALUES (?1, 'gemini', 'same-name', ?2, 0, ?3)",
+                    params![id, settings.to_string(), i64::from(id == "a")],
+                )
+                .unwrap();
+        }
+        let catalog = load_from(&path);
+        assert!(catalog.error.is_none(), "{:?}", catalog.error);
+        assert!(catalog.note.is_some());
+        assert_eq!(catalog.for_provider(Provider::Gemini).count(), 3);
+        assert_eq!(catalog.imported_providers().count(), 3);
+        assert_eq!(catalog.current(Provider::Gemini).unwrap().id, "a");
+        let route = runtime_route(&path, Provider::Gemini, "b").unwrap();
+        assert_eq!(route.env["GEMINI_API_KEY"], "gemini-b");
+        assert_eq!(
+            route.env["GOOGLE_GEMINI_BASE_URL"],
+            "https://generativelanguage.googleapis.com"
+        );
+        assert_eq!(route.default_model.as_deref(), Some("gemini-b-model"));
+        assert!(runtime_route(&path, Provider::Gemini, "oauth").is_err());
+        assert!(runtime_route(&path, Provider::Gemini, "vertex").is_err());
+        assert!(!format!("{catalog:?}").contains("gemini-b\""));
+        assert_eq!(
+            connection
+                .query_row("SELECT is_current FROM providers WHERE id='a'", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

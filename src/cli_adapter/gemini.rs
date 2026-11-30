@@ -96,8 +96,10 @@ impl GeminiAdapter {
         if let Some(models) = result["models"]["availableModels"].as_array() {
             self.settings.options = json!([{"id":"model","currentValue":result["models"]["currentModelId"].as_str(),
                 "options":models.iter().take(512).filter_map(|m| Some(json!({"value":m["modelId"].as_str()?,"name":m["name"].as_str()?}))).collect::<Vec<_>>()}]);
-            step.events
-                .push(Event::AcpConfig(self.settings.options.clone()));
+            if !self.request.route.gemini_service() {
+                step.events
+                    .push(Event::AcpConfig(self.settings.options.clone()));
+            }
         }
     }
 
@@ -275,7 +277,13 @@ impl GeminiAdapter {
                     .or_else(|| self.request.route.default_model.clone())
                 {
                     ensure!(
-                        self.settings.models().iter().any(|m| m.id == model),
+                        if self.request.route.gemini_service() {
+                            !model.trim().is_empty()
+                                && model.len() <= 256
+                                && !model.chars().any(char::is_control)
+                        } else {
+                            self.settings.models().iter().any(|m| m.id == model)
+                        },
                         conduit::i18n::text("gemini.model_unavailable")
                     );
                     self.send(
@@ -332,9 +340,25 @@ impl CliAdapter for GeminiAdapter {
             conduit::i18n::text("gemini.commands_native")
         );
         ensure!(
-            self.request.route.config.is_empty(),
+            self.request.route.config.is_empty()
+                || (self.request.route.gemini_service() && self.request.route.config.len() == 1),
             conduit::i18n::text("gemini.native_route")
         );
+        if self.request.route.gemini_service() {
+            ensure!(
+                self.request.route.env.get("GEMINI_API_KEY")
+                    .is_some_and(|key| !key.trim().is_empty() && !key.chars().any(char::is_control)),
+                conduit::i18n::text("gemini.service_authentication")
+            );
+            crate::providers::discovery::endpoint(
+                self.request
+                    .route
+                    .env
+                    .get("GOOGLE_GEMINI_BASE_URL")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )?;
+        }
         ensure!(
             self.request.effort == ReasoningEffort::Default
                 && self.request.route.acp_variant.is_none(),
@@ -402,7 +426,11 @@ impl CliAdapter for GeminiAdapter {
         if value.get("error").is_some_and(|v| !v.is_null()) {
             return self.fail(
                 if matches!(value["error"]["code"].as_i64(), Some(-32000 | -32001)) {
-                    "gemini.authentication"
+                    if self.request.route.gemini_service() {
+                        "gemini.service_authentication"
+                    } else {
+                        "gemini.authentication"
+                    }
                 } else if self.stage == Stage::Session && self.request.native_id.is_some() {
                     "gemini.resume_failed"
                 } else {

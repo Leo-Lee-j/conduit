@@ -118,7 +118,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         version_signature: "",
         guide: "https://geminicli.com/docs/get-started/installation/",
         capabilities: EngineCapabilities {
-            model_services: false,
+            model_services: true,
             mcp_toggle: false,
             protocol: "ACP",
         },

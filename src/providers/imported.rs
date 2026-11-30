@@ -14,6 +14,10 @@ impl ModelProvider {
         // than the catalog metadata saved by an older application version.
         let endpoint = match self.engine {
             Provider::Claude => options.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Provider::Gemini => options
+                .env
+                .get("GOOGLE_GEMINI_BASE_URL")
+                .map(String::as_str),
             Provider::Codex => options
                 .config
                 .get("model_providers")
@@ -27,6 +31,7 @@ impl ModelProvider {
         let key = match self.engine {
             Provider::Claude => options.env.remove("ANTHROPIC_AUTH_TOKEN"),
             Provider::Codex => options.env.remove("CONDUIT_PROVIDER_API_KEY"),
+            Provider::Gemini => options.env.remove("GEMINI_API_KEY"),
             _ => None,
         };
         self.protected_api_key = key
@@ -41,6 +46,11 @@ impl ModelProvider {
             self.models.insert(0, default_model.clone());
         }
         match self.engine {
+            Provider::Gemini => {
+                options.config.remove("gemini_service");
+                // All Gemini route fields are reconstructed from the editable service.
+                options.env.clear();
+            }
             Provider::Claude => {
                 let mut mapping = claude::ClaudeModels {
                     default_model,
@@ -151,6 +161,34 @@ mod tests {
             model_metadata: vec![],
             claude_models: None,
         }
+    }
+
+    #[test]
+    fn local_ccs_gemini_edits_replace_credentials_endpoint_and_default_model() {
+        let mut route = RuntimeRoute::endpoint(
+            Provider::Gemini,
+            "CCS",
+            "https://old.invalid",
+            Some("old-gemini-key".into()),
+        );
+        route.default_model = Some("gemini-original".into());
+        let missing = Path::new("missing-gemini-ccs.db");
+        let mut local = imported(Provider::Gemini, &route)
+            .into_local(missing)
+            .unwrap();
+        assert_eq!(local.models[0], "gemini-original");
+        assert_eq!(local.base_url, "https://old.invalid");
+        local.protected_api_key = Some(credentials::protect("new-gemini-key").unwrap());
+        local.base_url = "https://new.invalid".into();
+        local.models = vec!["gemini-new".into()];
+        let stored = serde_json::to_string(&local).unwrap();
+        assert!(!stored.contains("old-gemini-key") && !stored.contains("new-gemini-key"));
+        let restored: ModelProvider = serde_json::from_str(&stored).unwrap();
+        let actual = restored.runtime_route(missing).unwrap();
+        assert!(actual.gemini_service());
+        assert_eq!(actual.env["GOOGLE_GEMINI_BASE_URL"], "https://new.invalid");
+        assert_eq!(actual.env["GEMINI_API_KEY"], "new-gemini-key");
+        assert_eq!(actual.default_model.as_deref(), Some("gemini-new"));
     }
 
     #[test]

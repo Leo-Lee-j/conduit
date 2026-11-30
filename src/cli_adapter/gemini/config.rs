@@ -1,6 +1,7 @@
 //! Native policy overlay. System-settings overrides require administrator-owned files;
 //! ordinary temporary files are silently ignored by Gemini and must never be used.
 use super::*;
+mod profile;
 use anyhow::Context;
 use std::{
     fs,
@@ -14,13 +15,19 @@ const NO_MCP: &str = "__conduit_no_mcp_servers__";
 
 pub(super) struct RunConfig {
     directory: PathBuf,
+    links: Vec<PathBuf>,
     pub args: Vec<String>,
     pub environment: BTreeMap<String, String>,
 }
 impl Drop for RunConfig {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.directory.join("policy.toml"));
-        let _ = fs::remove_dir(&self.directory);
+        // Unlink shared native directories before removing the disposable profile.
+        for link in &self.links {
+            if fs::remove_dir(link).is_err() {
+                return;
+            }
+        }
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 impl RunConfig {
@@ -48,16 +55,17 @@ impl RunConfig {
             .unwrap_or_else(|| system.join("settings.json"));
         let defaults = env_path("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")
             .unwrap_or_else(|| system_settings.with_file_name("system-defaults.json"));
-        prepare_with_paths(
-            request,
-            &[
-                defaults,
-                home.join(".gemini/settings.json"),
-                request.cwd.join(".gemini/settings.json"),
-                system_settings,
-            ],
-            &system.join("policies"),
-        )
+        let paths = [
+            defaults,
+            home.join(".gemini/settings.json"),
+            request.cwd.join(".gemini/settings.json"),
+            system_settings,
+        ];
+        let mut run = prepare_with_paths(request, &paths, &system.join("policies"))?;
+        if request.route.gemini_service() {
+            profile::prepare(&mut run, &home, &paths)?;
+        }
+        Ok(run)
     }
 }
 
@@ -81,10 +89,31 @@ fn prepare_with_paths(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => anyhow::bail!(conduit::i18n::text("gemini.config_failed")),
     }
-    // Inspect every scope conservatively, including workspace settings even if currently
-    // untrusted. Hooks/discovery can execute before ACP starts and have no approval ticket.
-    for path in paths {
-        validate_native(&read_settings(path)?)?;
+    let settings = paths
+        .iter()
+        .map(|path| read_settings(path))
+        .collect::<Result<Vec<_>>>()?;
+    // Workspace settings depend on trust and are loaded again by ACP. Hooks must stay
+    // disabled both with and without that scope, including any higher-priority overrides.
+    let hooks_enabled = [false, true].into_iter().any(|trusted| {
+        settings
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| trusted || *index != 2)
+            .fold(true, |enabled, (index, settings)| {
+                if index == 1 && request.route.gemini_service() {
+                    // profile::prepare writes this into the disposable user settings.
+                    false
+                } else {
+                    settings
+                        .pointer("/hooksConfig/enabled")
+                        .map_or(enabled, |value| value != &Value::Bool(false))
+                }
+            })
+    });
+    for (path, settings) in paths.iter().zip(&settings) {
+        validate_native(settings, hooks_enabled)
+            .map_err(|error| anyhow::anyhow!("{error}\n{}", path.display()))?;
     }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let directory = std::env::temp_dir().join(format!(
@@ -98,6 +127,7 @@ fn prepare_with_paths(
     fs::create_dir(&directory).context(conduit::i18n::text("gemini.config_failed"))?;
     let mut run = RunConfig {
         directory,
+        links: vec![],
         args: vec![],
         environment: request.route.env.clone(),
     };
@@ -128,7 +158,7 @@ fn prepare_with_paths(
     }
     let path = run.directory.join("policy.toml");
     fs::write(&path, policy).context(conduit::i18n::text("gemini.config_failed"))?;
-    // These are official CLI flags. No credential/home redirect, config mutation or ACL bypass.
+    // Official CLI policy flags; system settings retain their normal ownership checks.
     run.args = vec![
         "--admin-policy".into(),
         path.to_string_lossy().into_owned(),
@@ -146,7 +176,7 @@ fn rule(policy: &mut String, name: &str, decision: &str, priority: u16) {
         "[[rule]]\ntoolName = \"{name}\"\ndecision = \"{decision}\"\npriority = {priority}\n\n"
     ));
 }
-fn validate_native(settings: &Value) -> Result<()> {
+fn validate_native(settings: &Value, hooks_enabled: bool) -> Result<()> {
     let configured = |path: &str| {
         settings.pointer(path).is_some_and(|v| match v {
             Value::Null => false,
@@ -161,8 +191,11 @@ fn validate_native(settings: &Value) -> Result<()> {
         !configured("/adminPolicyPaths"),
         conduit::i18n::text("gemini.policy_conflict")
     );
+    ensure!(
+        !hooks_enabled || !configured("/hooks"),
+        conduit::i18n::text("gemini.unsafe_native_hooks")
+    );
     for path in [
-        "/hooks",
         "/tools/discoveryCommand",
         "/tools/callCommand",
         "/mcp/serverCommand",
@@ -174,6 +207,7 @@ fn validate_native(settings: &Value) -> Result<()> {
     ] {
         ensure!(
             !configured(path),
+            "{} ({path})",
             conduit::i18n::text("gemini.unsafe_native_config")
         );
     }

@@ -293,7 +293,7 @@ impl ProviderEditor {
 
 impl ProviderEditor {
     fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.probing || self.saving {
+        if self.probing || self.saving || self.engine == Provider::Gemini {
             return;
         }
         let key = if self.env_auth {
@@ -461,7 +461,10 @@ impl ProviderEditor {
 
     fn advanced_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut engines = h_flex().gap_2().flex_wrap();
-        for (i, engine) in [Provider::Codex, Provider::Claude].into_iter().enumerate() {
+        for (i, engine) in [Provider::Codex, Provider::Claude, Provider::Gemini]
+            .into_iter()
+            .enumerate()
+        {
             engines = engines.child(
                 Button::new(("custom-provider-engine", i))
                     .outline()

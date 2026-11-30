@@ -1698,7 +1698,7 @@
   "ccs.unable_to_set_cc_switch_read_timeout": "Unable to set cc-switch read timeout: %{error}",
   "ccs.failed_to_read_cc_switch_claude_models": "Failed to read cc-switch Claude models: %{error}",
   "ccs.failed_to_read_cc_switch_codex_models": "Failed to read cc-switch Codex models: %{error}",
-  "ccs.no_claude_codex_models_to_list_in": "No Claude / Codex models to list in cc-switch.",
+  "ccs.no_claude_codex_models_to_list_in": "No Claude / Codex / Gemini services to list in cc-switch.",
   "ccs.subagent": "Subagent",
   "ccs.reasoning": "Reasoning",
   "ccs.context_m": "Context %{arg0}M",
@@ -3680,7 +3680,10 @@
   "gemini.model_unavailable": "The selected model is not in this Gemini CLI session catalog. Choose CLI default or an available model.",
   "gemini.incomplete_turn": "Gemini CLI stopped before completing the turn. The partial response has been kept.",
   "gemini.commands_native": "Gemini interprets messages beginning with / or $ as native commands. Run commands in the Gemini terminal, or begin this message with ordinary text.",
-  "gemini.native_route": "Gemini CLI uses its native authentication and settings. Custom model services and CC Switch routing are not supported.",
+  "gemini.native_route": "This Gemini CLI route contains unsupported configuration options.",
+  "gemini.service_authentication": "This Gemini service requires a valid API Key. Check the provider credentials and remove conflicting workspace or enforced authentication settings. Google login and Vertex AI require CLI default.",
+  "gemini.manual_models": "Enter Gemini model IDs manually. Automatic model discovery is not supported yet.",
+  "ccs.gemini_api_key_only": "Imported Gemini API-key services. Google login and Vertex AI entries are skipped; use CLI default for those accounts.",
   "gemini.effort_unavailable": "This Gemini CLI integration does not advertise a reasoning effort setting. Choose Default.",
   "gemini.authentication": "Gemini CLI authentication is required. Complete authentication in the Gemini terminal for this workspace, then retry. API-key users must also select their native authentication method.",
   "gemini.resume_failed": "Gemini CLI could not restore this session. Check its native login and history; no replacement session was created.",
@@ -3700,5 +3703,6 @@
   "providers.minimal": "Minimal",
   "providers.maximum": "Maximum",
   "gemini.policy_conflict": "This Gemini installation has system or supplemental administrator policies. Conduit cannot safely add its per-turn policy. Use the native CLI for this configuration.",
-  "gemini.unsafe_native_config": "Gemini native settings contain hooks, custom tool discovery, background agents or automatic execution that ACP cannot supervise. Remove the hook/command entries or disable the experimental features in native settings before using Conduit."
+  "gemini.unsafe_native_config": "Gemini native settings contain custom tool discovery, background agents or automatic execution that ACP cannot supervise. Remove the indicated command or disable the experimental feature before using Conduit.",
+  "gemini.unsafe_native_hooks": "Gemini native hooks are enabled and execute outside ACP approval. Select an API Key service to disable hooks in its temporary profile, or set hooksConfig.enabled to false in native settings. Check workspace/system settings for overrides. Configuration file:"
 }

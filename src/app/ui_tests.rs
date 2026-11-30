@@ -2150,7 +2150,7 @@ fn qoder_picker_persists_session_catalog_and_resets_effort_when_model_changes(
 }
 
 #[gpui_kit::test]
-fn gemini_picker_persists_native_models_without_reasoning_controls(cx: &mut TestAppContext) {
+fn gemini_picker_switches_imported_services_and_preserves_native_context(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     use crate::domain::Provider;
     use gpui_kit::{AppContext as _, Modifiers, MouseButton};
@@ -2166,7 +2166,19 @@ fn gemini_picker_persists_native_models_without_reasoning_controls(cx: &mut Test
             session.opencode.options = serde_json::json!([
                 {"id":"model","options":[{"value":"model-a","name":"Alpha"},{"value":"model-b","name":"Beta"}]}
             ]);
+            let mut route = crate::providers::RuntimeRoute::endpoint(Provider::Gemini, "CCS", "https://gemini.invalid", Some("ui-gemini-key".into()));
+            route.default_model = Some("service-model".into());
+            let service = crate::providers::ModelProvider {
+                id: "ccs:gemini:fixture".into(), name: "Imported Gemini".into(), engine: Provider::Gemini,
+                base_url: "https://gemini.invalid".into(), api_key_env: String::new(), protected_api_key: None,
+                models: vec!["service-model".into()], model_metadata: vec![], claude_models: None,
+                source: crate::providers::ProviderSource::Ccs {id: "fixture".into(), protected_route: Some(crate::providers::credentials::protect(&serde_json::to_string(&route).unwrap()).unwrap())},
+            };
             let store = crate::store::Store {
+                providers: vec![service],
+                // A persisted catalog prevents startup discovery from replacing the
+                // imported fixture with providers from the real local CCS database.
+                ccs_catalog: Some(Default::default()),
                 workspaces: vec![crate::domain::Workspace {
                     path: std::env::temp_dir().join("conduit-gemini-picker-ui"), sessions: vec![session]
                 }],
@@ -2224,8 +2236,40 @@ fn gemini_picker_persists_native_models_without_reasoning_controls(cx: &mut Test
             assert!(session.opencode.variant.is_none());
             assert!(session.opencode.variants().is_empty());
             assert_eq!(session.opencode.models().len(), 2);
-            app.writable = false;
         });
+    });
+    click!("session-channel-control");
+    click!("session-provider-option-1");
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let session = app.session(1).unwrap();
+            assert_eq!(
+                session.channel,
+                super::ModelChannel::Provider("ccs:gemini:fixture".into())
+            );
+            assert_eq!(session.native_id.as_deref(), Some("gemini-context"));
+            let route = app.session_route(1).unwrap();
+            assert!(route.gemini_service());
+            assert_eq!(route.env["GEMINI_API_KEY"], "ui-gemini-key");
+            assert_eq!(route.default_model.as_deref(), Some("service-model"));
+            let restored: crate::domain::SessionRecord =
+                serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
+            assert_eq!(restored.channel, session.channel);
+        });
+    });
+    assert!(cx.debug_bounds("session-effort-control").is_none());
+    click!("session-channel-control");
+    click!("session-provider-option-0");
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            assert_eq!(app.session(1).unwrap().channel, super::ModelChannel::Cli);
+            assert_eq!(
+                app.session(1).unwrap().native_id.as_deref(),
+                Some("gemini-context")
+            );
+            assert!(!app.session_route(1).unwrap().gemini_service());
+            app.writable = false;
+        })
     });
 }
 

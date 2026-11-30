@@ -1158,7 +1158,8 @@ impl ConduitApp {
         if matches!(
             provider,
             Provider::OpenCode | Provider::Qoder | Provider::Gemini
-        ) && models.is_empty()
+        ) && selection.channel == ModelChannel::Cli
+            && models.is_empty()
         {
             models = self
                 .native_model_preferences(provider)

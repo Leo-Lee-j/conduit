@@ -254,11 +254,37 @@ pub struct RuntimeRoute {
 }
 
 impl RuntimeRoute {
+    pub fn gemini_service(&self) -> bool {
+        self.config.get("gemini_service").and_then(Value::as_bool) == Some(true)
+    }
+
     pub fn endpoint(engine: Provider, name: &str, url: &str, key: Option<String>) -> Self {
         let url = discovery::runtime_base_url(url, engine);
         let mut route = Self::default();
         match engine {
-            Provider::OpenCode | Provider::Qoder | Provider::Gemini => {}
+            Provider::OpenCode | Provider::Qoder => {}
+            Provider::Gemini => {
+                route.config.insert("gemini_service".into(), json!(true));
+                // Never fall back to another account's inherited authentication.
+                for name in [
+                    "GEMINI_API_KEY",
+                    "GEMINI_MODEL",
+                    "GOOGLE_API_KEY",
+                    "GOOGLE_VERTEX_BASE_URL",
+                    "GOOGLE_GENAI_USE_VERTEXAI",
+                    "GOOGLE_GENAI_USE_GCA",
+                    "GEMINI_CLI_USE_COMPUTE_ADC",
+                    "GEMINI_CLI_AUTH_OVERRIDE",
+                    "GEMINI_DEFAULT_AUTH_TYPE",
+                    "CLOUD_SHELL",
+                ] {
+                    route.env.insert(name.into(), String::new());
+                }
+                route.env.insert("GOOGLE_GEMINI_BASE_URL".into(), url);
+                if let Some(key) = key {
+                    route.env.insert("GEMINI_API_KEY".into(), key);
+                }
+            }
             Provider::Claude => {
                 route.env.insert("ANTHROPIC_BASE_URL".into(), url);
                 route
