@@ -32,12 +32,6 @@ if ($taskNotes -match '\{\{[^}]*\}\}|<!--') {
     throw 'Replace template placeholders and remove comments before releasing.'
 }
 
-$taskHighlights = [regex]::Match($taskNotes, '(?m)^## 更新亮点\r?$\n(?<body>[\s\S]*?)(?=^## |\z)')
-$taskHighlightCount = [regex]::Matches($taskHighlights.Groups['body'].Value, '(?m)^- \S').Count
-if (-not $taskHighlights.Success -or $taskHighlightCount -lt 1 -or $taskHighlightCount -gt 5) {
-    throw 'Release notes must contain a 更新亮点 section with 1 to 5 bullet points.'
-}
-
 if ($OutputPath) {
     $taskOutputPath = [System.IO.Path]::GetFullPath($OutputPath)
     $null = [System.IO.Directory]::CreateDirectory((Split-Path -Parent $taskOutputPath))

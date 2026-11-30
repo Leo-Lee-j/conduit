@@ -9,7 +9,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 ARTIFACTS = REPO / "target" / "release-notes-tests"
 TAG = "v1.2.3"
-NOTES = f"# Conduit {TAG}\n\n让更新更省心。\n\n## 更新亮点\n\n- 更新重启后保留草稿。\n"
+NOTES = f"# Conduit {TAG}\n\n让更新更省心。\n\n## 改进\n\n- 更新重启后保留草稿。\n"
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -72,12 +72,12 @@ class ReleaseNotesTests(unittest.TestCase):
                 self.notes.write_text(NOTES + suffix, encoding="utf-8")
                 self.assert_rejected()
 
-    def test_highlights_are_present_and_fit_the_update_summary(self):
-        for text in [NOTES.split("## 更新亮点")[0], NOTES.split("- 更新")[0],
-                     NOTES + "- 其他变化。\n" * 5]:
+    def test_notes_without_highlights_are_accepted(self):
+        for text in [NOTES, NOTES.split("## 改进")[0]]:
             with self.subTest(text=text):
                 self.notes.write_text(text, encoding="utf-8")
-                self.assert_rejected()
+                result = self.prepare()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_invalid_encoding_and_oversize_notes_are_rejected(self):
         for content in [NOTES.encode("utf-8") + b"\xff", (NOTES + "中" * 90000).encode("utf-8")]:
