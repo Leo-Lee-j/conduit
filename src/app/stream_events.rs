@@ -265,21 +265,13 @@ impl ConduitApp {
                     let drafts = questions
                         .iter()
                         .map(|q| {
-                            let input = cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder(conduit::i18n::text_static(
-                                        "stream_events.enter_your_answer",
-                                    ))
-                                    .masked(q.secret)
-                            });
-                            let subscription =
-                                cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
-                            super::user_input::QuestionDraft {
-                                selected: Default::default(),
-                                custom: input,
-                                _subscription: subscription,
-                                question: q.clone(),
-                            }
+                            super::user_input::QuestionDraft::new(
+                                q.clone(),
+                                id,
+                                approval.id.clone(),
+                                window,
+                                cx,
+                            )
                         })
                         .collect();
                     if let Some(session) = self.session_mut(id) {

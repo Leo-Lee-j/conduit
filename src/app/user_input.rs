@@ -19,8 +19,43 @@ pub(super) fn question_record(question: &UserQuestion) -> QuestionRecord {
 pub(super) struct QuestionDraft {
     pub(super) question: UserQuestion,
     pub(super) selected: HashSet<usize>,
-    pub(super) custom: Entity<InputState>,
+    pub(super) custom: AnswerInput,
     pub(super) _subscription: Subscription,
+}
+
+pub(super) enum AnswerInput {
+    Text(Entity<TextareaState>),
+    Secret(Entity<InputState>),
+}
+
+impl AnswerInput {
+    fn value(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Text(input) => input.read(cx).value(),
+            Self::Secret(input) => input.read(cx).value(),
+        }
+    }
+
+    fn set_value(&self, value: &str, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Text(input) => input.update(cx, |input, cx| input.set_value(value, window, cx)),
+            Self::Secret(input) => input.update(cx, |input, cx| input.set_value(value, window, cx)),
+        }
+    }
+
+    fn render(&self, disabled: bool) -> AnyElement {
+        let label = conduit::i18n::text_static("user_input.your_answer");
+        match self {
+            Self::Text(input) => Textarea::new(input)
+                .aria_label(label)
+                .disabled(disabled)
+                .into_any_element(),
+            Self::Secret(input) => Input::new(input)
+                .aria_label(label)
+                .disabled(disabled)
+                .into_any_element(),
+        }
+    }
 }
 
 pub(super) fn history(item: &ChatItem) -> Option<&ToolApproval> {
@@ -325,7 +360,7 @@ mod tests {
                 assert_eq!(draft.answers(cx), vec!["B"]);
                 this.session_control.runs[&1].question_drafts["question-1"][1]
                     .custom
-                    .update(cx, |input, cx| input.set_value("中文项目", window, cx));
+                    .set_value("中文项目", window, cx);
                 cx.notify();
             })
         });
@@ -404,22 +439,73 @@ mod tests {
 }
 
 impl QuestionDraft {
+    pub(super) fn new(
+        question: UserQuestion,
+        session: u64,
+        request: String,
+        window: &mut Window,
+        cx: &mut Context<ConduitApp>,
+    ) -> Self {
+        let on_event = move |app: &mut ConduitApp,
+                             event: &InputEvent,
+                             window: &mut Window,
+                             cx: &mut Context<ConduitApp>| {
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false
+                }
+            ) {
+                app.submit_question_answers(session, &request, window, cx);
+            }
+            cx.notify();
+        };
+        let placeholder = conduit::i18n::text_static("stream_events.enter_your_answer");
+        let (custom, subscription) = if question.secret {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(true)
+            });
+            let subscription = cx.subscribe_in(&input, window, move |app, _, event, window, cx| {
+                on_event(app, event, window, cx);
+            });
+            (AnswerInput::Secret(input), subscription)
+        } else {
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder(placeholder)
+                    .auto_grow(3, 8)
+                    .submit_on_enter(true)
+            });
+            let subscription = cx.subscribe_in(&input, window, move |app, _, event, window, cx| {
+                on_event(app, event, window, cx);
+            });
+            (AnswerInput::Text(input), subscription)
+        };
+        Self {
+            question,
+            selected: Default::default(),
+            custom,
+            _subscription: subscription,
+        }
+    }
+
     pub(super) fn record(&self, cx: &App) -> QuestionRecord {
         let mut record = question_record(&self.question);
         if !record.secret {
             record.answers = self.answers(cx);
             record.selected = (0..self.question.options.len())
                 .filter(|index| self.selected.contains(index))
-                .filter(|_| {
-                    self.question.multiple || self.custom.read(cx).value().trim().is_empty()
-                })
+                .filter(|_| self.question.multiple || self.custom.value(cx).trim().is_empty())
                 .collect();
         }
         record
     }
 
     fn answers(&self, cx: &App) -> Vec<String> {
-        let custom = self.custom.read(cx).value().to_string();
+        let custom = self.custom.value(cx).to_string();
         if !self.question.multiple && !custom.trim().is_empty() {
             return vec![custom.trim().into()];
         }
@@ -439,6 +525,50 @@ impl QuestionDraft {
 }
 
 impl ConduitApp {
+    pub(super) fn submit_question_answers(
+        &mut self,
+        session: u64,
+        request: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing {
+            return;
+        }
+        let Some(run) = self.session_control.runs.get_mut(&session) else {
+            return;
+        };
+        if run.runtime.is_cancelled() || run.approvals.get(request).is_none() {
+            return;
+        }
+        let Some(drafts) = run.question_drafts.get(request) else {
+            return;
+        };
+        let answers: BTreeMap<_, _> = drafts
+            .iter()
+            .map(|d| (d.question.id.clone(), d.answers(cx)))
+            .collect();
+        if answers.values().any(Vec::is_empty) || !run.approvals.begin(request) {
+            return;
+        }
+        run.runtime.answer(request.to_owned(), answers);
+        run.status = conduit::i18n::text_static("user_input.submitting_answer").into();
+        if self.reference_chat() == Some(session) && self.reference_pane_visible() {
+            if let Some(view) = self.reference_chat_view(session) {
+                view.read(cx)
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+        } else if self.viewing_subagent() {
+            self.focus_subagent_page(window, cx);
+        } else if self.selected_session == Some(session) {
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_question_history_collapsed(&mut self, collapsed: bool) {
         self.store.ui.auto_collapse_question_history = collapsed;
         self.chat_rows.invalidate();
@@ -537,7 +667,7 @@ impl ConduitApp {
                 let mut options = v_flex().w_full().min_w_0().gap_2();
                 for (option_index, (label, description)) in question.options.iter().enumerate() {
                     let selected = draft.selected.contains(&option_index)
-                        && (question.multiple || draft.custom.read(cx).value().trim().is_empty());
+                        && (question.multiple || draft.custom.value(cx).trim().is_empty());
                     let request = approval.id.clone();
                     let on_change = cx.listener(move |this, checked: &bool, window, cx| {
                         if this.closing {
@@ -561,9 +691,7 @@ impl ConduitApp {
                         };
                         if !draft.question.multiple {
                             draft.selected.clear();
-                            draft
-                                .custom
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            draft.custom.set_value("", window, cx);
                         }
                         if *checked {
                             draft.selected.insert(option_index);
@@ -665,13 +793,7 @@ impl ConduitApp {
                                     "user_input.other_answer"
                                 }),
                             ))
-                            .child(
-                                Input::new(&draft.custom)
-                                    .aria_label(conduit::i18n::text_static(
-                                        "user_input.your_answer",
-                                    ))
-                                    .disabled(disabled),
-                            ),
+                            .child(draft.custom.render(disabled)),
                     );
                 }
                 body = body.child(card);
@@ -710,47 +832,7 @@ impl ConduitApp {
                         .primary()
                         .disabled(disabled || !complete)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.closing {
-                                return;
-                            }
-                            let Some(run) = this.session_control.runs.get_mut(&session) else {
-                                return;
-                            };
-                            if run.runtime.is_cancelled() || run.approvals.get(&submit_id).is_none()
-                            {
-                                return;
-                            }
-                            let Some(drafts) = run.question_drafts.get(&submit_id) else {
-                                return;
-                            };
-                            let answers: BTreeMap<_, _> = drafts
-                                .iter()
-                                .map(|d| (d.question.id.clone(), d.answers(cx)))
-                                .collect();
-                            if answers.values().any(Vec::is_empty)
-                                || !run.approvals.begin(&submit_id)
-                            {
-                                return;
-                            }
-                            run.runtime.answer(submit_id.clone(), answers);
-                            run.status =
-                                conduit::i18n::text_static("user_input.submitting_answer").into();
-                            if this.reference_chat() == Some(session)
-                                && this.reference_pane_visible()
-                            {
-                                if let Some(view) = this.reference_chat_view(session) {
-                                    view.read(cx)
-                                        .input
-                                        .read(cx)
-                                        .focus_handle(cx)
-                                        .focus(window, cx);
-                                }
-                            } else if this.viewing_subagent() {
-                                this.focus_subagent_page(window, cx);
-                            } else if this.selected_session == Some(session) {
-                                this.input.read(cx).focus_handle(cx).focus(window, cx);
-                            }
-                            cx.notify();
+                            this.submit_question_answers(session, &submit_id, window, cx);
                         })),
                 ),
         );
