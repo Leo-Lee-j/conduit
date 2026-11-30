@@ -5,7 +5,7 @@ mod files;
 use super::right::{RightBody, RightView};
 use super::*;
 use crate::app::state::{PlanStatus, plan_from_messages};
-use crate::app::usage::{cache_hit_coverage, cache_hit_value};
+use crate::app::usage::cache_hit_value;
 use crate::domain::CacheHitStats;
 use crate::subagents::{Agent, Status as AgentStatus};
 use crate::usage_ledger::{ApiRequestOutcome, Observation};
@@ -1034,28 +1034,9 @@ impl ConduitApp {
                             &[("arg0", format!("{:.0}", ratio * 100.))],
                         )),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap_2()
-                        .child(caption(conduit::i18n::format(
-                            "session_data.context_remaining",
-                            &[(
-                                "count",
-                                tokens(
-                                    usage
-                                        .context_tokens
-                                        .map(|used| usage.context_window.saturating_sub(used)),
-                                ),
-                            )],
-                        )))
-                        .when(critical, |row| {
-                            row.child(
-                                caption(text("session_data.context_high")).text_color(rgb(color)),
-                            )
-                        }),
-                );
+                .when(critical, |context| {
+                    context.child(caption(text("session_data.context_high")).text_color(rgb(color)))
+                });
         } else if let Some(used) = usage.context_tokens {
             context = context.child(caption(conduit::i18n::format(
                 "session_data.context_limit_unknown",
@@ -1176,16 +1157,7 @@ impl ConduitApp {
                     .child(metric(
                         "session_data.cache_hit",
                         cache_hit_value(cache_hit),
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1()
-                            .child(cache_detail)
-                            .child(
-                                caption(cache_hit_coverage(total.cache_stats))
-                                    .debug_selector(|| "session-data-cache-hit-coverage".into())
-                                    .whitespace_normal(),
-                            ),
+                        cache_detail,
                     ))
                     .child(metric(
                         if run.is_some() {
