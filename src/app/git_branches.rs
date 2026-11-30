@@ -262,7 +262,7 @@ pub(super) fn branch_menu(
     let occupied_reason = selected.occupied.as_ref().map(|path| {
         conduit::i18n::format(
             "git_branches.in_use_by_worktree",
-            &[("arg0", path.display().to_string())],
+            &[("arg0", display_path(path))],
         )
     });
     let occupied_elsewhere_reason = occupied_reason.clone().filter(|_| occupied_elsewhere);
@@ -612,18 +612,10 @@ impl ConduitApp {
                 .unwrap_or(workspace)
                 .join(format!("task-{id}"));
             form.fields[0].1.update(cx, |input, cx| {
-                input.set_value(path.display().to_string(), window, cx)
+                input.set_value(display_path(&path), window, cx)
             });
         });
-        window.open_dialog(cx, move |dialog, _, _| {
-            let confirm = form.clone();
-            let content = form.clone();
-            dialog
-                .title(title)
-                .w(px(560.))
-                .on_ok(move |_, _, cx| confirm.update(cx, |form, cx| form.submit(cx)))
-                .content(move |body, _, _| body.child(content.clone()))
-        });
+        open_form_dialog(title, form, window, cx);
         Ok(())
     }
 
@@ -894,6 +886,15 @@ impl ConduitApp {
     }
 }
 
+fn worktree_target_path(parent: &Path, branch: &str) -> String {
+    let name = branch
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("worktree");
+    display_path(&parent.join(name))
+}
+
 struct BranchForm {
     task: Option<crate::workflow::WorkItem>,
     app: WeakEntity<ConduitApp>,
@@ -917,8 +918,21 @@ pub(super) fn open_form(
     window: &mut Window,
     cx: &mut Context<ConduitApp>,
 ) {
-    let compact = matches!(kind, FormKind::Create | FormKind::Rename);
     let (title, form) = make_form(app, workspace, repository, request, kind, window, cx);
+    open_form_dialog(title, form, window, cx);
+}
+
+fn open_form_dialog(
+    title: &'static str,
+    form: Entity<BranchForm>,
+    window: &mut Window,
+    cx: &mut Context<ConduitApp>,
+) {
+    let (compact, max_width) = match form.read(cx).kind {
+        FormKind::Create | FormKind::Rename => (true, 320.),
+        FormKind::Worktree => (true, 420.),
+        _ => (false, 560.),
+    };
     let focus = form.focus_handle(cx);
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
@@ -929,9 +943,7 @@ pub(super) fn open_form(
                     .when(compact, |title| title.text_size(ui_text_size(13.)))
                     .child(title),
             )
-            .w(px(
-                (f32::from(viewport.width) - 48.).clamp(280., if compact { 320. } else { 560. })
-            ))
+            .w(px((f32::from(viewport.width) - 48.).clamp(280., max_width)))
             .when(compact, |dialog| {
                 dialog.centered().entrance(DialogEntrance::Fade).p_3()
             })
@@ -1031,7 +1043,6 @@ fn make_form(
                 .parent()
                 .unwrap_or(&workspace)
                 .to_path_buf();
-            let path = parent.join(&branch_name);
             (
                 conduit::i18n::text_static("git_branches.create_worktree"),
                 conduit::i18n::format(
@@ -1041,7 +1052,7 @@ fn make_form(
                 vec![
                     (
                         conduit::i18n::text_static("git_branches.target_directory_absolute_path"),
-                        path.to_string_lossy().into_owned(),
+                        worktree_target_path(&parent, &branch_name),
                     ),
                     (
                         conduit::i18n::text_static("git_branches.new_branch_name_optional"),
@@ -1159,6 +1170,35 @@ impl BranchForm {
         window.close_dialog(cx);
     }
 
+    fn browse_worktree_parent(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                conduit::i18n::text_static(
+                    "git_branches.choose_the_parent_directory_for_the_worktree",
+                )
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(parent) = paths.first()
+            {
+                let parent = parent.clone();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let branch = this.fields[1].1.read(cx).value().to_string();
+                    this.fields[0].1.update(cx, |input, cx| {
+                        input.set_value(worktree_target_path(&parent, &branch), window, cx);
+                        input.focus_handle(cx).focus(window, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
         let values: Vec<_> = self
             .fields
@@ -1220,7 +1260,8 @@ impl BranchForm {
 
 impl Render for BranchForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = matches!(self.kind, FormKind::Create | FormKind::Rename);
+        let worktree = matches!(self.kind, FormKind::Worktree);
+        let compact = worktree || matches!(self.kind, FormKind::Create | FormKind::Rename);
         let mut body = v_flex()
             .id("branch-form")
             .debug_selector(|| "branch-form".into())
@@ -1251,63 +1292,53 @@ impl Render for BranchForm {
                     .child(self.helper.clone()),
             );
         for (index, (label, input)) in self.fields.iter().enumerate() {
+            let directory = worktree && index == 0;
             body = body.child(
                 v_flex()
                     .gap_1()
-                    .when(!compact, |field| field.child(label.clone()))
+                    .when(!compact || worktree, |field| field.child(label.clone()))
                     .child(
-                        Input::new(input)
-                            .aria_label(label.clone())
-                            .h(px(if compact { 28. } else { 32. }))
-                            .when(compact, |input| input.small()),
+                        h_flex()
+                            .id(("branch-form-field-row", index))
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .when(directory, |row| {
+                                row.debug_selector(|| "worktree-path-row".into())
+                            })
+                            .child(
+                                Input::new(input)
+                                    .aria_label(label.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(if compact { 28. } else { 32. }))
+                                    .when(compact, |input| input.small()),
+                            )
+                            .when(directory, |row| {
+                                row.child(
+                                    Button::new("worktree-browse")
+                                        .debug_selector(|| "worktree-browse".into())
+                                        .icon(FullIconName::FolderOpen)
+                                        .tooltip(conduit::i18n::text_static(
+                                            "git_branches.choose_parent_directory",
+                                        ))
+                                        .accessibility_label(conduit::i18n::text_static(
+                                            "git_branches.choose_parent_directory",
+                                        ))
+                                        .small()
+                                        .ghost()
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .min_w_0()
+                                        .p_0()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.browse_worktree_parent(window, cx)
+                                        })),
+                                )
+                            }),
                     ),
             );
-            if index == 0 && matches!(self.kind, FormKind::Worktree) {
-                body = body.child(
-                    Button::new("worktree-browse")
-                        .label(conduit::i18n::text_static(
-                            "git_branches.choose_parent_directory",
-                        ))
-                        .small()
-                        .ghost()
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            let chosen = cx.prompt_for_paths(PathPromptOptions {
-                                files: false,
-                                directories: true,
-                                multiple: false,
-                                prompt: Some(
-                                    conduit::i18n::text_static(
-                                        "git_branches.choose_the_parent_directory_for_the_worktree",
-                                    )
-                                    .into(),
-                                ),
-                            });
-                            cx.spawn_in(window, async move |this, cx| {
-                                if let Ok(Ok(Some(paths))) = chosen.await
-                                    && let Some(parent) = paths.first()
-                                {
-                                    let parent = parent.clone();
-                                    let _ = this.update_in(cx, |this, window, cx| {
-                                        let name = this.fields[1].1.read(cx).value().to_string();
-                                        let name = name
-                                            .rsplit('/')
-                                            .next()
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or("worktree");
-                                        this.fields[0].1.update(cx, |input, cx| {
-                                            input.set_value(
-                                                parent.join(name).to_string_lossy().into_owned(),
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    });
-                                }
-                            })
-                            .detach();
-                        })),
-                );
-            }
         }
         let toggle = match self.kind {
             FormKind::Create => Some(if self.toggle && !compact {
@@ -1362,7 +1393,9 @@ impl Render for BranchForm {
         let submit = Button::new("branch-form-submit")
             .debug_selector(|| "branch-form-submit".into())
             .label(match self.kind {
-                FormKind::Create => conduit::i18n::text_static("git_branches.create"),
+                FormKind::Create | FormKind::Worktree => {
+                    conduit::i18n::text_static("git_branches.create")
+                }
                 FormKind::Rename => conduit::i18n::text_static("git_branches.save"),
                 _ => conduit::i18n::text_static("git_branches.confirm"),
             })
@@ -1388,5 +1421,42 @@ impl Render for BranchForm {
                 )
                 .child(submit.when(compact, |button| button.h(px(28.)))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display_path, worktree_target_path};
+    #[cfg(windows)]
+    use std::path::Path;
+
+    #[test]
+    fn worktree_target_paths_preserve_unicode_and_use_the_branch_leaf() {
+        let parent = std::env::temp_dir().join("中文 工作空间");
+        assert_eq!(
+            worktree_target_path(&parent, "feature/紧凑布局"),
+            display_path(&parent.join("紧凑布局"))
+        );
+        assert_eq!(
+            worktree_target_path(&parent, ""),
+            display_path(&parent.join("worktree"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_target_paths_hide_windows_verbatim_prefixes() {
+        for (parent, expected) in [
+            (r"\\?\C:\中文 工作空间", r"C:\中文 工作空间\新分支"),
+            (
+                r"\\?\UNC\server\共享 工作空间",
+                r"\\server\共享 工作空间\新分支",
+            ),
+        ] {
+            assert_eq!(
+                worktree_target_path(Path::new(parent), "feature/新分支"),
+                expected
+            );
+        }
     }
 }

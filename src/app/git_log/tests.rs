@@ -1,4 +1,4 @@
-use super::{ConduitApp, Store, Workspace, git};
+use super::{ConduitApp, Store, Workspace, git, git_branches};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext, Entity, Modifiers, MouseButton, point, px, size};
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -68,7 +68,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);
 }
-fn assert_branch_dialog_centered(cx: &mut VisualTestContext) {
+fn assert_branch_dialog_centered(cx: &mut VisualTestContext, max_width: f32) {
     let dialog = cx.debug_bounds("dialog-0").expect("native branch dialog");
     let viewport = cx.update(|window, _| window.viewport_size());
     let center = dialog.center();
@@ -77,7 +77,7 @@ fn assert_branch_dialog_centered(cx: &mut VisualTestContext) {
             && f32::from(center.y - viewport.height / 2.).abs() <= 2.,
         "branch dialog {dialog:?} must be centered in {viewport:?}"
     );
-    assert!(dialog.size.width <= px(320.));
+    assert!(dialog.size.width <= px(max_width));
 }
 fn assert_commit_visible(cx: &mut VisualTestContext) {
     let panel = cx.debug_bounds("git-log-panel").unwrap();
@@ -595,18 +595,18 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
     draw(cx);
     click(cx, "git-log-new-branch");
     assert!(cx.debug_bounds("branch-form").is_some());
-    assert_branch_dialog_centered(cx);
+    assert_branch_dialog_centered(cx, 320.);
     // The dialog stays centered after resizing and as validation changes its height.
     cx.simulate_resize(size(px(850.), px(500.)));
     draw(cx);
-    assert_branch_dialog_centered(cx);
+    assert_branch_dialog_centered(cx, 320.);
     cx.simulate_resize(size(px(1400.), px(1000.)));
     draw(cx);
     // The dialog owns initial input focus and keeps invalid submissions open.
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert!(cx.debug_bounds("branch-form-error").is_some());
-    assert_branch_dialog_centered(cx);
+    assert_branch_dialog_centered(cx, 320.);
     cx.simulate_input("draft-branch");
     draw(cx);
     assert!(cx.debug_bounds("branch-form-error").is_none());
@@ -634,12 +634,63 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
     draw(cx);
     draw(cx);
     assert!(cx.debug_bounds("branch-form").is_some());
-    assert_branch_dialog_centered(cx);
+    assert_branch_dialog_centered(cx, 320.);
     cx.simulate_input("row-draft");
     click(cx, "branch-form-cancel");
     draw(cx);
     assert!(cx.debug_bounds("branch-form").is_none());
     assert!(repo.git(&["branch", "--list", "row-draft"]).is_empty());
+    // Worktree uses the same centered dialog with a compact, inline directory picker.
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            let repository = this.git.repository.clone().unwrap();
+            let selected = repository
+                .branch_info
+                .iter()
+                .find(|branch| branch.name == "feat/a")
+                .cloned();
+            let request = git::BranchRequest {
+                expected: repository.context.clone(),
+                selected,
+                action: git::BranchAction::Worktree {
+                    path: PathBuf::new(),
+                    new_branch: None,
+                },
+            };
+            git_branches::open_form(
+                cx.entity(),
+                repo.0.canonicalize().unwrap(),
+                repository,
+                request,
+                git_branches::FormKind::Worktree,
+                window,
+                cx,
+            );
+        });
+    });
+    draw(cx);
+    assert_branch_dialog_centered(cx, 420.);
+    let path_row = cx.debug_bounds("worktree-path-row").unwrap();
+    let browse = cx.debug_bounds("worktree-browse").unwrap();
+    assert_eq!(path_row.size.height, px(28.));
+    assert_eq!(browse.size, size(px(28.), px(28.)));
+    assert_eq!(path_row.center().y, browse.center().y);
+    assert!(browse.left() > path_row.left() && browse.right() <= path_row.right() + px(1.));
+    cx.simulate_resize(size(px(850.), px(500.)));
+    draw(cx);
+    assert_branch_dialog_centered(cx, 420.);
+    cx.simulate_keystrokes("ctrl-a backspace enter");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form-error").is_some());
+    assert_branch_dialog_centered(cx, 420.);
+    cx.simulate_input(&super::super::display_path(&repo.0.join("中文 工作目录")));
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form-error").is_none());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_none());
+    assert!(!repo.0.join("中文 工作目录").exists());
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.writable = false;
@@ -654,6 +705,55 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
         let log_header = cx.debug_bounds("git-log-header").unwrap();
         assert!(branch_header.top() >= log_header.bottom());
         assert_eq!(branch_header.size.height, log_header.size.height);
+        assert_eq!(log_header.size.height, px(36.));
+        let filters = cx.debug_bounds("git-log-filters").unwrap();
+        assert!(filters.size.width >= px(100.));
+        assert_eq!(filters.left(), log_header.left() + px(12.));
+        for selector in ["git-log-search", "git-log-author", "git-log-path"] {
+            let input = cx.debug_bounds(selector).unwrap();
+            assert_eq!(input.size.height, px(28.));
+            assert!(
+                input.top() >= filters.top() + px(2.)
+                    && input.bottom() <= filters.bottom() - px(2.),
+                "{selector} {input:?} must fit inside {filters:?} without clipping"
+            );
+        }
+        assert_eq!(
+            cx.debug_bounds("git-log-author").unwrap().size.width,
+            px(104.)
+        );
+        assert_eq!(
+            cx.debug_bounds("git-log-path").unwrap().size.width,
+            px(160.)
+        );
+        for selector in [
+            "git-log-search",
+            "git-log-author",
+            "git-log-path",
+            "git-log-date",
+            "git-log-new-branch",
+            "git-log-fetch",
+            "git-branches-refresh",
+            "close-branch-panel",
+        ] {
+            let control = cx.debug_bounds(selector).unwrap();
+            assert!(
+                control.top() >= log_header.top() && control.bottom() <= log_header.bottom(),
+                "{selector} {control:?} must share the single toolbar {log_header:?}"
+            );
+            if width >= 1400.
+                || !selector.starts_with("git-log-")
+                || matches!(selector, "git-log-new-branch" | "git-log-fetch")
+            {
+                assert!(
+                    control.left() >= log_header.left()
+                        && control.right() <= log_header.right() + px(1.),
+                    "{selector} {control:?} must remain inside {log_header:?}"
+                );
+            }
+        }
+        let actions = cx.debug_bounds("git-log-new-branch").unwrap();
+        assert!(filters.right() <= actions.left());
         let panel = cx.debug_bounds("git-log-panel").unwrap();
         let details = cx.debug_bounds("git-log-details").unwrap();
         assert!(panel.right() <= px(width) + px(1.));

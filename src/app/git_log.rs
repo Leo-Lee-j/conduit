@@ -805,16 +805,78 @@ impl Render for GitLogView {
                 );
             }
         }
-        let reference = self
-            .query
-            .reference
-            .as_deref()
-            .map(|r| {
-                r.trim_start_matches("refs/heads/")
-                    .trim_start_matches("refs/remotes/")
-                    .trim_start_matches("refs/tags/")
-            })
-            .unwrap_or(conduit::i18n::text_static("git_log.tree.all_branches"));
+        // Input::h only sizes multiline editors; use Styled sizing for these single-line fields.
+        let filters = h_flex()
+            .id("git-log-filters")
+            .debug_selector(|| "git-log-filters".into())
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .gap_2()
+            .items_center()
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(150.))
+                    .debug_selector(|| "git-log-search".into())
+                    .child(Input::new(&self.text).small().h_7().focus_bordered(false)),
+            )
+            .child(
+                div()
+                    .w(px(104.))
+                    .flex_shrink_0()
+                    .debug_selector(|| "git-log-author".into())
+                    .child(Input::new(&self.author).small().h_7().focus_bordered(false)),
+            )
+            .child(
+                div()
+                    .w(px(160.))
+                    .flex_shrink_0()
+                    .debug_selector(|| "git-log-path".into())
+                    .child(Input::new(&self.path).small().h_7().focus_bordered(false)),
+            )
+            .child(
+                Button::new("git-log-date")
+                    .debug_selector(|| "git-log-date".into())
+                    .ghost()
+                    .small()
+                    .flex_shrink_0()
+                    .label(since)
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (label, value) in [
+                            (conduit::i18n::text_static("git_log.all_time"), None),
+                            (
+                                conduit::i18n::text_static("git_log.last_day"),
+                                Some("1 day ago"),
+                            ),
+                            (
+                                conduit::i18n::text_static("git_log.last_week"),
+                                Some("1 week ago"),
+                            ),
+                            (
+                                conduit::i18n::text_static("git_log.last_month"),
+                                Some("1 month ago"),
+                            ),
+                            (
+                                conduit::i18n::text_static("git_log.last_year"),
+                                Some("1 year ago"),
+                            ),
+                        ] {
+                            let view = view.clone();
+                            menu =
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.query.since = value.map(str::to_string);
+                                        this.query.limit = 200;
+                                        this.reload(false, cx);
+                                    })
+                                }));
+                        }
+                        menu
+                    }),
+            );
         v_flex()
             .id("git-log-panel")
             .debug_selector(|| "git-log-panel".into())
@@ -859,27 +921,14 @@ impl Render for GitLogView {
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(rgb(palette().border))
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .font_semibold()
-                            .child(conduit::i18n::text_static("git_log.git_log")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_text_size(11.))
-                            .text_color(rgb(palette().muted))
-                            .child(reference.to_string()),
-                    )
+                    .child(filters)
                     .when(self.loading, |row| row.child(Spinner::new().small()))
                     .child(
                         Button::new("git-log-new-branch")
                             .debug_selector(|| "git-log-new-branch".into())
                             .ghost()
                             .small()
+                            .flex_shrink_0()
                             .icon(IconName::Plus)
                             .tooltip(conduit::i18n::text_static("git_log.new_branch_from_head"))
                             .accessibility_label(conduit::i18n::text_static(
@@ -900,6 +949,7 @@ impl Render for GitLogView {
                             .debug_selector(|| "git-log-fetch".into())
                             .ghost()
                             .small()
+                            .flex_shrink_0()
                             .icon(FullIconName::Download)
                             .tooltip(conduit::i18n::text_static("git_log.fetch_all_remotes"))
                             .accessibility_label(conduit::i18n::text_static(
@@ -915,8 +965,10 @@ impl Render for GitLogView {
                     )
                     .child(
                         Button::new("git-branches-refresh")
+                            .debug_selector(|| "git-branches-refresh".into())
                             .ghost()
                             .small()
+                            .flex_shrink_0()
                             .icon(IconName::RefreshCw)
                             .tooltip(conduit::i18n::text_static(
                                 "git_log.refresh_branches_and_log",
@@ -932,6 +984,7 @@ impl Render for GitLogView {
                             .ghost()
                             .small()
                             .compact()
+                            .flex_shrink_0()
                             .icon(FullIconName::X)
                             .tooltip(close_label.clone())
                             .accessibility_label(close_label)
@@ -941,76 +994,6 @@ impl Render for GitLogView {
                                     cx.notify();
                                 });
                             })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_2()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(rgb(palette().border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(150.))
-                            .debug_selector(|| "git-log-search".into())
-                            .child(Input::new(&self.text).h(px(30.)).focus_bordered(false)),
-                    )
-                    .child(
-                        div()
-                            .w(px(104.))
-                            .debug_selector(|| "git-log-author".into())
-                            .child(Input::new(&self.author).h(px(30.)).focus_bordered(false)),
-                    )
-                    .child(
-                        div()
-                            .w(px(140.))
-                            .debug_selector(|| "git-log-path".into())
-                            .child(Input::new(&self.path).h(px(30.)).focus_bordered(false)),
-                    )
-                    .child(
-                        Button::new("git-log-date")
-                            .ghost()
-                            .small()
-                            .label(since)
-                            .icon(IconName::ChevronDown)
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for (label, value) in [
-                                    (conduit::i18n::text_static("git_log.all_time"), None),
-                                    (
-                                        conduit::i18n::text_static("git_log.last_day"),
-                                        Some("1 day ago"),
-                                    ),
-                                    (
-                                        conduit::i18n::text_static("git_log.last_week"),
-                                        Some("1 week ago"),
-                                    ),
-                                    (
-                                        conduit::i18n::text_static("git_log.last_month"),
-                                        Some("1 month ago"),
-                                    ),
-                                    (
-                                        conduit::i18n::text_static("git_log.last_year"),
-                                        Some("1 year ago"),
-                                    ),
-                                ] {
-                                    let view = view.clone();
-                                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, _, cx| {
-                                            view.update(cx, |this, cx| {
-                                                this.query.since = value.map(str::to_string);
-                                                this.query.limit = 200;
-                                                this.reload(false, cx);
-                                            })
-                                        },
-                                    ));
-                                }
-                                menu
-                            }),
                     ),
             )
             .child(
