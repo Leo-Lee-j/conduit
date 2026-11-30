@@ -1,113 +1,72 @@
 //! A retained settings destination. Forms may open dialogs above it.
 use super::*;
-use gpui_kit::base::motion::{Presence, Transition};
-
-const SETTINGS_MODAL_RADIUS_REM: f32 = 0.75;
 
 impl ConduitApp {
-    pub(in crate::app) fn render_settings_modal(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let viewport = window.viewport_size();
-        let margin = if viewport.width < px(700.) { 12. } else { 24. };
-        let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-        let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
-        let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
-        let motion = cx.theme().motion_tokens();
-        // Keep both directions inside the viewport, including compact windows.
-        let travel = motion
-            .distance_short
-            .to_pixels(window.rem_size())
-            .max(px(0.))
-            .min(px(margin));
+    pub(super) fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
         let presentation_id = self.settings_ui.presentation_id;
-        let sample = Presence::new(
-            (presentation_id, "settings-modal-presence"),
-            !self.settings_ui.closing,
-        )
-        .transition(Transition::new(motion.duration_normal).easing(motion.easing_enter.clone()))
-        .sample(window, cx);
-        if self.settings_ui.closing && !sample.should_render() {
-            let view = cx.entity().downgrade();
-            window.defer(cx, move |window, cx| {
-                let _ = view.update(cx, |app, cx| {
-                    if app.settings_ui.open
-                        && app.settings_ui.closing
-                        && app.settings_ui.presentation_id == presentation_id
-                    {
-                        app.finish_close_settings(window, cx);
-                    }
-                });
-            });
-        }
-        let visibility = sample.progress.clamp(0., 1.);
-        div()
-            .id("settings-modal-layer")
-            .debug_selector(|| "settings-modal-layer".into())
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .when(self.settings_ui.closing, |layer| {
-                layer
-                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
-                    .capture_key_down(|_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .capture_key_up(|_, _, cx| cx.stop_propagation())
-            })
-            .child(
-                div()
-                    .id("settings-modal-backdrop")
-                    .debug_selector(|| "settings-modal-backdrop".into())
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::rgba(0x00000080))
-                    .opacity(visibility)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if !window.has_active_dialog(cx) {
-                            this.close_settings(window, cx);
+        let initial_focus = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let Some(view) = view.upgrade() else {
+                return dialog;
+            };
+            let viewport = window.viewport_size();
+            let margin = if viewport.width < px(700.) { 12. } else { 24. };
+            let app = view.read(cx);
+            let scale = (app.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
+            let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
+            let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
+            if initial_focus.replace(false) {
+                let view = view.downgrade();
+                // Wait until this instance has a focus tree. A closing dialog
+                // can still own the retained editors during the first layout.
+                window.on_next_frame(move |window, cx| {
+                    let _ = view.update(cx, |app, cx| {
+                        if app.settings_ui.open
+                            && app.settings_ui.presentation_id == presentation_id
+                            && !app.has_settings_child_dialog(window, cx)
+                            && !app.settings_ui.focus.contains_focused(window, cx)
+                        {
+                            app.settings_ui
+                                .search
+                                .read(cx)
+                                .focus_handle(cx)
+                                .focus(window, cx);
                         }
-                    })),
-            )
-            .child(
-                v_flex()
-                    .id("settings-modal")
-                    .debug_selector(|| "settings-modal".into())
-                    .relative()
-                    .opacity(visibility)
-                    .top(-travel * (1. - visibility))
-                    .w(px(width))
-                    .h(px(height))
-                    .flex_shrink_0()
-                    .rounded(rems(SETTINGS_MODAL_RADIUS_REM))
-                    .border_1()
-                    .border_color(rgb(palette().border))
-                    .bg(rgb(palette().canvas))
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .occlude()
-                    .role(Role::Dialog)
-                    .aria_label(conduit::i18n::text_static("files.settings"))
-                    .child(self.render_settings_workspace(window, width - 2., cx)),
-            )
-            .when(self.settings_ui.closing, |layer| {
-                // Cover descendant hitboxes so scrolling cannot edit the exiting form.
-                layer.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
-                )
-            })
-            .into_any_element()
+                    });
+                });
+            }
+            let close = view.downgrade();
+            let body = view.downgrade();
+            dialog
+                .w(px(width))
+                .h(px(height))
+                .centered()
+                .p_0()
+                .overflow_hidden()
+                .close_button(false)
+                .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
+                // Enter activates settings controls; it must not confirm the whole dialog.
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, window, cx| {
+                    let _ = close.update(cx, |app, cx| {
+                        if app.settings_ui.presentation_id == presentation_id {
+                            app.finish_close_settings(window, cx);
+                        }
+                    });
+                })
+                .content(move |content, window, cx| {
+                    let workspace = body.update(cx, |app, cx| {
+                        // A previous instance may still be fading out after reopening.
+                        // Never mount the same live editors in both dialog instances.
+                        if app.settings_ui.presentation_id != presentation_id {
+                            return div().into_any_element();
+                        }
+                        app.render_settings_workspace(window, width - 2., cx)
+                    });
+                    content.size_full().min_h_0().p_0().children(workspace.ok())
+                })
+        });
     }
 
     pub(in crate::app) fn render_settings_workspace(
@@ -121,19 +80,19 @@ impl ConduitApp {
         let narrow = navigation_width == 0.;
         let previous_layout = self.settings_ui.layout_compact.replace(Some(narrow));
         if previous_layout.is_some_and(|previous| previous != narrow)
-            && window.has_active_dialog(cx)
+            && self.has_settings_child_dialog(window, cx)
         {
             self.settings_ui.restore_navigation_focus.set(true);
         }
         if self.settings_ui.restore_navigation_focus.get()
-            && !window.has_active_dialog(cx)
+            && !self.has_settings_child_dialog(window, cx)
             && window.focused(cx).is_some()
         {
             self.settings_ui.restore_navigation_focus.set(false);
         }
         if self.settings_ui.restore_navigation_focus.get()
             && self.settings_ui.open
-            && !window.has_active_dialog(cx)
+            && !self.has_settings_child_dialog(window, cx)
             && window.focused(cx).is_none()
         {
             self.settings_ui.restore_navigation_focus.set(false);
@@ -141,7 +100,7 @@ impl ConduitApp {
             window.on_next_frame(move |window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if this.settings_ui.open
-                        && !window.has_active_dialog(cx)
+                        && !this.has_settings_child_dialog(window, cx)
                         && window.focused(cx).is_none()
                     {
                         this.settings_ui
@@ -155,7 +114,7 @@ impl ConduitApp {
         }
         if (previous_layout.is_some_and(|previous| previous != narrow)
             || (self.settings_ui.page == 1 && self.settings_ui.appearance_modified_only))
-            && !window.has_active_dialog(cx)
+            && !self.has_settings_child_dialog(window, cx)
             && self.settings_ui.focus.contains_focused(window, cx)
             && let Some(previous_focus) = window.focused(cx)
         {
@@ -166,7 +125,7 @@ impl ConduitApp {
             window.on_next_frame(move |window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if this.settings_ui.open
-                        && !window.has_active_dialog(cx)
+                        && !this.has_settings_child_dialog(window, cx)
                         && previous_focus.is_focused(window)
                         && !this.settings_ui.focus.contains_focused(window, cx)
                     {
@@ -235,12 +194,12 @@ impl ConduitApp {
                     ),
             )
             .child(self.settings_body(window, navigation_width, available_width, cx.entity(), cx))
-            .child(self.settings_save_status(window))
+            .child(self.settings_save_status(cx))
             .on_action(cx.listener(|this, _: &OpenSettingsShortcut, window, cx| {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSettingsSearch, window, cx| {
-                if !this.settings_ui.closing && !window.has_active_dialog(cx) {
+                if this.settings_ui.open && !this.has_settings_child_dialog(window, cx) {
                     this.settings_ui
                         .search
                         .read(cx)
@@ -249,7 +208,7 @@ impl ConduitApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &LeaveSettings, window, cx| {
-                if !window.has_active_dialog(cx) {
+                if !this.has_settings_child_dialog(window, cx) {
                     this.settings_escape(window, cx);
                 }
             }))
@@ -331,7 +290,7 @@ impl ConduitApp {
     }
 
     fn settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_ui.closing {
+        if !self.settings_ui.open {
             return;
         }
         if self.settings_ui.search.read(cx).value().is_empty() {
@@ -368,7 +327,7 @@ impl ConduitApp {
         }
     }
 
-    fn settings_save_status(&self, window: &Window) -> AnyElement {
+    fn settings_save_status(&self, cx: &App) -> AnyElement {
         let disabled = !self.writable || self.closing;
         let (icon, color, message) = if let Some(error) = &self.persistence.error {
             (
@@ -411,9 +370,7 @@ impl ConduitApp {
             .border_t_1()
             .border_color(rgb(palette().border))
             // Match the inner edge of the modal's one-pixel border.
-            .rounded_b(
-                (rems(SETTINGS_MODAL_RADIUS_REM).to_pixels(window.rem_size()) - px(1.)).max(px(0.)),
-            )
+            .rounded_b((cx.theme().radius_lg - px(1.)).max(px(0.)))
             .bg(chrome_background(palette().canvas))
             .text_size(ui_text_size(12.))
             .child(Icon::new(icon).small().text_color(rgb(color)))

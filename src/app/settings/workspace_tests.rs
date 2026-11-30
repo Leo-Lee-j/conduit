@@ -1,5 +1,6 @@
 use super::{ConduitApp, Store};
 use gpui_kit::Focusable as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext,
     VisualTestContext, point, px, size,
@@ -83,7 +84,6 @@ fn settings_workspace_native_snapshots() {
                             app.connection_settings.path_help = label == "engines-advanced";
                             app.connection_settings.service_detail_open = label == "services-detail";
                             app.connection_settings.service_selection = Some((crate::domain::Provider::Claude, crate::providers::ModelChannel::Provider("visual-local".into())));
-                            app.settings_ui.open = true;
                             app.settings_ui.page = page;
                             app.settings_ui.naming_expanded = label == "sessions-naming";
                             app.settings_ui.git_expanded = label == "git-generation";
@@ -115,6 +115,7 @@ fn settings_workspace_native_snapshots() {
                         });
                         let root = cx.new(|cx| gpui_kit::component::Root::new(app.clone(), window, cx));
                         window.defer(cx, move |window, cx| {
+                            app.update(cx, |app, cx| app.open_settings(window, cx));
                             match label {
                                 "service-editor" | "service-new" => app.update(cx, |app, cx| {
                                     let provider = (label == "service-editor").then(|| app.store.providers[0].clone());
@@ -170,10 +171,22 @@ fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut Tes
             app.open_settings(window, cx);
         });
     });
+    draw(cx);
+    cx.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .settings_ui
+                .search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "immediately reopening settings restores search focus after layout"
+        );
+    });
     for (width, height) in [(1600., 900.), (850., 500.), (640., 720.)] {
         cx.simulate_resize(size(px(width), px(height)));
         draw(cx);
-        let modal = cx.debug_bounds("settings-modal").unwrap();
+        let modal = cx.debug_bounds("dialog-0").unwrap();
         assert!(modal.size.width <= px(1000.));
         assert!(modal.size.height <= px(680.));
         assert!(modal.left() >= px(12.) && modal.top() >= px(12.));
@@ -214,7 +227,7 @@ fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut Tes
     draw(cx);
     assert!(app.read_with(cx, |app, _| app.settings_ui.open));
     // Backdrop dismissal restores the original input, including after repeated opening.
-    let outside = point(px(4.), px(4.));
+    let outside = point(px(4.), px(40.));
     cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -227,11 +240,13 @@ fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut Tes
     draw(cx);
     cx.simulate_keystrokes("escape");
     draw(cx);
-    assert!(cx.debug_bounds("settings-modal").is_none());
+    assert!(cx.debug_bounds("dialog-0").is_none());
 }
 
 #[gpui_kit::test]
-fn settings_exit_retains_focus_and_reopening_cancels_dismissal(cx: &mut TestAppContext) {
+fn settings_component_dialog_closes_and_reopens_without_losing_the_workbench(
+    cx: &mut TestAppContext,
+) {
     fn frame(cx: &mut VisualTestContext) {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -247,73 +262,53 @@ fn settings_exit_retains_focus_and_reopening_cancels_dismissal(cx: &mut TestAppC
                 input.focus_handle(cx).focus(window, cx);
             });
             app.open_settings(window, cx);
-            app.settings_ui.search.update(cx, |input, cx| {
-                input.set_value("settings", window, cx);
-            });
         });
     });
     frame(cx);
-    let resting_top = cx.debug_bounds("settings-modal").unwrap().top();
     let duration = cx.update(|_, cx| {
         cx.set_reduce_motion(false);
         gpui_kit::component::ActiveTheme::theme(cx)
             .motion_tokens()
             .duration_normal
     });
+    frame(cx);
     let close = cx.debug_bounds("settings-close").unwrap().center();
     cx.simulate_mouse_down(close, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(close, MouseButton::Left, Modifiers::default());
     frame(cx);
     cx.update(|window, cx| {
+        assert_eq!(window.active_dialog_count(cx), 0);
         app.read_with(cx, |app, cx| {
-            assert!(
-                app.settings_ui.open && app.settings_ui.closing,
-                "exit state: open={}, closing={}, reduce_motion={}",
-                app.settings_ui.open,
-                app.settings_ui.closing,
-                cx.reduce_motion()
-            );
-            assert!(app.settings_ui.focus.contains_focused(window, cx));
-            assert!(!app.input.read(cx).focus_handle(cx).is_focused(window));
-            assert_eq!(app.settings_ui.search.read(cx).value(), "settings");
+            assert!(!app.settings_ui.open);
+            assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(app.input.read(cx).value(), "retained draft");
         });
-    });
-    // A repeated dismissal must not restart the exit or clear the visible form.
-    cx.update(|window, cx| app.update(cx, |app, cx| app.close_settings(window, cx)));
-    cx.simulate_keystrokes("escape");
-    cx.background_executor.advance_clock(duration / 2);
-    frame(cx);
-    let exiting_top = cx.debug_bounds("settings-modal").unwrap().top();
-    assert!(exiting_top < resting_top);
-    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
-    frame(cx);
-    assert_eq!(
-        cx.debug_bounds("settings-modal").unwrap().top(),
-        exiting_top
-    );
-    cx.background_executor.advance_clock(duration);
-    frame(cx);
-    cx.update(|window, cx| {
-        app.read_with(cx, |app, cx| {
-            assert!(app.settings_ui.open && !app.settings_ui.closing);
-            assert_eq!(app.settings_ui.search.read(cx).value(), "settings");
-            assert!(
-                app.settings_ui
-                    .search
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-            );
+        // A duplicate close cannot dismiss a later dialog or restart the exit.
+        app.update(cx, |app, cx| {
+            app.close_settings(window, cx);
+            app.open_settings(window, cx);
+            app.settings_ui
+                .search
+                .update(cx, |input, cx| input.set_value("settings", window, cx));
         });
+        assert_eq!(window.active_dialog_count(cx), 1);
     });
-    // Backdrop close completes before restoring the original workbench focus.
+    frame(cx);
+    cx.background_executor
+        .advance_clock(duration + std::time::Duration::from_millis(1));
+    frame(cx);
+    frame(cx);
+    app.read_with(cx, |app, cx| {
+        assert!(app.settings_ui.open);
+        assert_eq!(app.settings_ui.search.read(cx).value(), "settings");
+    });
     cx.simulate_mouse_down(
-        point(px(4.), px(4.)),
+        point(px(4.), px(40.)),
         MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_mouse_up(
-        point(px(4.), px(4.)),
+        point(px(4.), px(40.)),
         MouseButton::Left,
         Modifiers::default(),
     );
@@ -322,16 +317,16 @@ fn settings_exit_retains_focus_and_reopening_cancels_dismissal(cx: &mut TestAppC
         .advance_clock(duration + std::time::Duration::from_millis(1));
     frame(cx);
     frame(cx);
-    assert!(cx.debug_bounds("settings-modal").is_none());
     cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
         app.read_with(cx, |app, cx| {
-            assert!(!app.settings_ui.open && !app.settings_ui.closing);
+            assert!(!app.settings_ui.open);
             assert!(app.settings_ui.search.read(cx).value().is_empty());
             assert_eq!(app.input.read(cx).value(), "retained draft");
             assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
         });
     });
-    // A zero-duration theme keeps immediate close, even with reduced motion off.
+    // The component also handles immediate close with a zero-duration theme.
     cx.update(|window, cx| {
         gpui_kit::component::Theme::update(cx, |theme| {
             theme.motion.duration_normal = std::time::Duration::ZERO;
@@ -339,7 +334,7 @@ fn settings_exit_retains_focus_and_reopening_cancels_dismissal(cx: &mut TestAppC
         app.update(cx, |app, cx| {
             app.open_settings(window, cx);
             app.close_settings(window, cx);
-            assert!(!app.settings_ui.open && !app.settings_ui.closing);
+            assert!(!app.settings_ui.open);
             assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
         });
     });
@@ -1035,7 +1030,7 @@ fn imported_service_edit_opens_locally_without_ccs_and_cancel_preserves_import(
     cx.simulate_keystrokes("escape");
     draw(cx);
     cx.update(|window, cx| {
-        assert!(!window.has_active_dialog(cx));
+        assert_eq!(window.active_dialog_count(cx), 1);
         app.update(cx, |app, _| {
             assert!(matches!(
                 app.store.providers[0].source,

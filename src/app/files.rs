@@ -513,13 +513,7 @@ impl ConduitApp {
             self.github_ui.active = None;
         }
         if !matches!(tab, DocumentTab::Settings) && self.settings_ui.open {
-            self.settings_ui.open = false;
-            self.settings_ui.focus_before_open = None;
-            self.extensions_ui.probe = None;
-            self.extensions_ui.cancel_mcp_detection();
-            self.settings_ui
-                .search
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.close_settings(window, cx);
         }
         // A reference tab may be selected directly from the sidebar while a
         // full-page document covers Main. Restore Main before revealing it.

@@ -595,18 +595,10 @@ impl ConduitApp {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+        if self.has_settings_child_dialog(window, cx) {
             return;
         }
         if self.settings_ui.open {
-            // Reverse an unfinished exit without losing the original return focus.
-            if self.settings_ui.closing {
-                self.settings_ui.closing = false;
-                if matches!(self.settings_ui.page, 4 | 9) {
-                    self.ensure_extensions(window, cx, false);
-                }
-                cx.notify();
-            }
             self.settings_ui
                 .search
                 .read(cx)
@@ -614,12 +606,10 @@ impl ConduitApp {
                 .focus(window, cx);
             return;
         }
-        self.settings_ui.focus_before_open = window.focused(cx).map(|focus| focus.downgrade());
         self.settings_ui.open = true;
-        self.settings_ui.closing = false;
         self.settings_ui.presentation_id = self.settings_ui.presentation_id.wrapping_add(1);
-        TextSelection::clear(window, cx);
         self.double_shift.cancel();
+        self.open_settings_dialog(window, cx);
         self.settings_ui
             .search
             .read(cx)
@@ -633,36 +623,29 @@ impl ConduitApp {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settings_ui.open || self.settings_ui.closing {
+        if !self.settings_ui.open {
             return;
         }
-        self.settings_ui.closing = true;
-        self.extensions_ui.probe = None;
-        self.extensions_ui.cancel_mcp_detection();
-        if cx.reduce_motion() || cx.theme().motion_tokens().duration_normal.is_zero() {
-            self.finish_close_settings(window, cx);
-            return;
-        }
-        // Retain the focus trap and visible content until the exit finishes.
-        self.settings_ui.focus.focus(window, cx);
-        cx.notify();
+        window.close_all_dialogs(cx);
+        self.finish_close_settings(window, cx);
+    }
+
+    /// Settings occupies the bottom of the standard dialog stack.
+    fn has_settings_child_dialog(&self, window: &mut Window, cx: &mut App) -> bool {
+        window.active_dialog_count(cx) > usize::from(self.settings_ui.open)
     }
 
     fn finish_close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let return_focus = self.settings_ui.focus_before_open.take();
         self.settings_ui.open = false;
-        self.settings_ui.closing = false;
         self.settings_ui.restore_navigation_focus.set(false);
         self.extensions_ui.probe = None;
         self.extensions_ui.cancel_mcp_detection();
         self.settings_ui
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        // The workbench stays mounted beneath settings, including its selected
-        // document, split panes and drafts. Only restore keyboard focus.
-        if let Some(focus) = return_focus.and_then(|focus| focus.upgrade()) {
-            focus.focus(window, cx);
-        } else {
+        // Root restores the trigger when it survives. A startup opening may
+        // have no trigger, so keep workbench shortcuts reachable in that case.
+        if window.focused(cx).is_none() {
             self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
         cx.notify();

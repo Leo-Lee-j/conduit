@@ -690,10 +690,7 @@ impl Render for ConduitApp {
                 )
             })
             .child(title_bar)
-            .child(main_area)
-            .when(self.settings_ui.open, |view| {
-                view.child(self.render_settings_modal(window, cx))
-            });
+            .child(main_area);
         if self.store.ui.performance_monitor {
             self.performance.update(cx, |monitor, _| {
                 monitor.record_render(render_started.elapsed());

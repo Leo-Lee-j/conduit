@@ -108,6 +108,9 @@ pub trait WindowExt: Sized {
     /// accepts no input and will unmount when the transition finishes.
     fn has_active_dialog(&mut self, cx: &mut App) -> bool;
 
+    /// The number of open dialogs, excluding those playing their exit transition.
+    fn active_dialog_count(&mut self, cx: &mut App) -> usize;
+
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
 
@@ -194,10 +197,16 @@ impl WindowExt for Window {
 
     #[inline]
     fn has_active_dialog(&mut self, cx: &mut App) -> bool {
+        self.active_dialog_count(cx) != 0
+    }
+
+    #[inline]
+    fn active_dialog_count(&mut self, cx: &mut App) -> usize {
         WindowState::read(self, cx)
             .active_dialogs
             .iter()
-            .any(|dialog| !dialog.closing)
+            .filter(|dialog| !dialog.closing)
+            .count()
     }
 
     #[inline]

@@ -2,12 +2,10 @@
 use super::*;
 
 pub(in crate::app) struct SettingsUi {
-    /// Keep mounted and modal until the exit animation finishes.
+    /// The component dialog owns its backdrop, animation, and return focus.
     pub open: bool,
-    pub closing: bool,
     pub presentation_id: usize,
     pub focus: FocusHandle,
-    pub focus_before_open: Option<gpui_kit::WeakFocusHandle>,
     /// Legacy numeric identities are retained for direct entry points and extensions.
     pub page: usize,
     pub group: Option<usize>,

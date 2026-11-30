@@ -198,7 +198,7 @@ fn close_clean_dialog(cx: &mut VisualTestContext) {
     // Use real keyboard cancellation, including ProviderEditor's dirty guard.
     cx.simulate_keystrokes("escape");
     draw(cx);
-    cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 1));
     // Complete any real exit/deferred focus restoration before testing Tab.
     cx.background_executor.advance_clock(Duration::from_secs(1));
     draw(cx);

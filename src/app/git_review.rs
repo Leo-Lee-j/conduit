@@ -800,7 +800,7 @@ impl ConduitApp {
         self.input
             .update(cx, |input, cx| input.set_value(next.clone(), window, cx));
         self.drafts.insert(id, next);
-        self.settings_ui.open = false;
+        self.close_settings(window, cx);
         self.persist();
         self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();

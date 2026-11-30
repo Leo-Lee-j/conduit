@@ -12,6 +12,8 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/component/src/window_ext.rs`: exposes the active dialog count so a
+  settings dialog can distinguish itself from a nested editor or confirmation.
 - `crates/base/src/text/style.rs`: optional quote/list/list-item refinements,
   list indentation, body-column text refinements, and a shared per-URL link
   decoration and SVG icon resolvers. Defaults retain upstream behavior.

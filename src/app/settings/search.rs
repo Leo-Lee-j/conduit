@@ -501,7 +501,7 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.settings_ui.open || window.has_active_dialog(cx) {
+        if !self.settings_ui.open || self.has_settings_child_dialog(window, cx) {
             return;
         }
         let input = self.settings_ui.search.read(cx);

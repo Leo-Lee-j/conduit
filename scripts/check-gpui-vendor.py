@@ -26,6 +26,7 @@ PATCHED = {
     "crates/component/src/tab/tab.rs",
     "crates/component/src/highlighter/mod.rs",
     "crates/component/src/highlighter/syntect_backend.rs",
+    "crates/component/src/window_ext.rs",
 }
 
 

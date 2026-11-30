@@ -288,7 +288,7 @@ impl ConduitApp {
             input.set_value(prompt.to_owned(), window, cx)
         });
         self.drafts.insert(id, prompt.to_owned());
-        self.settings_ui.open = false;
+        self.close_settings(window, cx);
         self.persist();
         cx.notify();
         Ok(id)

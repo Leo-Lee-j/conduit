@@ -1010,12 +1010,16 @@ impl ConduitApp {
                 }
             }
             Some(Target::Settings) => {
-                window.close_all_dialogs(cx);
+                while window.active_dialog_count(cx) > usize::from(self.settings_ui.open) {
+                    window.close_dialog(cx);
+                }
                 self.open_settings(window, cx);
                 true
             }
             Some(Target::Updates) => {
-                window.close_all_dialogs(cx);
+                while window.active_dialog_count(cx) > usize::from(self.settings_ui.open) {
+                    window.close_dialog(cx);
+                }
                 self.open_about_dialog(window, cx);
                 true
             }

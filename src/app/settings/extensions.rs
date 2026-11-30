@@ -243,7 +243,7 @@ impl ConduitApp {
         cx: &mut Context<Self>,
         refresh: bool,
     ) {
-        if self.closing || self.settings_ui.closing {
+        if self.closing || !self.settings_ui.open {
             return;
         }
         if !self.extensions_ui.initialized {
@@ -296,11 +296,7 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn poll_extensions(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing
-            || self.settings_ui.closing
-            || !self.settings_ui.open
-            || !matches!(self.settings_ui.page, 4 | 9)
-        {
+        if self.closing || !self.settings_ui.open || !matches!(self.settings_ui.page, 4 | 9) {
             for state in &mut self.extensions_ui.discovery {
                 state.cancel();
             }
@@ -398,7 +394,6 @@ impl ConduitApp {
 
     fn detect_mcp_tools(&mut self, cx: &mut Context<Self>) {
         if self.closing
-            || self.settings_ui.closing
             || !self.settings_ui.open
             || self.settings_ui.page != 9
             || self.extensions_ui.probe.is_some()
