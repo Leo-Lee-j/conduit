@@ -2148,14 +2148,24 @@ impl ConduitApp {
         }
         match result {
             Ok(snapshot) => {
-                if let Some(selected) = self.git.selected_files.get_mut(&path) {
-                    selected.retain(|p| {
+                let selected = self
+                    .git
+                    .selected_files
+                    .entry(path.clone())
+                    .or_insert_with(|| {
                         snapshot
                             .files
                             .iter()
-                            .any(|f| f.path == *p && (f.staged() || f.unstaged() || f.untracked()))
+                            .filter(|file| GitChangeGroup::Changes.contains(file))
+                            .map(|file| file.path.clone())
+                            .collect()
                     });
-                }
+                selected.retain(|p| {
+                    snapshot
+                        .files
+                        .iter()
+                        .any(|f| f.path == *p && (f.staged() || f.unstaged() || f.untracked()))
+                });
                 self.refresh_diff_documents(&path, &snapshot, window, cx);
                 self.update_tree_git_status(&path, &snapshot);
                 self.git

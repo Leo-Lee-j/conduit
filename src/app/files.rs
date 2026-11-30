@@ -4227,6 +4227,10 @@ mod git_navigation_tests {
                 assert_eq!(snapshot.staged_count(), 0);
                 assert_eq!(snapshot.unstaged_count(), 2);
                 assert_eq!(snapshot.untracked_count(), 1);
+                assert_eq!(a.git.selected_files[&repo.0].len(), 2);
+                assert!(a.git.selected_files[&repo.0].contains("src/main.rs"));
+                assert!(a.git.selected_files[&repo.0].contains("added.txt"));
+                assert!(!a.git.selected_files[&repo.0].contains("new file.txt"));
                 assert!(a.git.auto_stage_after_refresh);
                 // Resume the pending request without requesting another snapshot.
                 a.writable = true;
@@ -4327,10 +4331,17 @@ mod git_navigation_tests {
                 a.git.drafts[&repo.0]
                     .input
                     .update(cx, |input, cx| input.set_value("only main", window, cx));
+                assert_eq!(a.git.selected_files[&repo.0].len(), 2);
+                assert!(a.git.selected_files[&repo.0].contains("src/main.rs"));
+                assert!(a.git.selected_files[&repo.0].contains("new file.txt"));
                 cx.notify();
             })
         });
         draw(cx);
+        click(cx, "git-select-group-Changes");
+        cx.update(|_, cx| app.update(cx, |a, cx| a.refresh_git(cx)));
+        wait_git(cx, &app);
+        assert!(cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].is_empty()));
         click(cx, "git-commit");
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
         assert!(cx.debug_bounds("git-stage-all").is_none());
