@@ -1,6 +1,7 @@
 //! One unsent follow-up per conversation; never injected into an active turn.
 
 use super::*;
+use gpui_kit::component::{shimmer::ShimmerText, tag::Tag};
 
 pub(super) use crate::store::QueuedMessage;
 
@@ -300,31 +301,59 @@ impl ConduitApp {
                 .current_files()
                 .is_none_or(|files| files.references.is_empty());
         let can_send = enabled && !saving && !self.session_busy(id);
+        let colors = palette();
+        let accent = if paused {
+            colors.warning_text
+        } else {
+            colors.focus
+        };
+        let tinted_surface = |alpha| {
+            let mut tint = rgb(accent);
+            tint.a = alpha;
+            rgb(colors.surface).blend(tint)
+        };
+        let status = if saving {
+            conduit::i18n::text_static("queue.saving")
+        } else if paused {
+            conduit::i18n::text_static("queue.queued_paused")
+        } else {
+            conduit::i18n::text_static("queue.queued")
+        };
         Some(
             v_flex()
                 .id("queued-message")
                 .debug_selector(|| "queued-message".into())
                 .px(px(chat::CHAT_CARD_INSET_X))
-                .py(px(chat::CHAT_CARD_INSET_Y))
+                .py(px(chat::CHAT_CARD_INSET_Y - 1.))
                 .gap_1()
                 .rounded(px(10.))
-                .bg(rgb(palette().surface_strong))
+                .border_1()
+                .border_dashed()
+                .border_color(tinted_surface(0.55))
+                .bg(tinted_surface(0.14))
                 .min_w_0()
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
                         .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(palette().text))
-                                .child(if saving {
-                                    conduit::i18n::text_static("queue.saving")
-                                } else if paused {
-                                    conduit::i18n::text_static("queue.queued_paused")
-                                } else {
-                                    conduit::i18n::text_static("queue.queued")
-                                }),
+                            Tag::custom(
+                                tinted_surface(0.24).into(),
+                                rgb(colors.text).into(),
+                                tinted_surface(0.55).into(),
+                            )
+                            .small()
+                            .rounded(px(5.))
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .child(if paused && !saving {
+                                div().child(status).into_any_element()
+                            } else {
+                                ShimmerText::new(status)
+                                    .id(("queued-message-status", id))
+                                    .duration(Duration::from_secs(3))
+                                    .into_any_element()
+                            }),
                         )
                         .child(
                             div()
