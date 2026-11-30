@@ -167,7 +167,6 @@ impl GitLogView {
         git_branches::BranchMenuHost {
             workspace: self.workspace.clone().unwrap_or_default(),
             interaction: self.interaction.clone(),
-            popover: None,
         }
     }
 
@@ -353,8 +352,9 @@ impl GitLogView {
         };
         let host = self.host();
         app.update(cx, |_, cx| {
-            host.open_simple_form(
+            git_branches::open_form(
                 cx.entity(),
+                host.workspace,
                 repository,
                 request,
                 git_branches::FormKind::Create,

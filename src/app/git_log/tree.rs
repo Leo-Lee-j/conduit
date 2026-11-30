@@ -197,8 +197,6 @@ impl GitLogView {
         let reference = branch.full_ref.clone();
         let star_ref = reference.clone();
         let host = self.host();
-        let bounds_host = host.clone();
-        let bounds_ref = reference.clone();
         let button_host = host.clone();
         let button_info = branch.clone();
         let button_app = app.clone();
@@ -239,9 +237,6 @@ impl GitLogView {
                 row.bg(rgb(palette().surface_hover))
             })
             .hover(|row| row.bg(rgb(palette().surface_hover)))
-            .on_prepaint(move |bounds, _, cx| {
-                bounds_host.record_branch_bounds(bounds_ref.clone(), bounds, cx)
-            })
             .on_click(
                 cx.listener(move |this, _, _, cx| this.select_ref(Some(reference.clone()), cx)),
             )
@@ -269,17 +264,17 @@ impl GitLogView {
                 })),
             )
             .child(
-                div()
+                h_flex()
                     .id(("git-branch-name", index))
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .items_center()
                     .text_size(ui_text_size(12.))
                     .when(current, |row| row.font_semibold())
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
                     })
-                    .child(caption),
+                    .child(div().min_w_0().truncate().child(caption)),
             )
             .when_some(incoming, |row, (count, tooltip)| {
                 row.child(
@@ -364,8 +359,6 @@ impl GitLogView {
     }
 
     fn render_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let host = self.host();
-        let outside = host.clone();
         let favorites = self.favorite_refs(cx);
         let search = self.branch_search.read(cx).value().to_lowercase();
         let searching = !search.is_empty();
@@ -409,8 +402,6 @@ impl GitLogView {
                 .on_click(cx.listener(|this, _, _, cx| this.select_ref(None, cx))),
         );
         if let Some(repository) = &self.repository {
-            let bounds_host = host.clone();
-            let current_ref = repository.context.current_ref.clone();
             list = list.child(
                 h_flex()
                     .id("git-log-head")
@@ -436,12 +427,6 @@ impl GitLogView {
                             conduit::i18n::text_static("git_log.tree.current_branch")
                         }
                     )))
-                    .on_prepaint(move |bounds, _, cx| {
-                        bounds_host.record_branch_bounds("HEAD".into(), bounds, cx);
-                        if let Some(reference) = &current_ref {
-                            bounds_host.record_branch_bounds(reference.clone(), bounds, cx);
-                        }
-                    })
                     .on_click(
                         cx.listener(|this, _, _, cx| this.select_ref(Some("HEAD".into()), cx)),
                     ),
@@ -597,9 +582,6 @@ impl GitLogView {
             .min_h_0()
             .id("git-branch-navigation")
             .debug_selector(|| "git-branch-navigation".into())
-            .on_mouse_down_out(move |event, window, cx| {
-                outside.dismiss_unless_menu_open(event.position, window, cx)
-            })
             .child(
                 sidebar::navigation_header()
                     .debug_selector(|| "git-branch-header".into())
@@ -632,7 +614,6 @@ impl GitLogView {
             )
             .children(integration)
             .child(list)
-            .children(host.side_form(cx))
             .into_any_element()
     }
 }

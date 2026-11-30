@@ -68,6 +68,17 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);
 }
+fn assert_branch_dialog_centered(cx: &mut VisualTestContext) {
+    let dialog = cx.debug_bounds("dialog-0").expect("native branch dialog");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let center = dialog.center();
+    assert!(
+        f32::from(center.x - viewport.width / 2.).abs() <= 2.
+            && f32::from(center.y - viewport.height / 2.).abs() <= 2.,
+        "branch dialog {dialog:?} must be centered in {viewport:?}"
+    );
+    assert!(dialog.size.width <= px(320.));
+}
 fn assert_commit_visible(cx: &mut VisualTestContext) {
     let panel = cx.debug_bounds("git-log-panel").unwrap();
     let row = cx
@@ -584,10 +595,51 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
     draw(cx);
     click(cx, "git-log-new-branch");
     assert!(cx.debug_bounds("branch-form").is_some());
+    assert_branch_dialog_centered(cx);
+    // The dialog stays centered after resizing and as validation changes its height.
+    cx.simulate_resize(size(px(850.), px(500.)));
+    draw(cx);
+    assert_branch_dialog_centered(cx);
+    cx.simulate_resize(size(px(1400.), px(1000.)));
+    draw(cx);
+    // The dialog owns initial input focus and keeps invalid submissions open.
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form-error").is_some());
+    assert_branch_dialog_centered(cx);
+    cx.simulate_input("draft-branch");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form-error").is_none());
     cx.simulate_keystrokes("escape");
     draw(cx);
     draw(cx);
     assert!(cx.debug_bounds("branch-form").is_none());
+    click(cx, "git-log-new-branch");
+    assert!(cx.debug_bounds("branch-form").is_some());
+    click(cx, "branch-form-cancel");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_none());
+    click(cx, "git-log-new-branch");
+    // Clicking the backdrop dismisses the dialog without activating the filter below.
+    click(cx, "git-log-all-branches");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_none());
+    manager.update(cx, |view, _| {
+        assert_eq!(view.query.reference.as_deref(), Some("refs/heads/feat/a"));
+    });
+    assert!(repo.git(&["branch", "--list", "draft-branch"]).is_empty());
+    // The row menu opens the same component while retaining its source branch.
+    click(cx, "git-branch-actions-1");
+    cx.simulate_keystrokes("down down enter");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_some());
+    assert_branch_dialog_centered(cx);
+    cx.simulate_input("row-draft");
+    click(cx, "branch-form-cancel");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_none());
+    assert!(repo.git(&["branch", "--list", "row-draft"]).is_empty());
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.writable = false;

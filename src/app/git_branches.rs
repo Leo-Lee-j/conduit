@@ -1,14 +1,10 @@
 //! Context menus, branch forms and persistent integration recovery controls.
 use super::*;
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{checkbox::Checkbox, dialog::DialogEntrance, menu::PopupMenu};
 
 pub(super) struct BranchMenuInteraction {
     menu: Option<WeakEntity<PopupMenu>>,
     pub(super) menu_ref: Option<String>,
-    form: Option<Entity<BranchForm>>,
-    form_ref: Option<String>,
-    form_bounds: Option<Bounds<Pixels>>,
-    branch_bounds: HashMap<String, Bounds<Pixels>>,
     pub(super) local_expanded: bool,
     pub(super) remote_expanded: bool,
 }
@@ -18,10 +14,6 @@ impl Default for BranchMenuInteraction {
         Self {
             menu: None,
             menu_ref: None,
-            form: None,
-            form_ref: None,
-            form_bounds: None,
-            branch_bounds: HashMap::new(),
             local_expanded: true,
             remote_expanded: false,
         }
@@ -32,135 +24,26 @@ impl Default for BranchMenuInteraction {
 pub(super) struct BranchMenuHost {
     pub(super) workspace: PathBuf,
     pub(super) interaction: Entity<BranchMenuInteraction>,
-    pub(super) popover: Option<WeakEntity<gpui_kit::component::popover::PopoverState>>,
 }
 
 impl BranchMenuHost {
-    pub(super) fn dismiss_unless_menu_open(
-        &self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if self
-            .interaction
-            .read(cx)
-            .form_bounds
-            .is_some_and(|bounds| bounds.contains(&position))
-        {
-            return;
-        }
-        if self
-            .interaction
-            .read(cx)
-            .menu
-            .as_ref()
-            .and_then(WeakEntity::upgrade)
-            .is_none()
-        {
-            self.interaction.update(cx, |state, cx| {
-                state.form = None;
-                state.form_bounds = None;
-                cx.notify();
-            });
-            if let Some(popover) = self.popover.as_ref().and_then(WeakEntity::upgrade) {
-                popover.update(cx, |state, cx| state.dismiss(window, cx));
-            }
-            window.refresh();
-        }
-    }
-
-    pub(super) fn record_branch_bounds(
-        &self,
-        full_ref: String,
-        bounds: Bounds<Pixels>,
-        cx: &mut App,
-    ) {
-        self.interaction.update(cx, |state, _| {
-            state.branch_bounds.insert(full_ref, bounds);
-        });
-    }
-
-    pub(super) fn side_form(&self, cx: &App) -> Option<AnyElement> {
-        let state = self.interaction.read(cx);
-        let form = state.form.clone()?;
-        let bounds = *state.branch_bounds.get(state.form_ref.as_ref()?)?;
-        Some(
-            deferred(
-                gpui_kit::base::Positioner::side(bounds)
-                    .placement(gpui_kit::base::Placement::Right)
-                    .align(gpui_kit::base::Align::Start)
-                    .offset(px(8.))
-                    .margin(px(8.))
-                    .occlude()
-                    .child(form),
-            )
-            .with_priority(gpui_kit::base::POPUP_PRIORITY + 2)
-            .into_any_element(),
-        )
-    }
-
-    pub(super) fn open_simple_form(
-        &self,
-        app: Entity<ConduitApp>,
-        repository: git::Repository,
-        request: git::BranchRequest,
-        kind: FormKind,
-        window: &mut Window,
-        cx: &mut Context<ConduitApp>,
-    ) {
-        let full_ref = request
-            .selected
-            .as_ref()
-            .map(|b| b.full_ref.clone())
-            .unwrap_or_else(|| "HEAD".into());
-        let (_, form) = make_form(
-            app,
-            self.workspace.clone(),
-            repository,
-            request,
-            kind,
-            window,
-            cx,
-        );
-        form.update(cx, |form, _| {
-            form.popup_host = Some((self.interaction.downgrade(), self.popover.clone()));
-        });
-        self.interaction.update(cx, |state, cx| {
-            state.form = Some(form.clone());
-            state.form_ref = Some(full_ref);
-            state.form_bounds = None;
-            cx.notify();
-        });
-        window.refresh();
-    }
-
     fn attach(&self, full_ref: String, window: &mut Window, cx: &mut Context<PopupMenu>) {
         let menu = cx.entity().downgrade();
         self.interaction.update(cx, |state, cx| {
             state.menu = Some(menu.clone());
             state.menu_ref = Some(full_ref);
-            state.form = None;
-            state.form_bounds = None;
             cx.notify();
         });
         let host = self.clone();
         window
             .subscribe(&cx.entity(), cx, move |_, _: &DismissEvent, window, cx| {
-                let dismiss_parent = host.interaction.update(cx, |state, cx| {
+                host.interaction.update(cx, |state, cx| {
                     if state.menu.as_ref() == Some(&menu) {
                         state.menu = None;
                         state.menu_ref = None;
                         cx.notify();
-                        return state.form.is_none();
                     }
-                    false
                 });
-                if dismiss_parent
-                    && let Some(popover) = host.popover.as_ref().and_then(WeakEntity::upgrade)
-                {
-                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                }
                 window.refresh();
             })
             .detach();
@@ -476,7 +359,6 @@ pub(super) fn branch_menu(
         ));
     }
     for (label, action, reason) in entries {
-        let form_host = host.clone();
         let view = app.clone();
         let branch = selected.clone();
         let path = workspace.clone();
@@ -517,14 +399,6 @@ pub(super) fn branch_menu(
                                 cx,
                             );
                         }
-                        MenuAction::Form(FormKind::Create) => form_host.open_simple_form(
-                            cx.entity(),
-                            snapshot.clone(),
-                            request,
-                            FormKind::Create,
-                            window,
-                            cx,
-                        ),
                         MenuAction::Form(kind) => open_form(
                             cx.entity(),
                             path.clone(),
@@ -628,7 +502,6 @@ pub(super) fn branch_menu(
                 },
             ),
         ] {
-            let form_host = host.clone();
             let view = app.clone();
             let path = workspace.clone();
             let snapshot = repository.clone();
@@ -653,26 +526,15 @@ pub(super) fn branch_menu(
                             selected: Some(branch.clone()),
                             action: git::BranchAction::Checkout,
                         };
-                        if matches!(kind, FormKind::Rename) {
-                            form_host.open_simple_form(
-                                cx.entity(),
-                                snapshot.clone(),
-                                request,
-                                kind.clone(),
-                                window,
-                                cx,
-                            );
-                        } else {
-                            open_form(
-                                cx.entity(),
-                                path.clone(),
-                                snapshot.clone(),
-                                request,
-                                kind.clone(),
-                                window,
-                                cx,
-                            );
-                        }
+                        open_form(
+                            cx.entity(),
+                            path.clone(),
+                            snapshot.clone(),
+                            request,
+                            kind.clone(),
+                            window,
+                            cx,
+                        );
                     });
                 }),
             );
@@ -1038,12 +900,7 @@ struct BranchForm {
     workspace: PathBuf,
     request: git::BranchRequest,
     kind: FormKind,
-    title: &'static str,
     focus: FocusHandle,
-    popup_host: Option<(
-        WeakEntity<BranchMenuInteraction>,
-        Option<WeakEntity<gpui_kit::component::popover::PopoverState>>,
-    )>,
     fields: Vec<(String, Entity<InputState>)>,
     toggle: bool,
     helper: String,
@@ -1051,7 +908,7 @@ struct BranchForm {
     _subscriptions: Vec<Subscription>,
 }
 
-fn open_form(
+pub(super) fn open_form(
     app: Entity<ConduitApp>,
     workspace: PathBuf,
     repository: git::Repository,
@@ -1060,20 +917,34 @@ fn open_form(
     window: &mut Window,
     cx: &mut Context<ConduitApp>,
 ) {
+    let compact = matches!(kind, FormKind::Create | FormKind::Rename);
     let (title, form) = make_form(app, workspace, repository, request, kind, window, cx);
+    let focus = form.focus_handle(cx);
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
         let confirm = form.clone();
         dialog
-            .title(title)
-            .w(px((f32::from(viewport.width) - 48.).clamp(280., 560.)))
-            .margin_top(px(56.))
+            .title(
+                div()
+                    .when(compact, |title| title.text_size(ui_text_size(13.)))
+                    .child(title),
+            )
+            .w(px(
+                (f32::from(viewport.width) - 48.).clamp(280., if compact { 320. } else { 560. })
+            ))
+            .when(compact, |dialog| {
+                dialog.centered().entrance(DialogEntrance::Fade).p_3()
+            })
+            .when(!compact, |dialog| dialog.margin_top(px(56.)))
             .on_ok(move |_, _, cx| confirm.update(cx, |form, cx| form.submit(cx)))
             .content({
                 let form = form.clone();
                 move |content, _, _| content.child(form.clone())
             })
     });
+    if compact {
+        focus.focus(window, cx);
+    }
 }
 
 fn make_form(
@@ -1240,7 +1111,11 @@ fn make_form(
             .map(|(label, value)| {
                 (
                     label.into(),
-                    cx.new(|cx| InputState::new(window, cx).default_value(value)),
+                    cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(label)
+                            .default_value(value)
+                    }),
                 )
             })
             .collect();
@@ -1259,9 +1134,7 @@ fn make_form(
             workspace,
             request,
             kind,
-            title,
             focus: cx.focus_handle(),
-            popup_host: None,
             fields,
             toggle,
             helper,
@@ -1269,27 +1142,21 @@ fn make_form(
             _subscriptions: subscriptions,
         }
     });
-    if let Some((_, input)) = form.read(cx).fields.first() {
-        input.read(cx).focus_handle(cx).focus(window, cx);
-    }
     (title, form)
+}
+
+impl Focusable for BranchForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.fields
+            .first()
+            .map(|(_, input)| input.focus_handle(cx))
+            .unwrap_or_else(|| self.focus.clone())
+    }
 }
 
 impl BranchForm {
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((interaction, popover)) = &self.popup_host {
-            let _ = interaction.update(cx, |state, cx| {
-                state.form = None;
-                state.form_bounds = None;
-                cx.notify();
-            });
-            if let Some(popover) = popover.as_ref().and_then(WeakEntity::upgrade) {
-                popover.focus_handle(cx).focus(window, cx);
-            }
-            window.refresh();
-        } else {
-            window.close_dialog(cx);
-        }
+        window.close_dialog(cx);
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1352,32 +1219,20 @@ impl BranchForm {
 }
 
 impl Render for BranchForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = matches!(self.kind, FormKind::Create | FormKind::Rename);
         let mut body = v_flex()
             .id("branch-form")
             .debug_selector(|| "branch-form".into())
             .w_full()
             .gap_3()
             .text_size(ui_text_size(13.))
-            .when_some(self.popup_host.clone(), |body, (interaction, _)| {
-                let bounds_state = interaction.clone();
+            .when(compact, |body| {
                 body.key_context("GitBranchForm")
                     .track_focus(&self.focus)
-                    .w(px(
-                        (f32::from(window.viewport_size().width) - 32.).clamp(240., 300.)
-                    ))
-                    .p_3()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(palette().border))
-                    .bg(rgb(palette().surface))
-                    .text_color(rgb(palette().text))
-                    .shadow_md()
-                    .on_prepaint(move |bounds, _, cx| {
-                        let _ =
-                            bounds_state.update(cx, |state, _| state.form_bounds = Some(bounds));
-                    })
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                    .gap_2()
+                    .font_normal()
+                    .text_size(ui_text_size(12.))
                     .on_action(cx.listener(|this, _: &CancelBranchForm, window, cx| {
                         cx.stop_propagation();
                         this.close(window, cx);
@@ -1388,19 +1243,24 @@ impl Render for BranchForm {
                             this.close(window, cx);
                         }
                     }))
-                    .child(div().font_semibold().child(self.title))
             })
             .child(
                 div()
                     .text_color(rgb(palette().muted))
+                    .when(compact, |helper| helper.line_height(relative(1.35)))
                     .child(self.helper.clone()),
             );
         for (index, (label, input)) in self.fields.iter().enumerate() {
             body = body.child(
                 v_flex()
                     .gap_1()
-                    .child(label.clone())
-                    .child(Input::new(input).aria_label(label.clone()).h(px(32.))),
+                    .when(!compact, |field| field.child(label.clone()))
+                    .child(
+                        Input::new(input)
+                            .aria_label(label.clone())
+                            .h(px(if compact { 28. } else { 32. }))
+                            .when(compact, |input| input.small()),
+                    ),
             );
             if index == 0 && matches!(self.kind, FormKind::Worktree) {
                 body = body.child(
@@ -1450,12 +1310,12 @@ impl Render for BranchForm {
             }
         }
         let toggle = match self.kind {
-            FormKind::Create => Some(if self.toggle {
+            FormKind::Create => Some(if self.toggle && !compact {
                 conduit::i18n::text_static("git_branches.switch_after_creation")
             } else {
                 conduit::i18n::text_static("git_branches.switch_after_creation_77d27c")
             }),
-            FormKind::Push => Some(if self.toggle {
+            FormKind::Push => Some(if self.toggle && !compact {
                 conduit::i18n::text_static("git_branches.set_upstream")
             } else {
                 conduit::i18n::text_static("git_branches.set_upstream_7cb6a8")
@@ -1463,16 +1323,32 @@ impl Render for BranchForm {
             _ => None,
         };
         if let Some(label) = toggle {
-            body = body.child(
-                Button::new("branch-form-toggle")
-                    .label(label)
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle = !this.toggle;
-                        cx.notify();
-                    })),
-            );
+            body = if compact {
+                body.child(
+                    Checkbox::new("branch-form-toggle")
+                        .debug_selector(|| "branch-form-toggle".into())
+                        .label(label)
+                        .small()
+                        .checked(self.toggle)
+                        .h(px(20.))
+                        .items_center()
+                        .on_click(cx.listener(|this, checked, _, cx| {
+                            this.toggle = *checked;
+                            cx.notify();
+                        })),
+                )
+            } else {
+                body.child(
+                    Button::new("branch-form-toggle")
+                        .label(label)
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle = !this.toggle;
+                            cx.notify();
+                        })),
+                )
+            };
         }
         if let Some(error) = &self.error {
             body = body.child(
@@ -1483,6 +1359,20 @@ impl Render for BranchForm {
                     .child(error.clone()),
             );
         }
+        let submit = Button::new("branch-form-submit")
+            .debug_selector(|| "branch-form-submit".into())
+            .label(match self.kind {
+                FormKind::Create => conduit::i18n::text_static("git_branches.create"),
+                FormKind::Rename => conduit::i18n::text_static("git_branches.save"),
+                _ => conduit::i18n::text_static("git_branches.confirm"),
+            })
+            .small()
+            .primary()
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.submit(cx) {
+                    this.close(window, cx);
+                }
+            }));
         body.child(
             h_flex()
                 .gap_2()
@@ -1493,24 +1383,10 @@ impl Render for BranchForm {
                         .label(conduit::i18n::text_static("git_branches.cancel"))
                         .small()
                         .ghost()
+                        .when(compact, |button| button.h(px(28.)))
                         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                 )
-                .child(
-                    Button::new("branch-form-submit")
-                        .debug_selector(|| "branch-form-submit".into())
-                        .label(match self.kind {
-                            FormKind::Create => conduit::i18n::text_static("git_branches.create"),
-                            FormKind::Rename => conduit::i18n::text_static("git_branches.save"),
-                            _ => conduit::i18n::text_static("git_branches.confirm"),
-                        })
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.submit(cx) {
-                                this.close(window, cx);
-                            }
-                        })),
-                ),
+                .child(submit.when(compact, |button| button.h(px(28.)))),
         )
     }
 }
