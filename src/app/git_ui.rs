@@ -1706,23 +1706,6 @@ impl ConduitApp {
                             .font_semibold()
                             .child(conduit::i18n::text_static("git_ui.commit_message")),
                     )
-                    .when(staged_count > 0, |row| {
-                        row.child(
-                            h_flex()
-                                .h(px(18.))
-                                .px_2()
-                                .items_center()
-                                .text_size(ui_text_size(11.))
-                                .text_color(rgb(palette().muted))
-                                .child(conduit::i18n::format(
-                                    "git_ui.selected_staged",
-                                    &[
-                                        ("checked_count", format!("{}", checked_count)),
-                                        ("staged_count", format!("{}", staged_count)),
-                                    ],
-                                )),
-                        )
-                    })
                     .child(
                         Button::new("git-generate-message")
                             .ghost()
