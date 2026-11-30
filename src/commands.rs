@@ -11,6 +11,35 @@ const MAX_CONTEXTS: usize = 8;
 pub struct Source {
     pub id: &'static str,
     pub registration: u64,
+    pub builtins: fn() -> Vec<Descriptor>,
+}
+
+impl Source {
+    pub fn for_context(context: &CommandContext) -> Option<Self> {
+        crate::engines::REGISTRY
+            .iter()
+            .filter_map(|engine| engine.commands)
+            .find(|source| {
+                source.id == context.source && source.registration == context.registration
+            })
+    }
+}
+
+/// Native operations are supplied by their adapter even before discovery.
+pub fn compact_command(source: Source) -> Descriptor {
+    Descriptor {
+        revision: 1,
+        unavailable: None,
+        id: CommandId {
+            source: source.id.into(),
+            local: "compact".into(),
+        },
+        name: "compact".into(),
+        aliases: vec![],
+        summary: conduit::i18n::text("commands.compact"),
+        arguments: Arguments::None,
+        execution: Execution::Engine,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -350,11 +379,12 @@ impl Catalog {
         if let Some(reason) = &selected.unavailable {
             return Err(reason.clone());
         }
-        let snapshot = self
-            .get(context)
-            .ok_or_else(|| conduit::i18n::text("commands.stale"))?;
-        let current = snapshot.commands.iter().find(|item| item.id == selected.id);
-        if current != Some(selected) {
+        let builtin = Source::for_context(context).is_some_and(|source| {
+            context.native_id.is_some() && (source.builtins)().contains(selected)
+        });
+        let snapshot = self.get(context);
+        let current = snapshot.and_then(|s| s.commands.iter().find(|item| item.id == selected.id));
+        if !builtin && current != Some(selected) {
             return Err(conduit::i18n::text("commands.stale"));
         }
         let query = parse(&text).ok_or_else(|| conduit::i18n::text("commands.unknown"))?;
@@ -364,7 +394,11 @@ impl Catalog {
         Ok(CommandCall {
             context: context.clone(),
             descriptor: selected.clone(),
-            revision: snapshot.revision,
+            revision: if builtin {
+                1
+            } else {
+                snapshot.unwrap().revision
+            },
             text,
         })
     }

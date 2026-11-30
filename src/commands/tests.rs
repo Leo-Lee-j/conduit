@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn native_compact_is_available_without_discovery_and_rejects_changed_identity() {
+    let _locale = crate::test_support::chinese();
+    for engine in crate::engines::REGISTRY {
+        let source = engine.commands.unwrap();
+        let mut key = context(source.id);
+        let cache = Catalog::default();
+        let item = (source.builtins)()
+            .into_iter()
+            .find(|item| item.name == "compact")
+            .unwrap();
+        if item.unavailable.is_some() {
+            assert!(cache.prepare(&key, &item, "/compact".into()).is_err());
+            continue;
+        }
+        let call = cache.prepare(&key, &item, "  /compact  ".into()).unwrap();
+        assert!(call.verify(source, Some("native"), &(source.builtins)()));
+        assert!(cache.prepare(&key, &item, "/compact extra".into()).is_err());
+        let mut changed = item.clone();
+        changed.revision += 1;
+        assert!(cache.prepare(&key, &changed, "/compact".into()).is_err());
+        key.registration += 1;
+        assert!(cache.prepare(&key, &item, "/compact".into()).is_err());
+        key.registration = source.registration;
+        key.native_id = None;
+        assert!(cache.prepare(&key, &item, "/compact".into()).is_err());
+    }
+}
+
+#[test]
 fn extension_commands_are_local_and_preserve_attachments() {
     let commands = host_commands();
     for (name, action) in [("skill", HostAction::Skill), ("mcp", HostAction::Mcp)] {
@@ -100,6 +129,7 @@ fn source_identity_and_semantics_are_revalidated_before_execution() {
     let source = Source {
         id: "independent-source",
         registration: 1,
+        builtins: Vec::new,
     };
     assert!(call.verify(source, Some("native"), std::slice::from_ref(&item)));
     assert!(!call.verify(

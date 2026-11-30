@@ -112,7 +112,7 @@ WSL/SSH 连接页先列出已保存的连接，展示类型、目标与起始目
 
 WSL/SSH 入口使用系统 `wsl.exe` / `ssh.exe`。凭据和主机身份确认由客户端处理，不进入应用配置。关闭终端结束本地连接，不保证远端脱离终端的进程退出。此入口不改变文件树、Git 或聊天引擎的本地目标，完整远程工作区尚未完成。
 
-原生命令详见 [Chat 命令](chat-commands.md)：增加 Codex `/compact`、`/review` RPC；Claude/Qoder 原生命令尚未适配。GitHub 已完成只读真实账户联调，写回操作尚未实测。当前 Windows 窗口控制通道不可用；模拟 UI 测试不等同于实机视觉验收。真实 WSL/SSH 连接和付费模型调用不在已通过的验证范围。
+原生命令详见 [Chat 命令](chat-commands.md)：Claude、Codex、OpenCode 支持 `/compact` 原生上下文压缩，Codex 另有 `/review` RPC；Gemini、Qoder 当前 ACP 连接不支持原生压缩。GitHub 已完成只读真实账户联调，写回操作尚未实测。当前 Windows 窗口控制通道不可用；模拟 UI 测试不等同于实机视觉验收。真实 WSL/SSH 连接和付费模型调用不在已通过的验证范围。
 
 已使用隔离 `CODEX_HOME` 与本地模拟 Responses 服务验证本机 Codex CLI 0.167.0：两轮源会话按第一轮分支后只返回第一轮，创建分支的模型请求数为零。保存失败、配置与 CLI 变化、取消、重试及完成事件隔离有离线回归测试。此验证未使用在线模型或用户已有原生会话。
 

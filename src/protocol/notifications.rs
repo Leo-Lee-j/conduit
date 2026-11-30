@@ -20,11 +20,14 @@ impl Protocol {
                         ));
                     }
                 }
-                "compact_boundary" => self.presentation.notice(
-                    "claude:compacted",
-                    conduit::i18n::text("commands.compacted"),
-                    step,
-                ),
+                "compact_boundary" => {
+                    self.claude_compaction_completed = true;
+                    self.presentation.notice(
+                        "claude:compacted",
+                        conduit::i18n::text("commands.compacted"),
+                        step,
+                    );
+                }
                 "api_retry" => self.presentation.activity(
                     "protocol.activity_retry",
                     &[

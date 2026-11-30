@@ -204,6 +204,51 @@ mod tests {
     }
 
     #[test]
+    fn native_compact_bypasses_prompt_templates_and_keeps_session_identity() {
+        let _locale = crate::test_support::chinese();
+        let source = crate::cli_adapter::OPENCODE_COMMANDS;
+        let context = CommandContext {
+            workspace: "C:/fixture".into(),
+            session: Some(1),
+            native_id: Some("native".into()),
+            source: source.id.into(),
+            registration: source.registration,
+            configuration: 1,
+        };
+        for native in ["native", "different"] {
+            let call = Catalog::default()
+                .prepare(&context, &(source.builtins)()[0], " /compact ".into())
+                .unwrap();
+            let mut protocol = Protocol::new(
+                Provider::OpenCode,
+                "C:/fixture".into(),
+                call.text().into(),
+                Some(native.into()),
+            )
+            .with_intent(RequestIntent::Command(Box::new(call)));
+            protocol.acp.session_id = Some(native.into());
+            protocol.acp.stage = Stage::Configure;
+            let mut step = Step::new();
+            protocol.acp_next(&mut step);
+            if native == "different" {
+                assert!(step.writes.is_empty());
+                let rejected = receive(&mut protocol, native, json!([]));
+                assert!(rejected.done && rejected.error.is_some() && rejected.writes.is_empty());
+                continue;
+            }
+            assert_eq!(step.writes[0]["method"], "session/prompt");
+            assert_eq!(step.writes[0]["params"]["sessionId"], native);
+            assert_eq!(
+                step.writes[0]["params"]["prompt"],
+                json!([{"type":"text","text":"/compact"}])
+            );
+            let completed = protocol
+                .accept(json!({"id":step.writes[0]["id"],"result":{"stopReason":"end_turn"}}));
+            assert!(completed.done && completed.error.is_none());
+        }
+    }
+
+    #[test]
     fn discovery_never_prompts_and_binds_early_or_late_catalogs_to_confirmed_session() {
         for early in [true, false] {
             let mut protocol = Protocol::new(

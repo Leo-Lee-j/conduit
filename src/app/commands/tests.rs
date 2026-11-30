@@ -74,6 +74,91 @@ fn catalog(app: &mut ConduitApp) -> Descriptor {
 }
 
 #[gpui_kit::test]
+fn compact_is_visible_before_discovery_and_keeps_native_availability(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "commands-compact-menu");
+    for provider in Provider::ALL {
+        cx.update(|_, cx| {
+            app.update(cx, |this, _| {
+                this.session_mut(1).unwrap().provider = provider;
+                this.new_session_provider = provider;
+                let context = this.session_command_context(1).unwrap();
+                let compact = this
+                    .command_items(&context)
+                    .into_iter()
+                    .find(|item| item.name == "compact")
+                    .unwrap();
+                assert_eq!(compact.id.source, provider.descriptor().id);
+                assert_eq!(
+                    compact.unavailable.is_some(),
+                    matches!(provider, Provider::Gemini | Provider::Qoder)
+                );
+                let ticket = this.chat_commands.catalog.begin(context.clone());
+                this.chat_commands
+                    .catalog
+                    .publish(&ticket, Ok(vec![compact]));
+                assert_eq!(
+                    this.command_items(&context)
+                        .iter()
+                        .filter(|item| item.name == "compact")
+                        .count(),
+                    1
+                );
+                this.session_mut(1).unwrap().native_id = None;
+                let context = this.session_command_context(1).unwrap();
+                assert!(
+                    this.command_items(&context)
+                        .iter()
+                        .find(|item| item.name == "compact")
+                        .unwrap()
+                        .unavailable
+                        .is_some()
+                );
+                this.session_mut(1).unwrap().native_id = Some("queue-first".into());
+            })
+        });
+        draft(&app, "/comp", cx);
+        cx.update(|_, cx| {
+            let this = app.read(cx);
+            assert_eq!(this.chat_commands.results.len(), 1);
+            assert_eq!(this.chat_commands.results[0].name, "compact");
+            assert!(this.session_control.runs.is_empty());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn compact_captures_executable_before_minting_first_restored_call(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "commands-compact-executable");
+    cx.update(|_, cx| {
+        app.update(cx, |this, _| {
+            let previous = this.chat_command_context().unwrap();
+            let source = core::Source::for_context(&previous).unwrap();
+            let compact = (source.builtins)().remove(0);
+            this.chat_commands.accepted = Some((previous.clone(), compact.clone()));
+            let call = this
+                .prepare_engine_chat_command(&previous, &compact, "/compact".into())
+                .unwrap();
+            let current = this.chat_command_context().unwrap();
+            assert_ne!(previous, current);
+            assert_eq!(call.context(), &current);
+            assert_eq!(this.chat_commands.accepted.as_ref().unwrap().0, current);
+            assert!(call.verify(source, Some("queue-first"), &(source.builtins)()));
+            assert!(
+                this.prepare_engine_chat_command(&current, &compact, "/compact".into())
+                    .is_ok()
+            );
+            assert!(
+                this.prepare_engine_chat_command(&previous, &compact, "/compact".into())
+                    .is_err()
+            );
+            assert!(this.session_control.runs.is_empty());
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn commands_new_creates_a_session_with_permissions_and_default_data_sidebar(
     cx: &mut TestAppContext,
 ) {

@@ -388,6 +388,46 @@ fn installed_opencode_commands_discover_resume_and_execute_locally() {
     assert_eq!(same_native, native);
     assert!(output.contains("CONDUIT_LOCAL_OK"));
     assert_eq!(approvals, 0);
+    let before_compact = server.requests.lock().unwrap().len();
+    let compact = crate::commands::compact_command(crate::cli_adapter::OPENCODE_COMMANDS);
+    let call = Catalog::default()
+        .prepare(&context, &compact, "/compact".into())
+        .unwrap();
+    let compaction = launch(
+        RequestIntent::Command(Box::new(call)),
+        "/compact".into(),
+        Some(native.clone()),
+        configured.clone(),
+    );
+    let (same_native, _, approvals) = finish(&compaction, Decision::Reject);
+    assert_eq!(same_native, native);
+    assert_eq!(approvals, 0);
+    {
+        let requests = server.requests.lock().unwrap();
+        assert!(
+            requests.len() > before_compact,
+            "native summary must reach the mock model"
+        );
+        assert!(
+            requests[before_compact..].iter().all(|request| {
+                !request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|message| message["role"] == "user" && message["content"] == "/compact")
+            }),
+            "the native command must not become a model prompt"
+        );
+    }
+    let resumed = launch(
+        RequestIntent::Message,
+        "CONDUIT_AFTER_COMPACT".into(),
+        Some(native.clone()),
+        configured.clone(),
+    );
+    let (same_native, output, _) = finish(&resumed, Decision::Reject);
+    assert_eq!(same_native, native);
+    assert!(output.contains("CONDUIT_LOCAL_OK"));
     let requests = server.requests.lock().unwrap().len();
     assert!(requests > 0);
     // Removing a command after discovery must not send its text to the model.

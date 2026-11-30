@@ -6,6 +6,7 @@ use crate::{
 use serde_json::{Value, json};
 mod automation;
 mod claude_blocks;
+mod claude_commands;
 mod claude_tasks;
 mod codex_async_input;
 mod codex_commands;
@@ -20,6 +21,7 @@ pub(crate) mod file_proposals;
 mod notifications;
 mod opencode;
 pub(crate) mod presentation;
+pub use claude_commands::SOURCE as CLAUDE_COMMANDS;
 pub use codex_commands::SOURCE as CODEX_COMMANDS;
 mod reasoning;
 mod subagents;
@@ -236,6 +238,7 @@ pub struct Protocol {
     thread_id: Option<String>,
     turn_id: Option<String>,
     claude_message: String,
+    claude_compaction_completed: bool,
     claude_file_proposals: file_proposals::Streams,
     claude_usage: std::collections::HashMap<String, ClaudeUsage>,
     claude_latest_usage: Option<String>,
@@ -324,6 +327,7 @@ impl Protocol {
             thread_id: None,
             turn_id: None,
             claude_message: String::new(),
+            claude_compaction_completed: false,
             claude_file_proposals: Default::default(),
             claude_usage: Default::default(),
             claude_latest_usage: None,
@@ -602,12 +606,14 @@ impl Protocol {
                         [
                             "--tools",
                             "Read,Glob,Grep,AskUserQuestion",
-                            "--disable-slash-commands",
                             "--settings",
                             "{\"disableAllHooks\":true}",
                         ]
                         .map(String::from),
                     );
+                    if !matches!(self.intent, crate::commands::RequestIntent::Command(_)) {
+                        args.push("--disable-slash-commands".into());
+                    }
                 }
                 if let Some(effort) = self.reasoning_effort.wire() {
                     args.extend(["--effort".into(), effort.into()]);
@@ -665,6 +671,9 @@ impl Protocol {
         );
         if self.provider == Provider::OpenCode {
             self.prepare_opencode()?;
+        }
+        if self.provider == Provider::Claude {
+            self.validate_claude_command()?;
         }
         #[cfg(windows)]
         if self.provider == Provider::Codex
@@ -1207,7 +1216,7 @@ impl Protocol {
                 if text(&v["response"], "subtype") == "error" {
                     step.done = true;
                     step.error = Some(pretty(&v["response"]));
-                } else {
+                } else if !self.claude_command_ready(&mut step) {
                     step.writes.push(
                         json!({"type":"user","message":{"role":"user","content":self.prompt}}),
                     );
@@ -1490,6 +1499,10 @@ impl Protocol {
                             .map(pretty)
                             .unwrap_or_else(|| text(&v, "result").into()),
                     );
+                } else if matches!(self.intent, crate::commands::RequestIntent::Command(_))
+                    && !self.claude_compaction_completed
+                {
+                    step.error = Some(conduit::i18n::text("protocol.compaction_failed"));
                 }
             }
             _ => self.claude_notification(&v, &mut step),

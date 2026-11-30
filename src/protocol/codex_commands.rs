@@ -5,6 +5,7 @@ use crate::commands::{Arguments, CommandId, Descriptor, Execution, RequestIntent
 pub const SOURCE: Source = Source {
     id: "codex",
     registration: 1,
+    builtins: || vec![crate::commands::compact_command(SOURCE)],
 };
 
 fn catalog() -> Vec<Descriptor> {
@@ -13,18 +14,24 @@ fn catalog() -> Vec<Descriptor> {
         ("review", "commands.codex_review"),
     ]
     .into_iter()
-    .map(|(name, summary)| Descriptor {
-        revision: 1,
-        unavailable: None,
-        id: CommandId {
-            source: SOURCE.id.into(),
-            local: name.into(),
-        },
-        name: name.into(),
-        aliases: vec![],
-        summary: conduit::i18n::text(summary),
-        arguments: Arguments::None,
-        execution: Execution::Engine,
+    .map(|(name, summary)| {
+        if name == "compact" {
+            crate::commands::compact_command(SOURCE)
+        } else {
+            Descriptor {
+                revision: 1,
+                unavailable: None,
+                id: CommandId {
+                    source: SOURCE.id.into(),
+                    local: name.into(),
+                },
+                name: name.into(),
+                aliases: vec![],
+                summary: conduit::i18n::text(summary),
+                arguments: Arguments::None,
+                execution: Execution::Engine,
+            }
+        }
     })
     .collect()
 }

@@ -43,7 +43,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
             protocol: "Stream JSON",
         },
         adapter: crate::cli_adapter::claude,
-        commands: None,
+        commands: Some(crate::protocol::CLAUDE_COMMANDS),
     },
     EngineDescriptor {
         provider: Provider::Codex,
@@ -103,7 +103,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
             protocol: "ACP",
         },
         adapter: crate::cli_adapter::qoder,
-        commands: None,
+        commands: Some(crate::cli_adapter::QODER_COMMANDS),
     },
     EngineDescriptor {
         provider: Provider::Gemini,
@@ -123,7 +123,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
             protocol: "ACP",
         },
         adapter: crate::cli_adapter::gemini,
-        commands: None,
+        commands: Some(crate::cli_adapter::GEMINI_COMMANDS),
     },
 ];
 

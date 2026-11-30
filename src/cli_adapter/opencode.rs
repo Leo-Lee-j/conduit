@@ -12,6 +12,7 @@ use questions::QuestionBridge;
 pub const COMMAND_SOURCE: crate::commands::Source = crate::commands::Source {
     id: "opencode",
     registration: 1,
+    builtins: || vec![crate::commands::compact_command(COMMAND_SOURCE)],
 };
 
 pub fn opencode(request: AdapterRequest) -> Box<dyn CliAdapter> {

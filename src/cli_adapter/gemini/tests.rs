@@ -35,6 +35,30 @@ pub(super) fn request() -> AdapterRequest {
 fn init() -> Value {
     json!({"id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"gemini-cli","version":"0.71.1"},"agentCapabilities":{"loadSession":true}}})
 }
+
+#[test]
+fn compact_is_unavailable_and_discovery_never_sends_a_prompt() {
+    let _locale = crate::test_support::chinese();
+    let descriptor = (COMMAND_SOURCE.builtins)().remove(0);
+    assert!(descriptor.unavailable.is_some());
+    let mut req = request();
+    req.intent = crate::commands::RequestIntent::Discover;
+    let mut adapter = GeminiAdapter::new(req);
+    adapter.launch().unwrap();
+    adapter.accept(init());
+    let mut step = adapter.accept(session(false));
+    for _ in 0..8 {
+        if step.done {
+            break;
+        }
+        assert_eq!(step.writes.len(), 1);
+        let message = &step.writes[0];
+        assert_ne!(message["method"], "session/prompt");
+        step = adapter.accept(json!({"id":message["id"],"result":{}}));
+    }
+    assert!(step.done && step.error.is_none() && step.writes.is_empty());
+    assert!(step.events.iter().any(|event| matches!(event, Event::CommandCatalog(Ok(items)) if items == &vec![descriptor.clone()])));
+}
 fn session(resume: bool) -> Value {
     let mut result = json!({"modes":{"availableModes":[{"id":"default"},{"id":"yolo"}]},
         "models":{"currentModelId":"auto","availableModels":[{"modelId":"auto","name":"Automatic"},{"modelId":"test-model","name":"Test"}]}});

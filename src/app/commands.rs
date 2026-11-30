@@ -151,9 +151,24 @@ impl ConduitApp {
                 item.unavailable = self.host_chat_command_unavailable(action, context);
             }
         }
+        let builtins = core::Source::for_context(context)
+            .map(|source| (source.builtins)())
+            .unwrap_or_default();
         if let Some(snapshot) = self.chat_commands.catalog.get(context) {
-            items.extend(snapshot.commands.iter().cloned());
+            items.extend(
+                snapshot
+                    .commands
+                    .iter()
+                    .filter(|item| !builtins.iter().any(|b| b.id == item.id))
+                    .cloned(),
+            );
         }
+        items.extend(builtins.into_iter().map(|mut item| {
+            if item.unavailable.is_none() && context.native_id.is_none() {
+                item.unavailable = Some(conduit::i18n::text("commands.requires_session"));
+            }
+            item
+        }));
         items
     }
 
@@ -448,11 +463,8 @@ impl ConduitApp {
                             }
                         }
                         Execution::Engine => {
-                            match self.chat_commands.catalog.prepare(
-                                &context,
-                                &command,
-                                text.clone(),
-                            ) {
+                            match self.prepare_engine_chat_command(&context, &command, text.clone())
+                            {
                                 Ok(call) => {
                                     self.send_input(
                                         TurnInput {
@@ -474,6 +486,50 @@ impl ConduitApp {
         }
         cx.notify();
         true
+    }
+
+    fn prepare_engine_chat_command(
+        &mut self,
+        context: &CommandContext,
+        command: &Descriptor,
+        text: String,
+    ) -> Result<core::CommandCall, String> {
+        if self.chat_command_context().as_ref() != Some(context) {
+            return Err(conduit::i18n::text("commands.stale"));
+        }
+        // Static operations can be used immediately after restoring a session.
+        // Capture the executable before minting their call, then the existing
+        // launch/save checks can detect replacements as usual.
+        if core::Source::for_context(context)
+            .is_some_and(|source| (source.builtins)().contains(command))
+        {
+            let provider = self.composer_provider();
+            let captured =
+                self.chat_commands
+                    .executables
+                    .get(&provider)
+                    .is_some_and(|(configured, _)| {
+                        configured.as_deref() == self.store.cli.path(provider)
+                    });
+            if !captured {
+                let executable = cli::resolve_for_launch(provider, &self.store.cli)
+                    .map_err(|error| format!("{error:#}"))?
+                    .path;
+                self.remember_command_executable(provider, &executable)?;
+                let current = self
+                    .chat_command_context()
+                    .ok_or_else(|| conduit::i18n::text("commands.stale"))?;
+                // A busy/save gate may retain this completed draft for retry.
+                if let Some((accepted, item)) = &mut self.chat_commands.accepted
+                    && *accepted == *context
+                    && *item == *command
+                {
+                    *accepted = current.clone();
+                }
+                return self.chat_commands.catalog.prepare(&current, command, text);
+            }
+        }
+        self.chat_commands.catalog.prepare(context, command, text)
     }
 
     fn prepare_chat_submission(

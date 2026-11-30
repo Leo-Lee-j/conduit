@@ -632,6 +632,21 @@ impl Protocol {
             return;
         }
         if !matches!(self.intent, crate::commands::RequestIntent::Message) {
+            if let crate::commands::RequestIntent::Command(call) = &self.intent
+                && call.context().native_id.is_some()
+                && call.verify(
+                    crate::cli_adapter::OPENCODE_COMMANDS,
+                    self.acp.session_id.as_deref(),
+                    &(crate::cli_adapter::OPENCODE_COMMANDS.builtins)(),
+                )
+                && call.text() == self.prompt
+            {
+                // ACP handles /compact as native session.summarize, outside the
+                // user prompt-command metadata endpoint. Never expand a template.
+                self.prompt = "/compact".into();
+                self.acp_send_prompt(step);
+                return;
+            }
             self.acp.stage = Stage::Commands;
             self.acp.commands_wait = Some(std::time::Instant::now());
             self.acp_command_ready(step);

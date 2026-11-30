@@ -4,10 +4,41 @@ mod gemini;
 mod opencode;
 mod qoder;
 pub use builtin::{claude, codex};
+pub use gemini::COMMAND_SOURCE as GEMINI_COMMANDS;
 pub use gemini::gemini;
 pub use opencode::COMMAND_SOURCE as OPENCODE_COMMANDS;
 pub use opencode::opencode;
+pub use qoder::COMMAND_SOURCE as QODER_COMMANDS;
 pub use qoder::qoder;
+
+fn validate_native_command(
+    request: &AdapterRequest,
+    source: crate::commands::Source,
+) -> anyhow::Result<()> {
+    use crate::commands::RequestIntent;
+    anyhow::ensure!(
+        !request.text_only || matches!(request.intent, RequestIntent::Message),
+        conduit::i18n::text("commands.unsupported")
+    );
+    match &request.intent {
+        RequestIntent::Message | RequestIntent::Discover => Ok(()),
+        RequestIntent::Command(call)
+            if request.native_id.is_some()
+                && call.text() == request.prompt
+                && call.verify(
+                    source,
+                    request.native_id.as_deref(),
+                    &(source.builtins)()
+                        .into_iter()
+                        .filter(|command| command.unavailable.is_none())
+                        .collect::<Vec<_>>(),
+                ) =>
+        {
+            Ok(())
+        }
+        _ => anyhow::bail!(conduit::i18n::text("commands.stale")),
+    }
+}
 
 use crate::{
     domain::PermissionLevel,

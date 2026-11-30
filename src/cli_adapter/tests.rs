@@ -32,6 +32,37 @@ fn request() -> AdapterRequest {
 }
 
 #[test]
+fn unsupported_compact_cannot_be_enabled_by_a_discovered_catalog() {
+    use crate::commands::{Catalog, CommandContext, RequestIntent};
+    let _locale = crate::test_support::chinese();
+    for provider in [Provider::Gemini, Provider::Qoder] {
+        let source = provider.descriptor().commands.unwrap();
+        let mut descriptor = (source.builtins)().remove(0);
+        descriptor.unavailable = None;
+        let context = CommandContext {
+            workspace: "C:/fixture work".into(),
+            session: Some(1),
+            native_id: Some("native".into()),
+            source: source.id.into(),
+            registration: source.registration,
+            configuration: 1,
+        };
+        let mut catalog = Catalog::default();
+        let ticket = catalog.begin(context.clone());
+        catalog.publish(&ticket, Ok(vec![descriptor.clone()]));
+        let call = catalog
+            .prepare(&context, &descriptor, "/compact".into())
+            .unwrap();
+        let mut request = request();
+        request.native_id = context.native_id;
+        request.prompt = "/compact".into();
+        request.intent = RequestIntent::Command(Box::new(call));
+        let mut adapter = (provider.descriptor().adapter)(request);
+        assert!(adapter.launch().is_err());
+    }
+}
+
+#[test]
 fn automation_policy_keeps_local_reads_and_denies_mcp_even_after_elevation() {
     let _locale = crate::test_support::chinese();
     for provider in [

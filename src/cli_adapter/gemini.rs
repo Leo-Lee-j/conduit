@@ -15,6 +15,16 @@ pub fn gemini(request: AdapterRequest) -> Box<dyn CliAdapter> {
     Box::new(GeminiAdapter::new(request))
 }
 
+pub const COMMAND_SOURCE: crate::commands::Source = crate::commands::Source {
+    id: "gemini",
+    registration: 1,
+    builtins: || {
+        let mut command = crate::commands::compact_command(COMMAND_SOURCE);
+        command.unavailable = Some(conduit::i18n::text("commands.compact_unavailable"));
+        vec![command]
+    },
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Initialize,
@@ -104,6 +114,16 @@ impl GeminiAdapter {
     }
 
     fn prompt(&mut self, step: &mut Step) {
+        step.events
+            .push(Event::CommandCatalog(Ok((COMMAND_SOURCE.builtins)())));
+        if matches!(
+            self.request.intent,
+            crate::commands::RequestIntent::Discover
+        ) {
+            self.stage = Stage::Done;
+            step.done = true;
+            return;
+        }
         self.send(
             Stage::Prompt,
             "session/prompt",
@@ -331,12 +351,10 @@ impl GeminiAdapter {
 
 impl CliAdapter for GeminiAdapter {
     fn launch(&mut self) -> Result<LaunchSpec> {
+        validate_native_command(&self.request, COMMAND_SOURCE)?;
         ensure!(
-            matches!(self.request.intent, crate::commands::RequestIntent::Message),
-            conduit::i18n::text("commands.unsupported")
-        );
-        ensure!(
-            !self.request.prompt.trim_start().starts_with(['/', '$']),
+            !matches!(self.request.intent, crate::commands::RequestIntent::Message)
+                || !self.request.prompt.trim_start().starts_with(['/', '$']),
             conduit::i18n::text("gemini.commands_native")
         );
         ensure!(

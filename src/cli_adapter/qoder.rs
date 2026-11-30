@@ -15,6 +15,16 @@ pub fn qoder(request: AdapterRequest) -> Box<dyn CliAdapter> {
     Box::new(QoderAdapter::new(request))
 }
 
+pub const COMMAND_SOURCE: crate::commands::Source = crate::commands::Source {
+    id: "qoder",
+    registration: 1,
+    builtins: || {
+        let mut command = crate::commands::compact_command(COMMAND_SOURCE);
+        command.unavailable = Some(conduit::i18n::text("commands.compact_unavailable"));
+        vec![command]
+    },
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Initialize,
@@ -152,6 +162,16 @@ impl QoderAdapter {
     }
 
     fn prompt(&mut self, step: &mut Step) {
+        step.events
+            .push(Event::CommandCatalog(Ok((COMMAND_SOURCE.builtins)())));
+        if matches!(
+            self.request.intent,
+            crate::commands::RequestIntent::Discover
+        ) {
+            self.stage = Stage::Done;
+            step.done = true;
+            return;
+        }
         // Two content blocks keep user text out of Qoder's single-block slash-command
         // dispatcher (including /allow and permission-mode changes).
         self.send(
@@ -279,10 +299,7 @@ impl QoderAdapter {
 
 impl CliAdapter for QoderAdapter {
     fn launch(&mut self) -> Result<LaunchSpec> {
-        ensure!(
-            matches!(self.request.intent, crate::commands::RequestIntent::Message),
-            conduit::i18n::text("commands.unsupported")
-        );
+        validate_native_command(&self.request, COMMAND_SOURCE)?;
         ensure!(
             self.request.route.config.is_empty(),
             conduit::i18n::text("qoder.native_route")

@@ -2736,6 +2736,8 @@
   "artifact.save": "收藏产物／地址",
   "workflow.task_limit": "请输入标题（最多 256 字节）、目标（最多 32 KiB）和验收项（最多 50 项，每项 1 KiB）。",
   "commands.compacted": "上下文压缩完成",
+  "commands.compact": "压缩当前 CLI 会话上下文",
+  "commands.compact_unavailable": "当前 CLI 连接协议尚未提供原生上下文压缩",
   "usage.budget_hint": "此阈值每月重复使用。达到 80% 和 100% 各提醒一次；留空或 0 关闭提醒，不会停止引擎。",
   "workflow.transcript_unavailable": "会话正文未加载或消息不可用，请打开原会话后重试。",
   "workflow.cleanup_invalid": "只能清理本任务创建且属于同仓库的 linked worktree。",

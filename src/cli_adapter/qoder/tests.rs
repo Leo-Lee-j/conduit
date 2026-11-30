@@ -22,6 +22,31 @@ fn catalog() -> Value {
     json!([{"id":"model","currentValue":"auto","options":[{"value":"auto","name":"Automatic"},{"value":"test/model","name":"Test"}]},
         {"id":"reasoning_effort","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}])
 }
+
+#[test]
+fn compact_is_unavailable_and_discovery_never_sends_a_prompt() {
+    let _locale = crate::test_support::chinese();
+    let descriptor = (COMMAND_SOURCE.builtins)().remove(0);
+    assert!(descriptor.unavailable.is_some());
+    let mut req = request();
+    req.intent = crate::commands::RequestIntent::Discover;
+    let mut adapter = QoderAdapter::new(req);
+    adapter.launch().unwrap();
+    adapter.accept(init(true));
+    let mut step =
+        adapter.accept(json!({"id":2,"result":{"sessionId":"original","configOptions":catalog()}}));
+    for _ in 0..8 {
+        if step.done {
+            break;
+        }
+        assert_eq!(step.writes.len(), 1);
+        let message = &step.writes[0];
+        assert_ne!(message["method"], "session/prompt");
+        step = adapter.accept(json!({"id":message["id"],"result":{"configOptions":catalog()}}));
+    }
+    assert!(step.done && step.error.is_none() && step.writes.is_empty());
+    assert!(step.events.iter().any(|event| matches!(event, Event::CommandCatalog(Ok(items)) if items == &vec![descriptor.clone()])));
+}
 fn ready(request: AdapterRequest, resume: bool) -> (QoderAdapter, Vec<Value>) {
     let mut adapter = QoderAdapter::new(request);
     adapter.launch().unwrap();

@@ -2736,6 +2736,8 @@
   "artifact.save": "Bookmark artifact or URL",
   "workflow.task_limit": "Enter a title up to 256 bytes, a goal up to 32 KiB and at most 50 acceptance items of 1 KiB each.",
   "commands.compacted": "Context compaction completed",
+  "commands.compact": "Compact the current CLI conversation context",
+  "commands.compact_unavailable": "This CLI does not expose native context compaction over the current connection",
   "usage.budget_hint": "This threshold repeats each month. One reminder at 80% and one at 100%; blank or 0 disables reminders. Engines keep running.",
   "workflow.transcript_unavailable": "The transcript is not loaded or this message is unavailable. Open the session and try again.",
   "workflow.cleanup_invalid": "Only a task-created linked worktree belonging to the same repository can be removed.",
