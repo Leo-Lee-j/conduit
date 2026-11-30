@@ -1349,6 +1349,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
         return branches::operate_branch(workspace, *request, cancel);
     }
     let mut committed = false;
+    let mut commit_summary = None;
     let mut retry_tag = None;
     let mut retry_completed = false;
     let mut pushing = false;
@@ -1487,6 +1488,17 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                     "git.commit_succeeded_unable_to_confirm_commit_object",
                 );
                 let oid = run_git(&git, workspace, &["rev-parse", "--verify", "HEAD"], cancel)?;
+                commit_summary = Some(conduit::i18n::format(
+                    "git.commit_summary",
+                    &[
+                        ("branch", target.branch.clone().unwrap_or_default()),
+                        ("oid", oid.trim().chars().take(7).collect()),
+                        (
+                            "subject",
+                            message.trim().lines().next().unwrap_or_default().into(),
+                        ),
+                    ],
+                ));
                 if let Some(tag) = tag.as_deref() {
                     if push {
                         failure_stage = conduit::i18n::text_static(
@@ -1568,7 +1580,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
             }
         }
     })();
-    match result {
+    let mut result = match result {
         Ok(message) => OperationResult {
             retry_completed,
             retry_tag: None,
@@ -1602,7 +1614,12 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
             },
             error: Some(format!("{error:#}")),
         },
+    };
+    if let Some(summary) = commit_summary {
+        result.message.push('\n');
+        result.message.push_str(&summary);
     }
+    result
 }
 
 struct PushDestination {
@@ -2421,6 +2438,11 @@ mod tests {
         let index = std::fs::read(repo.path.join(".git/index")).unwrap();
         let result = commit_selection(&repo, &["tracked.txt"]);
         assert!(result.committed, "{:?}", result.error);
+        let oid = repo.run(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            result.message,
+            format!("提交成功\n[main {}] selected changes", &oid[..7])
+        );
         assert_eq!(
             repo.run(&["show", "HEAD:tracked.txt"]),
             "unstaged version\n"
@@ -3411,7 +3433,11 @@ mod tests {
             &cancel,
         );
         assert!(result.committed && result.error.is_some(), "{result:?}");
-        assert_eq!(result.message, "提交已成功，创建标签失败");
+        assert_eq!(
+            result.message.lines().next(),
+            Some("提交已成功，创建标签失败")
+        );
+        assert!(result.message.contains("] valid commit"));
         assert_eq!(
             repo.run(&["log", "-1", "--format=%s"]).trim(),
             "valid commit"
@@ -3686,6 +3712,15 @@ mod tests {
         let message = "feat: 提交说明 `literal` $(literal)\n\n仅提交暂存区。";
         let outcome = repo.commit(message, false);
         assert!(outcome.committed && outcome.error.is_none(), "{outcome:?}");
+        let oid = repo.run(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            outcome.message,
+            format!(
+                "提交成功\n[main {}] {}",
+                &oid[..7],
+                message.lines().next().unwrap()
+            )
+        );
         assert_eq!(repo.run(&["show", "HEAD:tracked.txt"]).trim(), "staged");
         assert_eq!(
             std::fs::read_to_string(repo.path.join("tracked.txt")).unwrap(),
@@ -3802,6 +3837,8 @@ mod tests {
         repo.stage("fourth\n");
         let outcome = repo.commit("fourth", true);
         assert!(outcome.committed && outcome.error.is_none(), "{outcome:?}");
+        assert_eq!(outcome.message.lines().next(), Some("提交并推送成功"));
+        assert!(outcome.message.contains("] fourth"));
         assert_eq!(repo.metadata().ahead, 0);
         assert_eq!(
             repo.run(&["rev-parse", "HEAD"]),
@@ -3835,7 +3872,11 @@ mod tests {
         repo.stage("second\n");
         let failed = repo.commit("second", true);
         assert!(failed.committed && failed.error.is_some());
-        assert_eq!(failed.message, "提交已成功，推送失败");
+        let oid = repo.run(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            failed.message,
+            format!("提交已成功，推送失败\n[main {}] second", &oid[..7])
+        );
         assert_eq!(repo.metadata().ahead, 1);
         assert_eq!(repo.run(&["log", "-1", "--format=%s"]).trim(), "second");
         assert!(

@@ -3881,7 +3881,7 @@ mod tests {
 #[cfg(all(test, feature = "ui-tests"))]
 mod git_navigation_tests {
     use super::{ConduitApp, DocumentTab, Store, Workspace};
-    use crate::app::{NoticeLevel, NoticeSource};
+    use crate::app::{NoticeLevel, NoticeSource, NoticeTarget};
     use crate::git;
     use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::{
@@ -4300,7 +4300,8 @@ mod git_navigation_tests {
         cx.update(gpui_kit::init);
         let repo = Repo::new();
         repo.git(&["add", "."]);
-        let store = repo.store();
+        let mut store = repo.store();
+        store.ui.system_notifications = false;
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -4342,20 +4343,26 @@ mod git_navigation_tests {
         click(cx, "git-select-src/main.rs");
         click(cx, "git-commit");
         wait_git(cx, &app);
-        cx.update(|_, cx| {
-            let a = app.read(cx);
-            let snapshot = a.git.snapshot.as_ref().unwrap();
-            assert_eq!(snapshot.staged_count(), 1);
-            assert_eq!(snapshot.files[0].path, "new file.txt");
-            let notice = a
-                .notifications
-                .center
-                .records()
-                .iter()
-                .find(|notice| notice.source == NoticeSource::Git)
-                .unwrap();
-            assert_ne!(notice.level, NoticeLevel::Error, "{}", notice.message);
-            assert!(a.git.drafts[&repo.0].input.read(cx).value().is_empty());
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.poll_notifications(window, cx);
+                let snapshot = a.git.snapshot.as_ref().unwrap();
+                assert_eq!(snapshot.staged_count(), 1);
+                assert_eq!(snapshot.files[0].path, "new file.txt");
+                let notice = a
+                    .notifications
+                    .center
+                    .records()
+                    .iter()
+                    .find(|notice| notice.source == NoticeSource::Git)
+                    .unwrap();
+                assert_eq!(notice.level, NoticeLevel::Success, "{}", notice.message);
+                assert_eq!(notice.title, "提交成功");
+                assert!(notice.message.contains("] only main"));
+                assert_eq!(notice.target, Some(NoticeTarget::Workspace(repo.0.clone())));
+                assert_eq!(window.notifications(cx).len(), 1);
+                assert!(a.git.drafts[&repo.0].input.read(cx).value().is_empty());
+            })
         });
     }
 }

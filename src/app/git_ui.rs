@@ -206,6 +206,31 @@ impl ConduitApp {
         );
     }
 
+    fn git_commit_result_feedback(
+        &mut self,
+        path: PathBuf,
+        text: impl Into<String>,
+        committed: bool,
+        error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (level, title) = match (committed, error) {
+            (true, false) => (NoticeLevel::Success, "git.commit_succeeded"),
+            (true, true) => (NoticeLevel::Warning, "git_ui.commit_follow_up_failed"),
+            _ => (NoticeLevel::Error, "git_ui.commit_failed"),
+        };
+        self.notify_user(
+            Notice::new(
+                NoticeSource::Git,
+                level,
+                conduit::i18n::text_static(title),
+                text,
+            )
+            .target(NoticeTarget::Workspace(path)),
+            cx,
+        );
+    }
+
     fn git_notice(
         &mut self,
         path: PathBuf,
@@ -1221,11 +1246,22 @@ impl ConduitApp {
                         }
                     }
                     let text = match &result.error {
+                        Some(error) if operation.commit_push.is_some() => {
+                            format!("{}\n{}", result.message, error)
+                        }
                         Some(error) => format!("{}：{}", result.message, error),
                         None => result.message,
                     };
                     if operation.automatic_stage {
                         self.git_feedback(path.clone(), text, result.error.is_some(), cx);
+                    } else if operation.commit_push.is_some() {
+                        self.git_commit_result_feedback(
+                            path.clone(),
+                            text,
+                            result.committed,
+                            result.error.is_some(),
+                            cx,
+                        );
                     } else {
                         self.git_result_feedback(path.clone(), text, result.error.is_some(), cx);
                     }
@@ -1233,6 +1269,8 @@ impl ConduitApp {
                 Err(error) => {
                     if operation.automatic_stage {
                         self.git_feedback(path.clone(), error, true, cx);
+                    } else if operation.commit_push.is_some() {
+                        self.git_commit_result_feedback(path.clone(), error, false, true, cx);
                     } else {
                         self.git_result_feedback(path.clone(), error, true, cx);
                     }

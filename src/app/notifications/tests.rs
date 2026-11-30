@@ -22,12 +22,53 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
         "git.lock_file_exists",
         &[("path", "D:/repository/.git/index.lock".into())],
     );
-    for (message, error, disconnect) in [
-        ("Merged feature into main", None, false),
-        ("Updated branch main", None, false),
-        ("Merge incomplete", Some("Merge conflict"), false),
-        ("Update incomplete", Some(lock_error.as_str()), false),
-        ("Worker disconnected", None, true),
+    for (message, error, disconnect, commit_push, committed) in [
+        ("Merged feature into main", None, false, None, false),
+        ("Updated branch main", None, false, None, false),
+        (
+            "Merge incomplete",
+            Some("Merge conflict"),
+            false,
+            None,
+            false,
+        ),
+        (
+            "Update incomplete",
+            Some(lock_error.as_str()),
+            false,
+            None,
+            false,
+        ),
+        ("Worker disconnected", None, true, None, false),
+        (
+            "提交成功\n[main abc1234] fix: 修复提示",
+            None,
+            false,
+            Some(false),
+            true,
+        ),
+        (
+            "提交并推送成功\n[main def5678] feat: 推送提示",
+            None,
+            false,
+            Some(true),
+            true,
+        ),
+        (
+            "Git 操作失败",
+            Some("pre-commit hook failed"),
+            false,
+            Some(false),
+            false,
+        ),
+        (
+            "提交已成功，推送失败\n[main abc1234] fix: 修复提示",
+            Some("Network error"),
+            false,
+            Some(true),
+            true,
+        ),
+        ("Worker disconnected", None, true, Some(false), false),
     ] {
         let (sender, path, blockers) = cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -51,7 +92,7 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
                     probe,
                     worktree: path.clone(),
                     draft: String::new(),
-                    commit_push: None,
+                    commit_push,
                     automatic_stage: false,
                     incoming_fetch: false,
                 });
@@ -71,7 +112,7 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
                 .send(Ok(OperationResult {
                     retry_completed: false,
                     retry_tag: None,
-                    committed: false,
+                    committed,
                     message: message.into(),
                     error: error.map(str::to_owned),
                     worktree_created: None,
@@ -94,12 +135,26 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
                 assert_eq!(record.target, Some(Target::Workspace(path)));
                 assert_eq!(
                     record.level,
-                    if error.is_some() || disconnect {
+                    if commit_push.is_some() && committed && error.is_some() {
+                        Level::Warning
+                    } else if error.is_some() || disconnect {
                         Level::Error
                     } else {
                         Level::Success
                     }
                 );
+                if commit_push.is_some() {
+                    assert_eq!(
+                        record.title,
+                        if committed && error.is_some() {
+                            "提交成功，后续操作失败"
+                        } else if committed {
+                            "提交成功"
+                        } else {
+                            "提交失败"
+                        }
+                    );
+                }
                 if !disconnect {
                     assert!(record.message.contains(message));
                     if let Some(error) = error {
