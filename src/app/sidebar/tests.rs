@@ -676,13 +676,60 @@ fn activity_cards_refresh_status_switch_sessions_and_leave_room_for_projects(
             Some("unfinished draft")
         );
     });
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.session_control.runs.clear();
+            app.switch_sidebar_session(1, window, cx);
+            senders[1]
+                .send(crate::protocol::Event::Finished {
+                    error: None,
+                    cancelled: false,
+                })
+                .unwrap();
+            app.poll_streams(window, cx);
+            assert!(!app.session_control.runs.contains_key(&2));
+            assert!(app.session_control.unread_completed.contains(&2));
             cx.notify();
         })
     });
     draw(cx);
+    assert!(cx.debug_bounds("workspace-active-task-1").is_some());
+    assert!(cx.debug_bounds("workspace-active-task-2").is_some());
+
+    // The card stays visible even when the last running task has finished.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            senders[0]
+                .send(crate::protocol::Event::Finished {
+                    error: None,
+                    cancelled: false,
+                })
+                .unwrap();
+            app.poll_streams(window, cx);
+            assert!(app.session_control.runs.is_empty());
+            assert!(!app.session_control.unread_completed.contains(&1));
+            assert!(app.session_control.unread_completed.contains(&2));
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("workspace-active-task-1").is_none());
+    let card = cx.debug_bounds("workspace-active-task-2").unwrap().center();
+    cx.simulate_mouse_down(card, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(card, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.selected_session, Some(2));
+        assert!(!app.session_control.unread_completed.contains(&2));
+        assert!(
+            app.session(2).is_some(),
+            "reading only removes the card entry"
+        );
+        assert_eq!(
+            app.drafts.get(&1).map(String::as_str),
+            Some("unfinished draft")
+        );
+    });
+    assert!(cx.debug_bounds("workspace-active-task-2").is_none());
     assert!(cx.debug_bounds("sidebar-active-tasks").is_none());
     assert!(cx.debug_bounds("sort-projects-by-activity").is_some());
     drop(senders);

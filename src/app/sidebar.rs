@@ -104,6 +104,7 @@ enum TaskState {
     Answer,
     Stopping,
     Cleanup,
+    Unread,
 }
 
 impl TaskState {
@@ -130,6 +131,7 @@ impl TaskState {
             Self::Answer => "sidebar.awaiting_answer",
             Self::Stopping => "session_data.stopping",
             Self::Cleanup => "sidebar.cleanup_pending",
+            Self::Unread => "components.response_complete_unread",
         })
     }
 }
@@ -1153,11 +1155,22 @@ impl ConduitApp {
         tasks.sort_by(|(a_id, a_started, _), (b_id, b_started, _)| {
             b_started.cmp(a_started).then_with(|| a_id.cmp(b_id))
         });
-        if tasks.is_empty() {
+        // Completed replies stay actionable until opening the session clears its unread marker.
+        let mut unread: Vec<_> = self
+            .session_control
+            .unread_completed
+            .iter()
+            .filter(|id| !self.session_control.runs.contains_key(*id))
+            .filter_map(|id| Some((*id, self.session(*id)?.last_activity_at())))
+            .collect();
+        unread.sort_unstable_by(|(a_id, a_activity), (b_id, b_activity)| {
+            b_activity.cmp(a_activity).then_with(|| a_id.cmp(b_id))
+        });
+        let count = tasks.len() + unread.len();
+        if count == 0 {
             return div().into_any_element();
         }
 
-        let count = tasks.len();
         let panel = v_flex()
             .id("sidebar-active-tasks")
             .debug_selector(|| "sidebar-active-tasks".into())
@@ -1211,7 +1224,11 @@ impl ConduitApp {
             .overflow_y_scroll();
         let row_radius = px(6.);
         let outline_color = rgb(palette().focus);
-        for (id, _, state) in tasks {
+        for (id, state) in tasks
+            .into_iter()
+            .map(|(id, _, state)| (id, state))
+            .chain(unread.into_iter().map(|(id, _)| (id, TaskState::Unread)))
+        {
             let Some(session) = self.session(id) else {
                 continue;
             };
@@ -1222,13 +1239,12 @@ impl ConduitApp {
             };
             let workspace_name = self.store.workspaces[workspace_index].name();
             let status = state.label();
-            let status_color = if matches!(
-                state,
-                TaskState::Approval | TaskState::Answer | TaskState::Cleanup
-            ) {
-                palette().highlight_text
-            } else {
-                palette().activity_running
+            let status_color = match state {
+                TaskState::Approval | TaskState::Answer | TaskState::Cleanup => {
+                    palette().highlight_text
+                }
+                TaskState::Unread => palette().activity_completed,
+                TaskState::Running | TaskState::Stopping => palette().activity_running,
             };
             let title = if session.title.is_empty() {
                 conduit::i18n::text_static("files.new_session").to_string()
@@ -1309,15 +1325,19 @@ impl ConduitApp {
                                                     .text_color(rgb(palette().muted))
                                                     .child(workspace_name),
                                             )
-                                            .child(
-                                                div().text_color(rgb(palette().muted)).child("·"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_color(rgb(status_color))
-                                                    .child(status),
-                                            ),
+                                            .when(state != TaskState::Unread, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_color(rgb(palette().muted))
+                                                        .child("·"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(rgb(status_color))
+                                                        .child(status),
+                                                )
+                                            }),
                                     ),
                             ),
                     )
