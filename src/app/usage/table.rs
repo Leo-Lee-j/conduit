@@ -54,6 +54,7 @@ pub(super) struct UsageTable {
     pub rows: Vec<Row>,
     pub page: usize,
     pub locale: conduit::i18n::Locale,
+    pub viewport_width: Pixels,
 }
 
 impl UsageTable {
@@ -65,6 +66,7 @@ impl UsageTable {
             rows: Vec::new(),
             page: 0,
             locale: conduit::i18n::locale(),
+            viewport_width: px(0.),
         }
     }
 
@@ -117,6 +119,11 @@ impl UsageTable {
                 + 28.
         }
 
+        let key = if self.tab == TableTab::Providers && col == 0 {
+            "usage.provider"
+        } else {
+            key
+        };
         let header = text_width(label(key));
         self.rows
             .iter()
@@ -124,6 +131,28 @@ impl UsageTable {
             .map(|value| text_width(value.as_ref()))
             .fold(header, f32::max)
             .clamp(64., 180.)
+    }
+
+    fn column_width(&self, col: usize) -> f32 {
+        let columns = self.columns();
+        let (key, width, _) = columns[col];
+        let width = width.unwrap_or_else(|| self.auto_width(col, key));
+        if !matches!(key, "usage.provider" | "usage.model") {
+            return width;
+        }
+
+        // Give spare space to names while retaining readable widths and
+        // horizontal scrolling when the viewport is narrower than the table.
+        let natural_width: f32 = columns
+            .iter()
+            .enumerate()
+            .map(|(col, (key, width, _))| width.unwrap_or_else(|| self.auto_width(col, key)))
+            .sum();
+        let flexible_columns = columns
+            .iter()
+            .filter(|(key, _, _)| matches!(*key, "usage.provider" | "usage.model"))
+            .count();
+        width + (f32::from(self.viewport_width) - natural_width).max(0.) / flexible_columns as f32
     }
 }
 
@@ -144,11 +173,10 @@ impl TableDelegate for UsageTable {
     }
 
     fn column(&self, col: usize, _: &App) -> Column {
-        let (mut key, width, numeric) = self.columns()[col];
+        let (mut key, _, numeric) = self.columns()[col];
         if self.tab == TableTab::Providers && col == 0 {
             key = "usage.provider";
         }
-        let width = width.unwrap_or_else(|| self.auto_width(col, key));
         Column::new(
             key,
             if col + 1 == self.columns().len() {
@@ -157,7 +185,7 @@ impl TableDelegate for UsageTable {
                 label(key)
             },
         )
-        .width(px(width))
+        .width(px(self.column_width(col)))
         .min_width(px(48.))
         .movable(false)
         .when(numeric, |column| column.text_right())

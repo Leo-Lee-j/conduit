@@ -603,6 +603,22 @@ impl UsagePanel {
                     .debug_selector(|| "usage-table-viewport".into())
                     .w_full()
                     .h(px(34. + 36. * page.range.len().clamp(2, 10) as f32 + 12.))
+                    .on_prepaint({
+                        let table = self.table.clone();
+                        move |bounds, _, cx| {
+                            let width = bounds.size.width;
+                            if table.read(cx).delegate().viewport_width != width {
+                                let table = table.clone();
+                                cx.defer(move |cx| {
+                                    table.update(cx, |table, cx| {
+                                        table.delegate_mut().viewport_width = width;
+                                        table.refresh(cx);
+                                        cx.notify();
+                                    });
+                                });
+                            }
+                        }
+                    })
                     .child(
                         div()
                             .debug_selector(|| "usage-records-table".into())
