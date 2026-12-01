@@ -6,6 +6,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if (-not $MakeNsis) {
+    $taskCompiler = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue
+    $taskCandidates = @(
+        if ($taskCompiler) { $taskCompiler.Source }
+        foreach ($taskDirectory in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+            if ($taskDirectory) { Join-Path $taskDirectory 'NSIS\makensis.exe' }
+        }
+        if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe' }
+    )
+    $MakeNsis = $taskCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+if (-not $MakeNsis -or -not (Test-Path -LiteralPath $MakeNsis -PathType Leaf)) {
+    throw "NSIS 3 is required. Install NSIS and pass -MakeNsis <path to makensis.exe>. Compiler not found: '$MakeNsis'."
+}
+$MakeNsis = (Resolve-Path -LiteralPath $MakeNsis).Path
+$taskNsisVersion = & $MakeNsis /VERSION
+if ($LASTEXITCODE -ne 0 -or "$taskNsisVersion" -notmatch '^v?3\.') {
+    throw "NSIS 3 is required. Compiler '$MakeNsis' reported: $taskNsisVersion"
+}
+Write-Host "NSIS compiler: $MakeNsis ($taskNsisVersion)"
 Push-Location $taskRoot
 try {
     if (-not $SkipBuild) {
@@ -31,14 +51,6 @@ try {
         if ([Diagnostics.FileVersionInfo]::GetVersionInfo($taskBinary).ProductVersion -ne $taskVersion) {
             throw "Executable version does not match Cargo.toml; rebuild before packaging: $taskBinary"
         }
-    }
-    if (-not $MakeNsis) {
-        $taskCompiler = Get-Command makensis.exe -ErrorAction SilentlyContinue
-        if ($taskCompiler) { $MakeNsis = $taskCompiler.Source }
-        else { $MakeNsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe' }
-    }
-    if (-not (Test-Path -LiteralPath $MakeNsis)) {
-        throw 'NSIS 3 is required. Install NSIS and pass -MakeNsis <path to makensis.exe>.'
     }
     if (-not $RuntimeDir) {
         $taskVsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

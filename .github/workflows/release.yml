@@ -138,12 +138,27 @@ jobs:
         with:
           shared-key: windows-msvc
           cache-on-failure: true
-      - name: Build and package
+      - name: Install NSIS
         shell: pwsh
         run: |
           choco install nsis --yes --no-progress
           if ($LASTEXITCODE) { throw 'NSIS installation failed.' }
-          ./scripts/package-windows.ps1 -MakeNsis "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
+          $compiler = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue
+          $candidates = @(
+            if ($compiler) { $compiler.Source }
+            foreach ($directory in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+              if ($directory) { Join-Path $directory 'NSIS/makensis.exe' }
+            }
+          )
+          $makeNsis = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $makeNsis) { throw 'Cannot locate the installed NSIS compiler.' }
+          $version = & $makeNsis /VERSION
+          if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^v?3\.') { throw "NSIS 3 is required; found: $version" }
+          Write-Host "NSIS compiler: $makeNsis ($version)"
+          "NSIS_COMPILER_PATH=$makeNsis" >> $env:GITHUB_ENV
+      - name: Build and package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -MakeNsis $env:NSIS_COMPILER_PATH
       - name: Build manifest signing tool
         run: cargo build --locked --release --bin release-manifest
       - name: Retain installer and signing tool
