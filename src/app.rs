@@ -806,7 +806,8 @@ impl ConduitApp {
             .collect();
         let model_cache_changed = had_ccs_cache != store.ccs_catalog.is_some()
             || cached_engines != store.cli_model_catalogs.len();
-        let scroll = gpui_kit::ListState::new(0, ListAlignment::Bottom, px(240.));
+        // Short conversations grow down from the top; ChatTimeline follows the tail on overflow.
+        let scroll = gpui_kit::ListState::new(0, ListAlignment::Top, px(240.));
         let app = cx.entity().downgrade();
         let timeline = cx.new(|_| shell::ChatTimeline::new(app.clone(), scroll.clone()));
         let sidebar_view = cx

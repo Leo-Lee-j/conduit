@@ -82,6 +82,17 @@ fn position(app: &Entity<ConduitApp>, cx: &mut VisualTestContext) -> (usize, Pix
     })
 }
 
+fn assert_following_tail(scroll: &gpui_kit::ListState) {
+    let last = scroll
+        .bounds_for_item(scroll.item_count() - 1)
+        .expect("the latest message must be measured and visible");
+    let bottom = scroll.viewport_bounds().bottom();
+    assert!(
+        last.bottom() >= bottom - px(1.) && last.bottom() <= bottom + px(1.),
+        "the latest message must remain at the viewport bottom while following"
+    );
+}
+
 /// Dispatch multiple packets without allowing a paint between them. Ordinary
 /// simulate_event calls redraw between packets and hide the stale-anchor bug.
 fn wheel_burst(
@@ -383,8 +394,8 @@ fn chat_wheel_reverses_before_layout_without_enabling_tail_follow(cx: &mut TestA
     let (app, cx) = fixture(cx);
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
-            app.scroll = gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Bottom, px(240.))
-                .measure_all();
+            app.scroll =
+                gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(240.)).measure_all();
             let owner = cx.weak_entity();
             app.timeline = cx.new(|_| super::ChatTimeline::new(owner, app.scroll.clone()));
             app.timeline_session = None;
@@ -502,10 +513,7 @@ fn chat_wheel_during_stream_preserves_history_and_resumes_follow_at_bottom(
         cx.update(|_, cx| {
             let app = app.read(cx);
             assert!(app.at_bottom);
-            assert_eq!(
-                app.scroll.logical_scroll_top().item_ix,
-                app.scroll.item_count()
-            );
+            assert_following_tail(&app.scroll);
         });
     }
     assert!(position(&app, cx) > previous_end);

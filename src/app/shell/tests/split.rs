@@ -1,4 +1,4 @@
-use super::{draw, fixture, pixels, position, settle};
+use super::{assert_following_tail, draw, fixture, pixels, position, settle};
 use crate::app::shell::TimelineSource;
 use gpui_kit::{
     InputEvent as _, ListOffset, Modifiers, MouseButton, ScrollWheelEvent, TestAppContext, px, size,
@@ -101,10 +101,26 @@ fn split_chat_scroll_and_stream_updates_preserve_the_other_pane(cx: &mut TestApp
         })
     });
     settle(cx);
-    assert!(
-        scroll.is_scrolled_to_end() == Some(true)
-            || scroll.logical_scroll_top().item_ix == scroll.item_count()
-    );
+    assert_following_tail(&scroll);
+    assert_eq!(position(&app, cx), left);
+
+    // Returning with the wheel must resume following independently too.
+    let pointer = scroll.viewport_bounds().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: pointer,
+        delta: pixels(120.),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(!state.borrow().at_bottom);
+    cx.simulate_event(ScrollWheelEvent {
+        position: pointer,
+        delta: pixels(-120.),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(state.borrow().at_bottom);
+    assert_following_tail(&scroll);
     assert_eq!(position(&app, cx), left);
 
     let right = scroll.logical_scroll_top();

@@ -75,6 +75,20 @@ impl ConduitApp {
                     loading = loading.child(Spinner::new());
                 }
                 messages = messages.child(loading);
+            } else if session.message_count == 0
+                && let Some(footer) = self.turn_activity_footer(session.id)
+            {
+                // CLI commands can report activity before producing a transcript item.
+                messages = messages.child(
+                    div().w_full().px(px(chat::CHAT_CONTENT_GUTTER)).child(
+                        div()
+                            .w_full()
+                            .when(!self.store.ui.full_width_content, |row| {
+                                row.max_w(px(chat::CHAT_CONTENT_MAX_WIDTH)).mx_auto()
+                            })
+                            .child(footer),
+                    ),
+                );
             } else if session.message_count == 0 {
                 messages = messages.child(
                     v_flex()

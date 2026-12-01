@@ -12,6 +12,23 @@ fn start() -> ListOffset {
     }
 }
 
+fn at_end(scroll: &ListState) -> bool {
+    let top = scroll.logical_scroll_top();
+    let count = scroll.item_count();
+    if top.item_ix >= count {
+        return true;
+    }
+    // Top-aligned lists retain the visible anchor after laying out the tail.
+    // Earlier history can still be unmeasured, so checking the total height is
+    // insufficient. Every row from this anchor to the end must be measured.
+    let viewport = scroll.viewport_bounds();
+    viewport.size.height > px(0.)
+        && scroll
+            .bounds_for_item(count - 1)
+            .is_some_and(|last| last.bottom() <= viewport.bottom() + px(1.))
+        && (top.item_ix..count).all(|index| scroll.bounds_for_item(index).is_some())
+}
+
 fn viewport_top(scroll: &ListState) -> ListOffset {
     let mut top = ListOffset {
         item_ix: scroll.item_count(),
@@ -67,7 +84,7 @@ impl Wheel {
             && self.context == Some(source.context(app))
             && self.pending.is_none()
             && !source.navigating(app)
-            && scroll.logical_scroll_top().item_ix >= scroll.item_count()
+            && at_end(scroll)
     }
 
     // A session switch or a rebuilt row map can reuse the same numeric offset.
@@ -88,10 +105,7 @@ impl Wheel {
         // The built-in handler has already changed the list. Test the captured
         // anchor, not that handler's result or an unresolved wheel target.
         scroll.scroll_to(origin);
-        if pending.is_none()
-            && delta < px(0.)
-            && (origin.item_ix >= scroll.item_count() || scroll.is_scrolled_to_end() == Some(true))
-        {
+        if pending.is_none() && delta < px(0.) && at_end(scroll) {
             // Discard overscroll instead of toggling follow off and back on.
             // That toggle inserts the latest-message row above the composer,
             // resizing the transcript for one frame on every wheel packet.
@@ -129,6 +143,14 @@ impl Wheel {
     ) {
         if let Some(app) = app.upgrade() {
             self.sync(app.read(cx), source);
+            // Top alignment resolves the final visible anchor during list layout.
+            // Reference panes have no poll_streams hook, so also check the last
+            // completed layout before returning when there is no pending wheel.
+            if matches!(source, TimelineSource::Session(_))
+                && self.resume_follow(app.read(cx), source, scroll)
+            {
+                app.update(cx, |app, cx| source.scrolled(scroll, true, app, cx));
+            }
         }
         let Some(pending) = self.pending.take() else {
             return;

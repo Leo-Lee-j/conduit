@@ -20,6 +20,19 @@ fn reveal_message_action(button: Button, group: SharedString) -> Button {
         .focus_visible(|style| style.opacity(1.))
 }
 
+// Live status and completed reply actions share one message-footer rhythm.
+fn message_footer() -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .min_h(px(24.))
+        .justify_start()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(10.))
+        .text_color(rgb(palette().faint))
+}
+
 mod edit_group;
 #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
 pub(in crate::app) mod profiling;
@@ -350,9 +363,9 @@ impl ConduitApp {
         .detach();
     }
 
-    /// Live engine activity above the composer. Turn steps live
-    /// in [`Self::turn_stats_tags`], pinned to the composer's top-right corner.
-    pub(super) fn turn_activity_strip(&self, session_id: u64) -> Option<AnyElement> {
+    /// Live footer on the last visible row of the turn. Once the run ends,
+    /// the final reply's hover actions and metadata take over the same space.
+    pub(in crate::app) fn turn_activity_footer(&self, session_id: u64) -> Option<AnyElement> {
         let session = self.session(session_id)?;
         let run = self.session_control.runs.get(&session_id)?;
         let activity = run.activity_label();
@@ -378,30 +391,11 @@ impl ConduitApp {
         } else {
             run.reasoning_effort.label().to_owned()
         };
+        let effort = conduit::i18n::format("chat.reasoning_effort", &[("effort", effort)]);
         Some(
-            h_flex()
+            message_footer()
                 .id("engine-activity")
                 .debug_selector(|| "engine-activity".into())
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .child(provider_icon(session.provider))
-                .child(
-                    div()
-                        .id("engine-activity-text")
-                        .debug_selector(|| "engine-activity-text".into())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette().muted))
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(activity.clone())
-                                .build(window, cx)
-                        })
-                        .child(activity_preview),
-                )
                 .child(
                     div()
                         .id("engine-activity-spinner")
@@ -411,32 +405,58 @@ impl ConduitApp {
                 )
                 .child(
                     div()
+                        .id("engine-activity-text")
+                        .debug_selector(|| "engine-activity-text".into())
+                        // Natural width keeps metadata next to the status. Long
+                        // commands can shrink without moving it to the far edge.
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .max_w(px(320.))
+                        .truncate()
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(activity.clone())
+                                .build(window, cx)
+                        })
+                        .child(activity_preview),
+                )
+                .child(
+                    div()
                         .debug_selector(|| "engine-elapsed".into())
                         .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette().faint))
                         .child(format_elapsed(run.turn_started.elapsed(), false)),
                 )
                 .child(
                     div()
+                        .id("engine-model")
                         .debug_selector(|| "engine-model".into())
                         .min_w_0()
                         .max_w(px(240.))
+                        .flex_shrink_1()
                         .truncate()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette().muted))
+                        .tooltip({
+                            let model = model.clone();
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(model.clone())
+                                    .build(window, cx)
+                            }
+                        })
                         .child(model),
                 )
                 .child(
                     div()
+                        .id("engine-reasoning-effort")
                         .debug_selector(|| "engine-reasoning-effort".into())
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette().faint))
-                        .child(conduit::i18n::format(
-                            "chat.reasoning_effort",
-                            &[("effort", effort.to_string())],
-                        )),
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .truncate()
+                        .tooltip({
+                            let effort = effort.clone();
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(effort.clone())
+                                    .build(window, cx)
+                            }
+                        })
+                        .child(effort),
                 )
                 .into_any_element(),
         )
@@ -707,16 +727,11 @@ impl ConduitApp {
         let count = group.count;
         let failures = group.failures;
         let running = group.running;
-        let elapsed = self
-            .session_control
-            .runs
-            .get(&session_id)
-            .map(|run| run.turn_started.elapsed())
-            .unwrap_or_default();
         let label = if running {
-            conduit::i18n::format(
-                "chat.running",
-                &[("arg0", format_elapsed(elapsed, false).to_string())],
+            format!(
+                "{} · {}",
+                conduit::i18n::text_static("events.running"),
+                conduit::i18n::format("chat.tool_calls", &[("count", count.to_string())]),
             )
         } else if failures > 0 {
             conduit::i18n::format(
@@ -808,6 +823,7 @@ impl ConduitApp {
         start: usize,
         end: usize,
         group_key: String,
+        footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let motion_generation = self
@@ -820,7 +836,7 @@ impl ConduitApp {
             .px(px(CHAT_CONTENT_GUTTER))
             .pb(px(CHAT_BLOCK_GAP))
             .child(
-                div()
+                v_flex()
                     .id(SharedString::from(format!(
                         "tool-group-row-{session_id}-{start}"
                     )))
@@ -831,7 +847,8 @@ impl ConduitApp {
                     })
                     .border(px(MESSAGE_CARD_BORDER))
                     .border_color(transparent_black())
-                    .child(self.tool_group_header(session_id, start, end, group_key, false, cx)),
+                    .child(self.tool_group_header(session_id, start, end, group_key, false, cx))
+                    .when_some(footer, |row, footer| row.child(div().pt_1().child(footer))),
             );
         if let Some((generation, _)) = motion_generation {
             row.with_animation(
@@ -1204,7 +1221,14 @@ impl ConduitApp {
         let (element, markdown) = self.selected_session.map_or_else(
             || (div().into_any_element(), None),
             |session| {
-                self.render_session_message(session, index, self.chat_rows.group(index), window, cx)
+                self.render_session_message(
+                    session,
+                    index,
+                    self.chat_rows.group(index),
+                    row + 1 == self.chat_rows.rows.len(),
+                    window,
+                    cx,
+                )
             },
         );
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
@@ -1222,6 +1246,7 @@ impl ConduitApp {
         session_id: u64,
         index: usize,
         group: Option<rows::Group>,
+        last_row: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (
@@ -1255,7 +1280,13 @@ impl ConduitApp {
                 state
             })
         });
-        let element = self.render_message_content(session_id, index, group, markdown.as_ref(), cx);
+        // Use the display row, not the last raw message: empty placeholders and
+        // collapsed tool groups must not hide or duplicate the live footer.
+        let footer = last_row
+            .then(|| self.turn_activity_footer(session_id))
+            .flatten();
+        let element =
+            self.render_message_content(session_id, index, group, markdown.as_ref(), footer, cx);
         (element, markdown)
     }
 
@@ -1265,6 +1296,7 @@ impl ConduitApp {
         index: usize,
         group: Option<rows::Group>,
         markdown: Option<&Entity<gpui_kit::base::text::TextViewState>>,
+        footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(session) = self
@@ -1308,6 +1340,7 @@ impl ConduitApp {
                 start,
                 end,
                 session.messages[start].key.clone(),
+                footer,
                 cx,
             );
         }
@@ -1626,29 +1659,15 @@ impl ConduitApp {
                     .opacity(0.)
                     .group_hover(message_group.clone(), |this| this.opacity(1.))
                     .child(model_mark(provider, model_id).text_color(rgb(palette().faint)))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(palette().faint))
-                            .min_w_0()
-                            .truncate()
-                            .child(model_label),
-                    );
+                    .child(div().min_w_0().truncate().child(model_label));
                 let timestamp_meta = div()
                     .debug_selector(move || format!("reply-timestamp-{index}"))
                     .flex_shrink_0()
-                    .text_size(px(10.))
-                    .text_color(rgb(palette().faint))
                     .opacity(0.)
                     .group_hover(message_group.clone(), |this| this.opacity(1.))
                     .child(timestamp.clone());
-                let actions = h_flex()
+                let actions = message_footer()
                     .debug_selector(move || format!("reply-actions-{index}"))
-                    .w_full()
-                    .min_w_0()
-                    .justify_start()
-                    .items_center()
-                    .gap(px(8.))
                     .child(controls)
                     .child(model_meta)
                     .child(timestamp_meta)
@@ -1663,8 +1682,6 @@ impl ConduitApp {
                                 div()
                                     .debug_selector(move || format!("reply-elapsed-{index}"))
                                     .flex_shrink_0()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(palette().faint))
                                     .opacity(0.)
                                     .group_hover(message_group.clone(), |style| style.opacity(1.))
                                     .child(label),
@@ -2272,7 +2289,7 @@ impl ConduitApp {
             })
             .when(!compact_activity, |row| row.pb(px(CHAT_BLOCK_GAP)))
             .child(
-                div()
+                v_flex()
                     .id(SharedString::from(format!(
                         "message-{}-{}",
                         session_id, item.key
@@ -2291,6 +2308,9 @@ impl ConduitApp {
                     })
                     .when(highlighted, |row| row.bg(rgb(palette().surface_hover)))
                     .child(element)
+                    .when_some(footer, |card, footer| {
+                        card.child(div().pt_1().child(footer))
+                    })
                     .map(|card| {
                         // Observe actual paint in both dev and release probes. This
                         // transparent wrapper has no production layout/state cost.

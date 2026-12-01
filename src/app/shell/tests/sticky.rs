@@ -1,4 +1,4 @@
-use super::{fixture, pixels, position, settle};
+use super::{assert_following_tail, fixture, pixels, position, settle};
 use crate::app::{ConduitApp, shell::TimelineSource};
 use gpui_kit::{
     Entity, ListOffset, Modifiers, MouseButton, ScrollWheelEvent, TestAppContext,
@@ -142,10 +142,7 @@ fn sticky_prompt_uses_visible_rows_at_tail_and_during_streaming(cx: &mut TestApp
     cx.update(|_, cx| {
         let app = app.read(cx);
         assert!(app.at_bottom);
-        assert_eq!(
-            app.scroll.logical_scroll_top().item_ix,
-            app.scroll.item_count()
-        );
+        assert_following_tail(&app.scroll);
     });
 
     cx.update(|_, cx| {

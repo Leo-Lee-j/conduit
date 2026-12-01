@@ -175,12 +175,17 @@ impl TimelineSource {
         match self {
             Self::Main => app.render_message(row, window, cx),
             Self::Session(state) => {
-                let (id, index, group) = {
+                let (id, index, group, last_row) = {
                     let state = state.borrow();
                     let index = state.rows.message(row);
-                    (state.session, index, state.rows.group(index))
+                    (
+                        state.session,
+                        index,
+                        state.rows.group(index),
+                        row + 1 == state.rows.rows.len(),
+                    )
                 };
-                app.render_session_message(id, index, group, window, cx)
+                app.render_session_message(id, index, group, last_row, window, cx)
             }
         }
     }

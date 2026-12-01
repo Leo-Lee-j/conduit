@@ -19,7 +19,7 @@ impl ReferenceChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let scroll = gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Bottom, px(240.));
+        let scroll = gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(240.));
         let source = super::super::shell::TimelineSource::session(session, scroll.clone());
         let timeline = cx.new(|_| {
             super::super::shell::ChatTimeline::for_session(app.clone(), scroll, source.clone())
