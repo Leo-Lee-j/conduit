@@ -695,6 +695,123 @@ fn settings_cli_updates_report_versions_errors_and_discard_changed_paths(cx: &mu
 }
 
 #[gpui_kit::test]
+fn settings_cli_updates_only_wait_for_the_target_engine(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    use crate::{
+        app::state::{ActiveRun, CommitGeneration, SessionNaming},
+        chat_runtime::{ChatRuntime, StartRequest},
+        domain::{PermissionLevel, Provider},
+        models::OpenCodeModelsProbe,
+    };
+    use std::time::Instant;
+
+    let (app, cx) = fixture(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.writable = true;
+            let assert_busy = |app: &ConduitApp, expected: Option<Provider>| {
+                for target in Provider::ALL {
+                    assert_eq!(
+                        app.cli_update_busy(target),
+                        expected == Some(target),
+                        "only {expected:?} tasks should block {target:?} updates"
+                    );
+                }
+            };
+            assert_busy(app, None);
+            // Exercise the production launch path behind the save gate. No CLI starts.
+            for provider in Provider::ALL {
+                let (runtime, release) = ChatRuntime::start_after_save(StartRequest {
+                    intent: Default::default(),
+                    provider,
+                    executable: std::env::current_exe().unwrap().join("missing-cli.exe"),
+                    cwd: std::env::temp_dir(),
+                    prompt: "fixture".into(),
+                    native_id: None,
+                    model: None,
+                    permission: PermissionLevel::ReadOnly,
+                    tool_policy: Default::default(),
+                    effort: Default::default(),
+                    route: Default::default(),
+                });
+                app.session_control.runs.insert(
+                    42,
+                    ActiveRun::new(
+                        runtime,
+                        std::env::temp_dir(),
+                        "turn-0".into(),
+                        Default::default(),
+                        None,
+                        Default::default(),
+                    ),
+                );
+                assert_busy(app, Some(provider));
+                app.install_cli_update(provider, cx);
+                assert!(app.probes.is_empty());
+                assert!(app.diagnostics[&provider].contains(provider.label()));
+                assert!(app.diagnostics[&provider].contains("请等待"));
+                app.session_control.runs[&42].runtime.cancel();
+                assert_busy(app, Some(provider));
+                app.session_control.runs.clear();
+                drop(release);
+                assert_busy(app, None);
+            }
+
+            // Helpers use their launch engine even when the selected settings change.
+            for provider in Provider::ALL {
+                app.new_session_provider = Provider::Codex;
+                app.store.ui.naming_provider = Some(Provider::Codex);
+                app.store.git.generation_provider = Some(Provider::Codex);
+                let runtime = ChatRuntime::start_text_with_route_in(
+                    provider,
+                    std::env::current_exe().unwrap().join("missing-cli.exe"),
+                    "fixture".into(),
+                    None,
+                    Default::default(),
+                    std::env::temp_dir(),
+                );
+                app.session_control.namings.insert(
+                    42,
+                    SessionNaming {
+                        automatic: true,
+                        runtime,
+                        started: Instant::now(),
+                        parts: vec![],
+                        error: None,
+                        cleanup_error: None,
+                    },
+                );
+                assert_busy(app, Some(provider));
+                let naming = app.session_control.namings.remove(&42).unwrap();
+                app.git.generation = Some(CommitGeneration {
+                    cancelled: false,
+                    path: std::env::temp_dir(),
+                    runtime: naming.runtime,
+                    started: Instant::now(),
+                    original: String::new(),
+                    last_diagnostic: None,
+                    parts: vec![],
+                    error: None,
+                    cleanup_error: None,
+                });
+                assert_busy(app, Some(provider));
+                app.git.generation.as_ref().unwrap().runtime.cancel();
+                assert_busy(app, Some(provider));
+                app.git.generation = None;
+                assert_busy(app, None);
+            }
+
+            let (probe, _sender) = OpenCodeModelsProbe::test_pending();
+            app.opencode_model_probes
+                .insert(std::env::temp_dir(), probe);
+            assert_busy(app, Some(Provider::OpenCode));
+            app.opencode_model_probes.clear();
+            assert_busy(app, None);
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn settings_cli_install_progress_results_and_task_interlocks(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     use crate::cli::{

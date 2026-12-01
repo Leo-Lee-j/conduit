@@ -987,7 +987,7 @@
   "settings.cli.configuration_save_failed": "Configuration save failed",
   "settings.cli.stopping_the_update_process": "Stopping the update process…",
   "settings.cli.cancelling_update_check": "Cancelling update check…",
-  "settings.cli.wait_for_running_cli_tasks_to_finish": "Wait for running CLI tasks to finish before updating.",
+  "settings.cli.wait_for_running_cli_tasks_to_finish": "Wait for tasks using %{engine} to finish before updating, including chats, title generation, commit messages, and model queries.",
   "settings.cli.checking_version_and_detecting_installation_method": "Checking version and detecting installation method…",
   "settings.cli.unable_to_update": "Unable to update: %{error}",
   "settings.cli.reading_local_version_and_checking_the_latest": "Reading local version and checking the latest official version…",

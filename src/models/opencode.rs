@@ -49,6 +49,18 @@ pub struct OpenCodeModelsProbe {
 }
 
 impl OpenCodeModelsProbe {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn test_pending() -> (Self, mpsc::Sender<ModelCatalog>) {
+        let (sender, events) = mpsc::channel();
+        (
+            Self {
+                events,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+            sender,
+        )
+    }
+
     pub fn start(settings: cli::CliSettings, cwd: PathBuf, refresh: bool) -> Self {
         let (sender, events) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));

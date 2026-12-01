@@ -182,11 +182,22 @@ impl ConduitApp {
         self.probes.values().any(|probe| probe.installing_update)
     }
 
-    fn cli_update_busy(&self) -> bool {
-        !self.session_control.runs.is_empty()
-            || !self.session_control.namings.is_empty()
-            || self.git.generation.is_some()
-            || !self.opencode_model_probes.is_empty()
+    pub(super) fn cli_update_busy(&self, provider: Provider) -> bool {
+        self.session_control
+            .runs
+            .values()
+            .any(|run| run.runtime.cli_provider() == Some(provider))
+            || self
+                .session_control
+                .namings
+                .values()
+                .any(|naming| naming.runtime.cli_provider() == Some(provider))
+            || self
+                .git
+                .generation
+                .as_ref()
+                .is_some_and(|generation| generation.runtime.cli_provider() == Some(provider))
+            || (provider == Provider::OpenCode && !self.opencode_model_probes.is_empty())
     }
 
     pub(in crate::app) fn install_cli_update(
@@ -201,11 +212,13 @@ impl ConduitApp {
         {
             return;
         }
-        if self.cli_update_busy() {
+        if self.cli_update_busy(provider) {
             self.diagnostics.insert(
                 provider,
-                conduit::i18n::text_static("settings.cli.wait_for_running_cli_tasks_to_finish")
-                    .into(),
+                conduit::i18n::format(
+                    "settings.cli.wait_for_running_cli_tasks_to_finish",
+                    &[("engine", provider.label().to_string())],
+                ),
             );
             cx.notify();
             return;
@@ -498,7 +511,7 @@ impl ConduitApp {
             .get(&provider)
             .is_some_and(|probe| probe.installing_update);
         let any_installing = self.cli_installing();
-        let update_busy = self.cli_update_busy();
+        let update_busy = self.cli_update_busy(provider);
         let disabled = disabled || any_installing;
         let probing = self.probes.contains_key(&provider);
         let checking_updates = self
@@ -721,8 +734,9 @@ impl ConduitApp {
                             div()
                                 .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().muted))
-                                .child(conduit::i18n::text_static(
+                                .child(conduit::i18n::format(
                                     "settings.cli.wait_for_running_cli_tasks_to_finish",
+                                    &[("engine", provider.label().to_string())],
                                 )),
                         )
                     })

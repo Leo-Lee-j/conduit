@@ -987,7 +987,7 @@
   "settings.cli.configuration_save_failed": "配置保存失败",
   "settings.cli.stopping_the_update_process": "正在停止更新进程…",
   "settings.cli.cancelling_update_check": "正在取消更新检查…",
-  "settings.cli.wait_for_running_cli_tasks_to_finish": "请等待正在运行的 CLI 任务结束后再更新。",
+  "settings.cli.wait_for_running_cli_tasks_to_finish": "请等待正在使用 %{engine} 的任务结束后再更新（包括会话、自动命名、提交说明生成及模型查询）。",
   "settings.cli.checking_version_and_detecting_installation_method": "正在检查版本并识别安装方式…",
   "settings.cli.unable_to_update": "无法更新：%{error}",
   "settings.cli.reading_local_version_and_checking_the_latest": "正在读取本机版本并检查官方最新版本…",

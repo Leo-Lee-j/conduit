@@ -101,6 +101,8 @@ pub struct StartRequest {
 
 pub struct ChatRuntime {
     identity: String,
+    // Capture the launched engine; settings and the selected session may change later.
+    cli_provider: Option<Provider>,
     pub events: crate::event_queue::Receiver,
     controls: Sender<Control>,
     cancelled: Arc<AtomicBool>,
@@ -127,6 +129,9 @@ impl ChatRuntime {
     pub(crate) fn identity(&self) -> &str {
         &self.identity
     }
+    pub(crate) fn cli_provider(&self) -> Option<Provider> {
+        self.cli_provider
+    }
     /// Controllable event source for UI concurrency regressions; starts no CLI.
     #[cfg(all(test, feature = "ui-tests"))]
     pub(crate) fn test_channel() -> (Self, crate::event_queue::Sender) {
@@ -135,6 +140,7 @@ impl ChatRuntime {
         (
             Self {
                 identity: Self::next_identity(),
+                cli_provider: None,
                 events,
                 controls,
                 cancelled: Arc::new(AtomicBool::new(false)),
@@ -239,7 +245,9 @@ impl ChatRuntime {
             route,
             text_only: true,
         });
-        Self::start_adapter_gated(adapter, executable, None, cwd, None)
+        let mut runtime = Self::start_adapter_gated(adapter, executable, None, cwd, None);
+        runtime.cli_provider = Some(provider);
+        runtime
     }
     #[cfg(test)]
     pub fn start(
@@ -299,7 +307,9 @@ impl ChatRuntime {
             route,
             text_only: false,
         });
-        Self::start_adapter_gated(adapter, executable, None, cwd, gate)
+        let mut runtime = Self::start_adapter_gated(adapter, executable, None, cwd, gate);
+        runtime.cli_provider = Some(provider);
+        runtime
     }
 
     #[cfg(test)]
@@ -326,8 +336,11 @@ impl ChatRuntime {
         args: Vec<String>,
         cwd: PathBuf,
     ) -> Self {
+        let provider = protocol.provider();
         let adapter = crate::cli_adapter::from_protocol(protocol, cwd.clone());
-        Self::start_adapter_gated(adapter, executable, Some(args), cwd, None)
+        let mut runtime = Self::start_adapter_gated(adapter, executable, Some(args), cwd, None);
+        runtime.cli_provider = Some(provider);
+        runtime
     }
     /// A read-only history adapter has no resumed thread and never owns a model turn.
     pub(crate) fn read_child_history(
@@ -345,7 +358,9 @@ impl ChatRuntime {
             parent,
             result,
         );
-        Self::start_adapter_gated(Box::new(adapter), executable, None, cwd, None)
+        let mut runtime = Self::start_adapter_gated(Box::new(adapter), executable, None, cwd, None);
+        runtime.cli_provider = Some(Provider::Codex);
+        runtime
     }
 
     /// Native files are read on a cancellable worker; no CLI or model turn is started.
@@ -432,6 +447,7 @@ impl ChatRuntime {
         });
         Self {
             identity: Self::next_identity(),
+            cli_provider: None,
             events,
             controls,
             cancelled,
