@@ -20,6 +20,7 @@ pub(super) struct QuestionDraft {
     pub(super) question: UserQuestion,
     pub(super) selected: HashSet<usize>,
     pub(super) custom: AnswerInput,
+    focus: FocusHandle,
     pub(super) _subscription: Subscription,
 }
 
@@ -339,6 +340,33 @@ mod tests {
             let _ = window.draw(cx);
         });
         assert!(cx.debug_bounds("cli-user-input").is_some());
+        let question = cx.debug_bounds("cli-question-text-0").unwrap();
+        let start = gpui_kit::point(question.left() + px(1.), question.center().y);
+        let end = gpui_kit::point(question.right() - px(1.), question.center().y);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                gpui_kit::base::TextSelection::selected_text(window, cx),
+                "选择方案？"
+            );
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("SENTINEL".into()));
+            window.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("选择方案？".into())
+            );
+            assert!(
+                app.read(cx).session_control.runs[&1].question_drafts["question-1"]
+                    .iter()
+                    .all(|draft| draft.answers(cx).is_empty())
+            );
+        });
         let click = |cx: &mut VisualTestContext, selector: &'static str| {
             let center = cx.debug_bounds(selector).unwrap().center();
             cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
@@ -488,6 +516,7 @@ impl QuestionDraft {
             question,
             selected: Default::default(),
             custom,
+            focus: cx.focus_handle(),
             _subscription: subscription,
         }
     }
@@ -639,6 +668,18 @@ impl ConduitApp {
                 let mut card = v_flex()
                     .w_full()
                     .min_w_0()
+                    .track_focus(&draft.focus)
+                    .on_mouse_up(MouseButton::Left, {
+                        let focus = draft.focus.clone();
+                        move |_, window, cx| {
+                            if !gpui_kit::base::TextSelection::selected_text(window, cx)
+                                .trim()
+                                .is_empty()
+                            {
+                                focus.focus(window, cx);
+                            }
+                        }
+                    })
                     .gap_3()
                     .when(!question.header.is_empty(), |card| {
                         card.child(
@@ -650,10 +691,17 @@ impl ConduitApp {
                     })
                     .child(
                         div()
+                            .debug_selector(move || format!("cli-question-text-{question_index}"))
                             .text_size(px(15.))
                             .font_semibold()
                             .line_height(relative(1.5))
-                            .child(question.question.clone()),
+                            .child(gpui_kit::base::SelectableText::new(
+                                SharedString::from(format!(
+                                    "cli-question-{session}-{}-{question_index}",
+                                    approval.id
+                                )),
+                                question.question.clone(),
+                            )),
                     )
                     .when(!question.options.is_empty(), |card| {
                         card.child(div().text_xs().text_color(rgb(palette().muted)).child(
