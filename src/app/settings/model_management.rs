@@ -282,7 +282,6 @@ impl ConduitApp {
                 .title(conduit::i18n::text_static(
                     "settings.model_management.manage_cli_models",
                 ))
-                .margin_top(px(32.))
                 .overlay_closable(false)
                 .w((window.viewport_size().width - px(60.)).clamp(px(0.), px(620.)))
                 .content(move |body, _, _| body.child(editor.clone()))

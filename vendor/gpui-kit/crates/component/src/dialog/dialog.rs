@@ -219,7 +219,7 @@ impl Default for DialogProps {
     fn default() -> Self {
         Self {
             margin_top: None,
-            centered: false,
+            centered: true,
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -227,7 +227,7 @@ impl Default for DialogProps {
             overlay_visible: false,
             close_button: true,
             overlay_closable: true,
-            entrance: DialogEntrance::default(),
+            entrance: DialogEntrance::Fade,
         }
     }
 }
@@ -484,14 +484,15 @@ impl Dialog {
         self
     }
 
-    /// Set the top offset of the dialog, defaults to None, will use the 1/10 of the viewport height.
+    /// Sets an explicit top offset instead of the default vertical centering.
     pub fn margin_top(mut self, margin_top: impl Into<Pixels>) -> Self {
         self.props.margin_top = Some(margin_top.into());
+        self.props.centered = false;
         self
     }
 
-    /// Centers the dialog vertically in the window, whatever its height, in
-    /// place of the [`Self::margin_top`] offset.
+    /// Centers the dialog vertically in the window (the default), whatever
+    /// its height, in place of the [`Self::margin_top`] offset.
     pub fn centered(mut self) -> Self {
         self.props.centered = true;
         self
@@ -541,7 +542,7 @@ impl Dialog {
         self
     }
 
-    /// Sets how the dialog enters, defaulting to [`DialogEntrance::SlideDown`].
+    /// Sets how the dialog enters, defaulting to [`DialogEntrance::Fade`].
     ///
     /// This controls the surface and backdrop together, and closing animates
     /// both back out. Reduced motion skips both and shows the final state
@@ -661,11 +662,14 @@ impl RenderOnce for Dialog {
             );
         // The dialog keeps this much of the viewport clear around its edges,
         // so a small window shrinks the surface instead of letting it run off
-        // the window. A dialog that fits keeps `margin_top` (a tenth of the
-        // viewport by default); an overflowing one is snapped up to this edge
-        // margin so that the preferred offset does not waste usable height.
+        // the window. Centered dialogs share the same center at every nesting
+        // level. Only explicitly top-positioned dialogs use a cascade offset.
         let margin = cx.theme().spacing_tokens().lg;
-        let layer_offset = px(layer_ix as f32 * 16.);
+        let layer_offset = if self.props.centered {
+            px(0.)
+        } else {
+            px(layer_ix as f32 * 16.)
+        };
         let (anchor, y) = if self.props.centered {
             (Anchor::LeftCenter, view_size.height / 2.)
         } else {
@@ -1009,17 +1013,16 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("dialog layer {layer_ix} was not painted"))
     }
 
-    /// The clamp must not touch a dialog that already fits: the default width
-    /// and the tenth-of-the-viewport top offset are the documented contract.
+    /// A dialog that fits keeps its default width and centers its actual height.
     #[gpui::test]
-    fn a_dialog_that_fits_keeps_its_default_width_and_top_offset(cx: &mut TestAppContext) {
+    fn a_dialog_that_fits_keeps_its_default_width_and_center(cx: &mut TestAppContext) {
         let cx = window(cx, size(px(1000.), px(800.)));
         open(cx, |dialog, _, _| dialog.title("Fits").child("body"));
 
         let bounds = surface(cx, 0);
         assert_eq!(bounds.size.width, px(448.));
         assert_eq!(bounds.origin.x, px(276.));
-        assert_eq!(bounds.origin.y, px(80.));
+        assert_eq!(bounds.center(), point(px(500.), px(400.)));
     }
 
     /// A dialog wider and taller than the window must shrink to the viewport
@@ -1072,8 +1075,7 @@ pub(crate) mod tests {
         });
     }
 
-    /// Each stacked dialog steps down 16px; the deepest one must still end
-    /// above the bottom margin.
+    /// Nested dialogs stay centered and keep the same usable viewport height.
     #[gpui::test]
     fn stacked_dialogs_each_fit_the_window(cx: &mut TestAppContext) {
         let viewport = size(px(400.), px(300.));
@@ -1087,17 +1089,18 @@ pub(crate) mod tests {
 
         let first = surface(cx, 0);
         let second = surface(cx, 1);
-        assert_eq!(second.origin.y, first.origin.y + px(16.));
+        assert_eq!(first.center(), point(px(200.), px(150.)));
+        assert_eq!(second.center(), first.center());
         assert!(first.bottom() <= viewport.height - px(16.), "{first:?}");
         assert!(second.bottom() <= viewport.height - px(16.), "{second:?}");
-        assert!(second.size.height < first.size.height);
+        assert_eq!(second.size.height, first.size.height);
     }
 
     #[gpui::test]
     fn test_dialog_entrance_builder(cx: &mut TestAppContext) {
         cx.update(crate::init);
         cx.update(|cx| {
-            assert_eq!(Dialog::new(cx).props.entrance, DialogEntrance::SlideDown);
+            assert_eq!(Dialog::new(cx).props.entrance, DialogEntrance::Fade);
             for entrance in [
                 DialogEntrance::SlideDown,
                 DialogEntrance::Fade,
@@ -1152,7 +1155,11 @@ pub(crate) mod tests {
         let cx = window(cx, size(px(1000.), px(800.)));
         cx.update(|_, cx| cx.set_reduce_motion(false));
         open(cx, |dialog, _, _| {
-            dialog.title("Closing").child("body").margin_top(px(300.))
+            dialog
+                .title("Closing")
+                .child("body")
+                .margin_top(px(300.))
+                .entrance(DialogEntrance::SlideDown)
         });
 
         cx.background_executor.advance_clock(*ANIMATION_DURATION);

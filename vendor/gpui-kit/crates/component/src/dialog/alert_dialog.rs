@@ -262,23 +262,21 @@ impl AlertDialog {
 
     /// Sets the top offset of the alert dialog.
     ///
-    /// Without this, the surface keeps the [`Dialog`] default: a tenth of the
-    /// viewport height below the top edge, which pins short alerts near the
-    /// top of a tall window. Pass a larger offset to seat an alert further
-    /// down, e.g. in the vertical middle of the window.
+    /// Without this, the surface follows the [`Dialog`] default and centers
+    /// its actual height in the window.
     pub fn margin_top(mut self, margin_top: impl Into<Pixels>) -> Self {
         self.base = self.base.margin_top(margin_top);
         self
     }
 
-    /// Centers the alert dialog vertically in the window, whatever its
-    /// height, in place of the [`Self::margin_top`] offset.
+    /// Centers the alert dialog vertically in the window (the default),
+    /// whatever its height, in place of the [`Self::margin_top`] offset.
     pub fn centered(mut self) -> Self {
         self.base = self.base.centered();
         self
     }
 
-    /// Sets how the alert dialog enters, defaulting to [`DialogEntrance::SlideDown`].
+    /// Sets how the alert dialog enters, defaulting to [`DialogEntrance::Fade`].
     ///
     /// Shares the surface, backdrop, and reduced-motion policy of [`Dialog::entrance`].
     pub fn entrance(mut self, entrance: DialogEntrance) -> Self {
@@ -510,8 +508,7 @@ mod tests {
         });
     }
 
-    /// `margin_top` overrides the tenth-of-the-viewport default offset, which
-    /// seats a short alert near the top of a tall window.
+    /// `margin_top` overrides the default vertical centering with a fixed offset.
     #[gpui::test]
     fn margin_top_moves_the_alert_surface_off_the_default_offset(cx: &mut TestAppContext) {
         let cx = window(cx, size(px(800.), px(600.)));

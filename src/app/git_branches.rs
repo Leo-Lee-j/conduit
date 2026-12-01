@@ -947,7 +947,6 @@ fn open_form_dialog(
             .when(compact, |dialog| {
                 dialog.centered().entrance(DialogEntrance::Fade).p_3()
             })
-            .when(!compact, |dialog| dialog.margin_top(px(56.)))
             .on_ok(move |_, _, cx| confirm.update(cx, |form, cx| form.submit(cx)))
             .content({
                 let form = form.clone();

@@ -72,7 +72,6 @@ fn open(
         dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
             .w(px(width))
-            .margin_top(px(((f32::from(viewport.height) - height) * 0.5).max(16.)))
             .p_0()
             .gap_0()
             .close_button(false)

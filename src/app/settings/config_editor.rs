@@ -260,7 +260,6 @@ pub(super) fn show_editor(
         let dismiss = editor.clone();
         let saving = editor.read(cx).saving;
         dialog
-            .margin_top(px(32.))
             .w(px(
                 (f32::from(window.viewport_size().width) - 60.).clamp(0., 820.)
             ))
@@ -507,7 +506,6 @@ impl ConduitApp {
                         .title(conduit::i18n::text_static(
                             "settings.config_editor.add_mcp_service",
                         ))
-                        .margin_top(px(32.))
                         .w(px(
                             (f32::from(window.viewport_size().width) - 60.).clamp(0., 620.)
                         ))

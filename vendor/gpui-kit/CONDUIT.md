@@ -14,6 +14,11 @@ checkout without changing Cargo's cache or running a preparation script.
 
 - `crates/component/src/window_ext.rs`: exposes the active dialog count so a
   settings dialog can distinguish itself from a nested editor or confirmation.
+- `crates/component/src/dialog/dialog.rs`: centers dialogs by default and fades
+  them in at their final position. Nested dialogs retain the same window center
+  and available height; explicit top offsets remain available to callers.
+- `crates/component/src/dialog/alert_dialog.rs`: documents the shared centered,
+  fade-in defaults for alert dialogs.
 - `crates/base/src/text/style.rs`: optional quote/list/list-item refinements,
   list indentation, body-column text refinements, and a shared per-URL link
   decoration and SVG icon resolvers. Defaults retain upstream behavior.

@@ -307,7 +307,6 @@ impl ConduitApp {
             let view = view.clone();
             dialog
                 .w(px(420.))
-                .margin_top(px(120.))
                 .title(conduit::i18n::text_static("sessions.rename_session"))
                 .content(move |content, _, cx| {
                     let Some(input) = view.read(cx).rename_input.clone() else {
@@ -675,7 +674,6 @@ impl ConduitApp {
             let name = name.clone();
             dialog
                 .w(px(440.))
-                .margin_top(px(120.))
                 .title(conduit::i18n::text_static("sessions.remove_workspace"))
                 .content(move |content, _, _| {
                     let confirm = view.clone();

@@ -28,6 +28,8 @@ PATCHED = {
     "crates/component/src/highlighter/mod.rs",
     "crates/component/src/highlighter/syntect_backend.rs",
     "crates/component/src/window_ext.rs",
+    "crates/component/src/dialog/dialog.rs",
+    "crates/component/src/dialog/alert_dialog.rs",
 }
 
 

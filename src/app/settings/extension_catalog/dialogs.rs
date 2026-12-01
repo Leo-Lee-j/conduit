@@ -77,7 +77,6 @@ pub(super) fn show(
             .w(px(
                 (f32::from(window.viewport_size().width) - 48.).clamp(0., 760.)
             ))
-            .margin_top(px(24.))
             .overlay_closable(false)
             .keyboard(!saving)
             .close_button(!saving)

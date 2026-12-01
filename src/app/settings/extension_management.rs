@@ -40,7 +40,7 @@ impl ConduitApp {
                 let title = if entry.disabled { conduit::i18n::text_static("settings.extension_management.restore_skill") } else { conduit::i18n::text_static("settings.extension_management.disable_skill") };
                 window.open_dialog(cx, move |dialog, window, _| {
                     let view = view.clone(); let path = path.clone(); let original = original.clone();
-                    dialog.title(title).margin_top(px(40.)).overlay_closable(false)
+                    dialog.title(title).overlay_closable(false)
                         .w((window.viewport_size().width - px(60.)).clamp(px(0.), px(620.)))
                         .content(move |body, _, _| {
                             let confirm = view.clone(); let path = path.clone(); let original = original.clone();

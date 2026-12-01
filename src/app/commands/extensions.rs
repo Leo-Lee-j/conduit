@@ -66,7 +66,6 @@ pub(super) fn show(
                 &[("engine", view.read(cx).context.engine.label().to_owned())],
             ))
             .w((window.viewport_size().width - px(48.)).clamp(px(0.), px(620.)))
-            .margin_top(px(32.))
             .on_ok(|_, _, _| false)
             .on_close(move |_, _, cx| close.update(cx, |dialog, _| dialog.close()))
             .content(move |container, _, _| container.child(body.clone()))

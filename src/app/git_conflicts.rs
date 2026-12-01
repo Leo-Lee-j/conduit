@@ -65,7 +65,6 @@ impl ConduitApp {
             dialog
                 .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
                 .w(px(width))
-                .margin_top(px(24.))
                 .p_0()
                 .gap_0()
                 .close_button(false)

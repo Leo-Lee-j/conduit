@@ -309,11 +309,9 @@ impl GitLogView {
             let viewport = window.viewport_size();
             let width = (f32::from(viewport.width) - 48.).clamp(320., 1360.);
             let height = (f32::from(viewport.height) - 72.).clamp(240., 880.);
-            let margin = ((f32::from(viewport.height) - height) * 0.5).max(16.);
             let viewer = viewer.clone();
             dialog
                 .w(px(width))
-                .margin_top(px(margin))
                 .p_0()
                 .gap_0()
                 .close_button(false)
