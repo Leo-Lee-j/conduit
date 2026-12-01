@@ -913,7 +913,10 @@ impl ConduitApp {
                 v.configure(family, self.store.ui.code_font_size, cx)
             });
             let view = s.view.clone();
-            if status != RunState::Running {
+            if status != RunState::Running
+                && (!s.source.is_run()
+                    || matches!(status, RunState::Failed(_) | RunState::CleanupFailed(_)))
+            {
                 panel = panel.child(
                     h_flex()
                         .h(px(28.))
@@ -930,28 +933,24 @@ impl ConduitApp {
                                 .text_color(rgb(palette().muted))
                                 .child(s.runtime.status_label(&status)),
                         )
-                        .when(
-                            !active
-                                && (!s.source.is_run() || self.config_for_terminal(s).is_some()),
-                            |row| {
-                                row.child(
-                                    Button::new("terminal-restart")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(conduit::i18n::text_static(
-                                            if matches!(&s.source, Source::Remote(_)) {
-                                                "environment.reconnect"
-                                            } else {
-                                                "terminal.restart"
-                                            },
-                                        ))
-                                        .disabled(!can_create)
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.restart_terminal(id, w, cx)
-                                        })),
-                                )
-                            },
-                        ),
+                        .when(!active && !s.source.is_run(), |row| {
+                            row.child(
+                                Button::new("terminal-restart")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(conduit::i18n::text_static(
+                                        if matches!(&s.source, Source::Remote(_)) {
+                                            "environment.reconnect"
+                                        } else {
+                                            "terminal.restart"
+                                        },
+                                    ))
+                                    .disabled(!can_create)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.restart_terminal(id, w, cx)
+                                    })),
+                            )
+                        }),
                 );
             }
             panel = panel.child(

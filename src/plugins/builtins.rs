@@ -224,7 +224,7 @@ pub fn run_configs() -> Result<ContributionSet> {
             tooltip: None,
         },
         icon: Some("play".into()),
-        command: Some(CommandId::new(RUN_SELECTED)?),
+        command: Some(CommandId::new(RUN_OPEN)?),
         when: When::parse(Some("workspace.open"))?,
     });
     Ok(set)

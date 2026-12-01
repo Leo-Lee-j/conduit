@@ -15,6 +15,7 @@ use conduit::plugins::{
 };
 
 mod editor;
+mod toolbar;
 
 pub(super) struct State {
     registration: Registration,
@@ -50,40 +51,21 @@ fn action_icon(id: &'static str, icon: FullIconName, title: impl Into<SharedStri
         .accessibility_label(title)
 }
 
-const RUN_TOGGLE_DURATION: Duration = Duration::from_millis(220);
-
 #[derive(IntoElement)]
 struct RunToggleGlyph {
     stop: bool,
     writable: bool,
 }
 
-struct RunToggleMotion {
-    stop: bool,
-    changed_at: Option<Instant>,
-    revision: u64,
-}
-
 impl RenderOnce for RunToggleGlyph {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state("run-toggle-motion", cx, |_, _| RunToggleMotion {
-            stop: self.stop,
-            changed_at: None,
-            revision: 0,
-        });
-        let now = Instant::now();
-        let (changed_at, revision) = state.update(cx, |state, _| {
-            if state.stop != self.stop {
-                state.stop = self.stop;
-                state.changed_at = Some(now);
-                state.revision += 1;
-            }
-            (state.changed_at, state.revision)
+        let state = window.use_keyed_state("run-toggle-motion", cx, |_, _| {
+            crate::app::glyph_swap::GlyphSwap::<bool>::default()
         });
         let colors = palette();
         let glyph = move |stop: bool, scale: f32, offset: f32, opacity: f32| {
             let (icon, color) = if stop {
-                (FullIconName::Square, colors.error_text)
+                (FullIconName::Square, colors.danger_text)
             } else {
                 (FullIconName::Play, colors.activity_completed)
             };
@@ -101,33 +83,11 @@ impl RenderOnce for RunToggleGlyph {
                         .size(px(14. * scale))
                         .text_color(rgb(if self.writable { color } else { colors.muted })),
                 )
+                .into_any_element()
         };
-        let slot = div().relative().size(px(20.)).flex_shrink_0();
-        if cx.reduce_motion()
-            || changed_at.is_none_or(|at| now.duration_since(at) >= RUN_TOGGLE_DURATION)
-        {
-            return slot.child(glyph(self.stop, 1., 0., 1.)).into_any_element();
-        }
-        // Match the API quality indicator's outgoing lift and incoming pop.
-        slot.with_animation(
-            ("run-toggle-change", revision),
-            Animation::new(RUN_TOGGLE_DURATION),
-            move |slot, progress| {
-                let exit = (progress / 0.4).min(1.);
-                let enter = ((progress - 0.25) / 0.75).clamp(0., 1.);
-                let pop = 1. + 3.4 * (enter - 1.).powi(3) + 2.4 * (enter - 1.).powi(2);
-                slot.when(exit < 1., |slot| {
-                    slot.child(glyph(!self.stop, 1. - 0.2 * exit, -3. * exit, 1. - exit))
-                })
-                .child(glyph(
-                    self.stop,
-                    0.7 + 0.3 * pop,
-                    3. * (1. - pop),
-                    (enter * 4.).min(1.),
-                ))
-            },
-        )
-        .into_any_element()
+        state
+            .read(cx)
+            .render("run-toggle-glyph", self.stop, 20., cx, glyph)
     }
 }
 
@@ -334,6 +294,16 @@ impl ConduitApp {
         if !self.run_scope(&workspace) {
             return;
         }
+        // A toolbar or open picker may retain an earlier render. Always launch
+        // the latest saved settings, including edits that kept the same name.
+        let config = self
+            .store
+            .workflow
+            .run_configs
+            .iter()
+            .find(|saved| config.id != 0 && saved.id == config.id && saved.workspace == workspace)
+            .cloned()
+            .unwrap_or(config);
         let key = config.key();
         let failure = self.launch_run_terminal(config, restart, window, cx).err();
         if let Some(state) = &mut self.plugins.run_configs {
@@ -470,16 +440,31 @@ impl ConduitApp {
     }
 
     fn run_configs_status(&self, scope: &ScopeKey) -> StatusValue {
-        let config = match scope {
-            ScopeKey::Workspace(workspace) => self.selected_run(workspace.path()),
-            _ => None,
+        let ScopeKey::Workspace(workspace) = scope else {
+            return StatusValue {
+                text: label("run_configs.title").into(),
+                tooltip: None,
+            };
         };
+        let config = self.toolbar_selected_run(workspace.path());
+        let running = self.active_run_count(workspace.path());
         let text = config.map_or_else(
             || label("run_configs.title").into(),
             |config| format!("{} · {}", config.name, self.run_label(config)),
         );
+        let text = if running > 0 {
+            format!(
+                "{text} · {}",
+                conduit::i18n::format(
+                    "run_configs.running_count",
+                    &[("count", running.to_string())]
+                )
+            )
+        } else {
+            text
+        };
         StatusValue {
-            tooltip: Some(text.clone()),
+            tooltip: Some(label("run_configs.choose_configuration").into()),
             text,
         }
     }

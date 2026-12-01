@@ -40,6 +40,7 @@ struct StatusRevision {
     context_version: u64,
     width: f32,
     appearance: (u32, u32, u32, u32),
+    runs: Vec<(crate::run_configs::Key, String, String, bool)>,
 }
 
 struct StatusRow {
@@ -187,8 +188,12 @@ impl ConduitApp {
                     .chars()
                     .map(|c| if c.is_ascii() { 6. } else { 11. })
                     .sum();
-                let width = (text_width + 16. + if item.icon.is_some() { 20. } else { 0. })
-                    .clamp(40., ITEM_MAX_WIDTH);
+                let width = if item.id.as_str() == builtins::RUN_STATUS {
+                    (text_width + 76.).clamp(160., 240.)
+                } else {
+                    (text_width + 16. + if item.icon.is_some() { 20. } else { 0. })
+                        .clamp(40., ITEM_MAX_WIDTH)
+                };
                 let request = self
                     .plugins
                     .registry
@@ -211,6 +216,9 @@ impl ConduitApp {
     }
 
     fn status_element(&self, entry: &StatusEntry, cx: &mut Context<Self>) -> AnyElement {
+        if entry.item.id.as_str() == builtins::RUN_STATUS {
+            return self.run_status_control(entry.width, cx);
+        }
         let text = h_flex()
             .w_full()
             .min_w_0()
@@ -244,39 +252,7 @@ impl ConduitApp {
                         app.dispatch_plugin_command(request, window, cx);
                     }
                 }));
-            if entry.item.id.as_str() != builtins::RUN_STATUS {
-                return button.into_any_element();
-            }
-            let app = cx.weak_entity();
-            div()
-                .flex_shrink_0()
-                .child(button)
-                .context_menu(move |mut menu, _, cx| {
-                    let Some(entity) = app.upgrade() else {
-                        return menu;
-                    };
-                    let host = entity.read(cx);
-                    for (id, label) in [
-                        (builtins::RUN_OPEN, "run_configs.title"),
-                        (builtins::RUN_STOP, "run_configs.stop"),
-                        (builtins::RUN_RESTART, "terminal.restart"),
-                    ] {
-                        if let Some(request) = host.plugins.host_command(id) {
-                            let app = app.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(conduit::i18n::text_static(label)).on_click(
-                                    move |_, window, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.dispatch_plugin_command(&request, window, cx)
-                                        });
-                                    },
-                                ),
-                            );
-                        }
-                    }
-                    menu
-                })
-                .into_any_element()
+            button.into_any_element()
         } else {
             let tooltip = SharedString::from(entry.tooltip.clone());
             div()
@@ -323,6 +299,7 @@ impl ConduitApp {
                 palette().text,
                 palette().muted,
             ),
+            runs: self.run_controls_revision(),
         };
         row.update(cx, |row, cx| {
             if row.revision.as_ref() != Some(&revision)
