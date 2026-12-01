@@ -1,0 +1,21 @@
+# 设计与实现约束
+
+[返回文档首页](../README.md)
+
+这里维护仍有价值的设计决策、协议边界和未完成方案。使用说明放在 `docs/` 对应专题；已实现不等于已完成真实 CLI、手机或 Windows 窗口验收。状态按 2026-12-01 的源码和现有记录整理。
+
+| 文档 | 状态 | 维护内容 |
+| --- | --- | --- |
+| [设置界面](settings-ui.md) | 已实现 | 当前弹窗、统一控件、保存与焦点边界 |
+| [聊天正文与子代理 UI](chat-content-and-subagents.md) | 已实现，原生窗口验收单独执行 | 渲染扩展、事件字段与交互约束 |
+| [子代理会话](subagent-conversations.md) | 按引擎提供不同能力 | 历史来源、父子身份、独立草稿与定向控制 |
+| [内容分栏与实时预览](content-panes-and-live-preview.md) | 已实现，来源能力不同 | 布局、文件变化、可信修改与降级边界 |
+| [桌面像素宠物](desktop-pet.md) | 已实现，部分实机场景待验收 | 像素规格、动画、窗口及隐私；适配说明见[实施记录](../pet-notes.md) |
+| [运行配置](run-configurations.md) | 首批实现已交付 | 实现入口与后续候选；操作见[运行配置指南](../run-configurations.md) |
+| [手机远程控制](mobile-remote-control.md) | Web 试用已实现，完整方案未全部交付 | 完整协议目标与未实现配置能力；使用见[远控指南](../remote.md) |
+| [生命周期与预览](product-lifecycle-modes.md) | 草案 | Design / Coding / Test 的关联与预览运行时方案 |
+| [内存优化评估](memory-optimization.md) | 待确认 | 候选优化和体验取舍，未作为已交付功能 |
+
+`fixtures/chat-content.md` 是 Markdown 手工验收夹具，保留应用支持的工作区文件链接与行号语法。Mermaid 源文件和 OpenAPI 草案是可维护输入，也应保留；OpenAPI 草案不代表当前远控服务已经实现全部端点。
+
+原型 HTML、下载的参考页面、截图、打磨过程、测试报告和单次日志放入已忽略的 `target/design/<主题>/`。长期文档只保留最终约束、实现边界和复验入口；被取代的材料通过 Git 历史追溯，不在此目录并排维护多套“当前方案”。

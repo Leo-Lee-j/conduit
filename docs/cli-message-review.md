@@ -1,6 +1,6 @@
-# CLI 消息与异常处理审查
+# CLI 消息与异常处理
 
-本文件记录 Claude Code、Codex、OpenCode、Qoder CLI 从原生消息到聊天 UI 的覆盖范围、缺陷修复和验证边界。审查基于当前工作区；离线夹具通过不等于真实账户和桌面人工验收通过。
+本文件整理 2026-11-17 的消息审查中保留的协议约束和回归入口，覆盖 Claude Code、Codex、OpenCode、Qoder CLI。Gemini 后续接入范围见 [Gemini 指南](gemini.md)。离线夹具通过不等于真实账户和桌面人工验收通过。
 
 ## 缺陷清单
 
@@ -56,37 +56,8 @@
 - 不展示加密/隐藏思考、认证凭据和非文本 base64 数据。未知协议采用有界提示，避免每个增量生成一张卡片。
 - 关键回归覆盖适配器输出、消息保存及 UI 状态；真实 CLI 付费调用保持显式启用。
 
-## 验证记录
+## 验证方式
 
-验证日期：2026-11-17。修复前相关范围：173 通过，0 失败，15 个真实 CLI/安装环境用例默认跳过。
+按[测试与验收](testing.md)选择 `protocol::`、`cli_adapter::`、`event_queue::`、`chat_runtime::` 及相关队列和 UI 回归。新协议消息同时检查身份归属、终态、恢复回放与持久化。真实 CLI 和模型账户测试单独启用。
 
-本次修复后的验证结果：
-
-| 检查 | 结果 |
-| --- | --- |
-| 协议、适配器、事件队列、消息处理和 UI 测试 | 169 通过，0 失败 |
-| `app::queue::tests` | 8 通过，0 失败，包含运行状态展示及意外取消暂停队列 |
-| `chat_runtime` | 22 通过，0 失败，15 个真实 CLI/安装环境用例默认跳过 |
-| 上述相关范围合计 | **199 通过，0 失败，15 跳过** |
-| `cargo test --locked --lib -- --test-threads=1` | 61 通过，0 失败，1 跳过 |
-| `cargo fmt --all --check` | 通过 |
-| `python scripts/check-i18n.py` | 通过，2 种语言各 2996 条消息；新增插值已验证 |
-| `cargo build --locked --bin conduit --bin conduit-updater --bin conduit-launcher` | 通过；存在下述 GitHub 模块的未使用方法警告 |
-
-相关测试使用 `cargo test --locked --features ui-tests --bin conduit --no-run` 编译的同一测试程序，分别运行 `protocol::`、`cli_adapter::`、`event_queue::`、`app::tests::`、`app::ui_tests::`、`app::queue::tests::`、`chat_runtime::` 过滤范围，均使用单测试线程。
-
-全仓验证仍有以下阻塞，不能据此宣称全仓测试和 lint 已通过：
-
-- 首次完整主程序测试为 705 通过、5 失败、21 跳过。其中 4 个消息链路相关失败已经修复，并包含在上述最终通过的复验范围中；剩余 GitHub 模块测试 `app::github::tests::failed_check_task_preserves_workspace_drafts_and_user_acceptance` 单独复现仍失败（`src/app/github/tests.rs:483`，选中工作区为 `Some(0)`，预期 `Some(1)`）。该问题未纳入本轮 CLI 消息修复；未重新运行整套主程序测试。
-- `cargo clippy --locked --all-targets --features ui-tests -- -D warnings` 仍因 `src/app/github/document.rs:22` 的 `open_github` 未使用而失败。本轮新增模块的 Clippy 问题已修复，该 GitHub 警告未在本轮修改。
-
-本轮完成代码修复、离线协议夹具和 GPUI 状态回归；未执行真实账户模型调用、实际桌面交互和图片/音频内联展示验收。表格中的“已接入”表示有映射和回归覆盖，不代表所有 CLI 版本及现场环境已完成端到端验证。
-
-### v0.3.9 发布前复验
-
-2026-11-17 发布收尾已处理上述两个 GitHub 阻塞：`open_github` 仅用于 UI 测试，现按测试配置编译；工作流侧栏打开任务时会切换至任务所属工作区，测试已验证切回原会话后草稿仍然保留，任务内容与验收状态不丢失。
-
-- 库测试：61 通过、1 跳过。
-- 完整主程序测试：709 通过、1 个旧工作区选择断言失败、21 跳过；修正该断言后，相关 GitHub UI 测试单独复验 8 通过、0 失败。未重复运行完整套件。
-- 发布签名工具测试：1 通过；启动器与更新器测试目标均编译通过。
-- 格式、国际化与 Clippy 检查通过；主程序、更新器和启动器的非测试构建通过。
+2026-11-17 的测试数量、临时构建阻塞及 v0.3.9 复验记录保留在 Git 历史中，不作为当前版本的失败清单或通过声明。本次文档整理未重新执行该套件。

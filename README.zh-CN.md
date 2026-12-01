@@ -96,7 +96,7 @@ Conduit 复用所选 CLI 的认证与执行能力，不自带模型服务。模�
 cargo run --locked --bin conduit
 ```
 
-点击 **右侧功能栏的手机图标**，或在 **设置 → 通用 → Web 远控** 中开启远控。一次配对即可访问这个 Conduit 实例中所有现有和之后新增的工作空间。试用版支持文本对话、同步运行状态、空闲时切换模型、停止本轮、会话管理，以及已支持的审批或问答。使用可信局域网（未加密 HTTP），或通过 Tailscale Serve 使用 HTTPS。重启 Conduit 后需重新配对；配置与限制见 [Web 远控试用指南](docs/design/mobile-remote-preview.md)。
+点击 **右侧功能栏的手机图标**，或在 **设置 → 通用 → Web 远控** 中开启远控。一次配对即可访问这个 Conduit 实例中所有现有和之后新增的工作空间。试用版支持文本对话、同步运行状态、空闲时切换模型、停止本轮、会话管理，以及已支持的审批或问答。使用可信局域网（未加密 HTTP），或通过 Tailscale Serve 使用 HTTPS。重启 Conduit 后需重新配对；配置与限制见 [Web 远控试用指南](docs/remote.md)。
 
 ## 文档
 
@@ -114,7 +114,8 @@ cargo run --locked --bin conduit
 | [内容分栏与实时预览](docs/design/content-panes-and-live-preview.md) | 文件布局、刷新、修改提示与实现边界 |
 | [Git 工作流](docs/git.md) | 暂存、提交、分支与失败恢复 |
 | [集成终端](docs/terminal.md) | 工作区 Shell 与终端行为 |
-| [Web 远控试用](docs/design/mobile-remote-preview.md) | 默认构建、浏览器配对与手机连接 |
+| [Web 远控试用](docs/remote.md) | 默认构建、浏览器配对与手机连接 |
+| [运行配置](docs/run-configurations.md) | 项目探测、命令编辑、启动、停止和终端输出 |
 | [完整文档](docs/README.md) | 使用指南、架构、开发与发布 |
 
 ## 参与贡献

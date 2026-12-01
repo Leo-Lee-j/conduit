@@ -9,6 +9,14 @@ In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the re
 If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
 <!-- CODEGRAPH_END -->
 
+## 本地构建缓存与临时预览
+
+磁盘维护遵循 [仓库维护说明](docs/repository-maintenance.md)。为保留后续编译速度，
+优先在构建空闲时使用 `python scripts/compress-build-cache.py --apply` 压缩稳定依赖，
+不要为节省空间擅自关闭增量编译或改变 Cargo profile、features、rustflags、toolchain。
+同一主题的可重新生成预览程序最多保留最近两套；清理前保留运行中的版本、报告、
+截图、夹具及有未提交修改的工作树。`target/` 内可能包含工作树，禁止整目录清空。
+
 ## 发布版本与更新说明
 
 当用户要求 release、发布版本、打版本标签或准备发布时，先阅读

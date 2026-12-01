@@ -16,6 +16,15 @@ cargo run --locked
 
 ## 核心检查
 
+文档与设计输入单独运行离线检查：
+
+```powershell
+python scripts/check-docs.py
+git diff --check
+```
+
+检查覆盖仓库内 Markdown 文件链接（含图片和引用式目标）、未纳入版本管理的目标，以及误放在设计目录的生成产物；不检查外链可达性或标题锚点。聊天正文夹具的应用文件链接按工作区路径解释。Windows CI 同样执行该检查。
+
 本地、普通 CI 和发布补充验证统一使用：
 
 ```powershell

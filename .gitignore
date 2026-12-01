@@ -12,7 +12,10 @@ bash.exe.stackdump
 __pycache__/
 *.py[cod]
 
-# Keep design documentation; ignore prototypes and generated assets.
+# Keep design contracts, diagram sources, and protocol schemas.
+# Put prototypes, screenshots, scraped pages, and reports under /target/.
 /docs/design/**/*
 !/docs/design/**/
 !/docs/design/**/*.md
+!/docs/design/**/*.mmd
+!/docs/design/**/*.openapi.json

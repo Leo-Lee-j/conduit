@@ -76,7 +76,7 @@ The shared script is also used by [CI](.github/workflows/ci.yml). It checks tran
 
 For UI changes, exercise the affected flow in the native app and check the relevant themes, window sizes, DPI settings, and keyboard behavior. Attach screenshots when they help explain the change; automated tests do not replace visual verification.
 
-For **documentation-only changes**, check links, code examples, language navigation, and consistency with the repository, then run `git diff --check`. No Cargo build or test run is required.
+For **documentation-only changes**, run `python scripts/check-docs.py` and `git diff --check`, then review code examples, language navigation, and consistency with the repository. The script checks local file links and design-directory inputs without network access; external URLs and heading anchors still need review. No Cargo build or test run is required.
 
 ## Keep documentation useful
 
@@ -87,9 +87,12 @@ The [documentation index (中文)](docs/README.md) links to user guides, develop
 - Describe what is implemented today. Label proposals and incomplete validation clearly, and remove obsolete constraints after a fix.
 - Prefer relative links for repository content. When moving a file, update incoming links, image references, and related script comments.
 - Keep reusable methods and constraints in the docs. Save individual test logs, screenshots, and benchmark output under ignored `target/` or tool artifact directories.
+- Keep design status in the [design index (中文)](docs/design/README.md). Put disposable prototypes and downloaded references under `target/design/`; retain final constraints, diagram sources, and protocol schemas. Remove superseded material after preserving its useful conclusions; Git history remains available.
 - Preserve asset source, generation, and license information in the resource directory. Do not commit secrets, raw conversations, or build output.
 
 Before cleaning temporary files, confirm their ownership and whether they are in use. Manage registered worktrees with Git.
+
+See [repository maintenance (中文)](docs/repository-maintenance.md) for directory ownership and cleanup boundaries.
 
 ## Open a pull request
 

@@ -23,6 +23,9 @@ jobs:
         with:
           shared-key: windows-msvc
           cache-on-failure: true
+      - name: Documentation verification
+        shell: pwsh
+        run: python scripts/check-docs.py
       - name: Core verification
         shell: pwsh
         run: ./scripts/check-core.ps1

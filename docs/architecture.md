@@ -1,6 +1,6 @@
 # 架构
 
-Conduit 是 Windows x64 原生 AI 编程工作台，使用 Rust、GPUI 和 GPUI Kit。它按本地工作区组织 Claude Code、Codex 和 OpenCode 的对话、文件、终端与 Git 操作，复用各 CLI 的认证、模型调用和工具执行。
+Conduit 是 Windows x64 原生 AI 编程工作台，使用 Rust、GPUI 和 GPUI Kit。它按本地工作区组织 Claude Code、Codex、OpenCode、Qoder CLI 和 Gemini CLI 的对话、文件、终端与 Git 操作，复用各 CLI 的认证、模型调用和工具执行。
 
 ## 产品边界
 
@@ -24,11 +24,12 @@ Conduit 是 Windows x64 原生 AI 编程工作台，使用 Rust、GPUI 和 GPUI 
 | `history/`、`app/search.rs` | 原生历史索引、后台导入和跨冷会话搜索 |
 | `git/`、`workspace_files.rs`、`app/file_preview/` | Git 查询与操作、文件树及有界预览 |
 | `terminal/`、`app/terminal/` | ConPTY、终端解析、工作区终端和输入渲染 |
+| `run_configs.rs`、`run_configs/`、`app/plugin_ui/run_configs/` | 工作区运行配置、项目探测、命令构造与运行面板 |
 | `notifications/`、`app/notifications/` | 有界通知历史、Toast、业务导航和审批绑定 |
 | `plugins/`、`app/plugin_ui/` | 贡献注册、命令校验、实例和界面容器 |
 | `update/`、`bin/conduit-updater.rs`、`bin/release-manifest.rs` | 更新检查、验签、安装交接和发布签名 |
 
-`app/` 通过 `impl ConduitApp` 扩展同一应用状态。更新协议和原生贡献模型导出到库 crate，供助手、发布工具或实验原型复用。`src/legacy/` 是早期终端原型，不参与产品构建。
+`app/` 通过 `impl ConduitApp` 扩展同一应用状态。更新协议和原生贡献模型导出到库 crate，供助手、发布工具或实验原型复用。仍在维护的 Shell 实验运行时位于 `tools/shell-prototype/`，其准入范围见[插件文档](plugins/README.md)。
 
 ## 主要数据流
 
@@ -40,7 +41,7 @@ flowchart TD
     SAVE --> BODY[内容寻址正文页与文本块]
     SAVE -->|发送确认| RUN[每轮 ChatRuntime]
     RUN --> ADAPTER[CliAdapter]
-    ADAPTER --> CLI[Claude / Codex / OpenCode]
+    ADAPTER --> CLI[已注册的原生 CLI 引擎]
     RUN --> JOB[Windows Job 进程树管理]
     CLI --> QUEUE[有界事件与审批通道]
     QUEUE --> APP
@@ -53,7 +54,7 @@ flowchart TD
 
 ## 界面边界
 
-左侧提供工作区、文件、变更与分支导航；主区用标签承载聊天、文件、Diff 和设置；右侧承载工具详情、通知或扩展视图；终端位于主区下方。后台事件不会擅自替换当前标签或输入焦点。
+左侧提供工作区、文件、变更与分支导航；主区用标签承载聊天、文件和 Diff；设置使用独立的居中弹窗；右侧承载工具详情、通知或扩展视图；终端位于主区下方。后台事件不会擅自替换当前标签或输入焦点。
 
 侧栏使用可变行高虚拟列表与按工作区缓存的摘要，按稳定会话 ID 保持滚动锚点。 会话 CLI 图标与工作区导线共轴，标题与工作区名称对齐；导线跨越时间分组和虚拟行间距，在展开/收起按钮的灰色空心节点处结束。正文与元数据分离，虚拟化和正文驻留分别受控。Markdown 与 Mermaid 在原生界面渲染，见[文件与内容预览](files.md)。
 

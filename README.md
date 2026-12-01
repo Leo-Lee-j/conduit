@@ -96,7 +96,7 @@ The [plugin catalog](docs/plugins/github-catalog.md) supports GitHub discovery a
 cargo run --locked --bin conduit
 ```
 
-Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Pairing is required again after restarting Conduit; see the [Web control preview guide (中文)](docs/design/mobile-remote-preview.md) for setup and limitations.
+Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Pairing is required again after restarting Conduit; see the [Web control preview guide (中文)](docs/remote.md) for setup and limitations.
 
 ## Documentation
 
@@ -114,7 +114,8 @@ The English and [Chinese](README.zh-CN.md) project pages cover the same essentia
 | [Content panes and live previews](docs/design/content-panes-and-live-preview.md) | File layout, refresh, change markers, and implementation boundaries |
 | [Git workflows](docs/git.md) | Staging, commits, branches, and recovery |
 | [Integrated terminal](docs/terminal.md) | Workspace shells and terminal behavior |
-| [Web control preview](docs/design/mobile-remote-preview.md) | Default build, browser pairing, and mobile access |
+| [Web control preview](docs/remote.md) | Default build, browser pairing, and mobile access |
+| [Run configurations](docs/run-configurations.md) | Project detection, commands, launch, stop, and terminal output |
 | [All documentation](docs/README.md) | User guides, architecture, development, and releases |
 
 ## Contributing
