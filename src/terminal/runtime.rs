@@ -10,7 +10,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
@@ -325,10 +325,20 @@ impl Runtime {
         }
     }
     pub fn selected_text(&self) -> Option<String> {
-        self.screen
-            .try_lock()
-            .ok()
-            .and_then(|s| s.term.selection_to_string())
+        self.try_selected_text().ok().flatten()
+    }
+    // A busy output parser must not be mistaken for an empty selection when
+    // deciding whether Ctrl+C should copy text or interrupt the process.
+    pub fn try_selected_text(&self) -> Result<Option<String>, ()> {
+        let screen = match self.screen.try_lock() {
+            Ok(screen) => screen,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(()),
+        };
+        Ok(screen
+            .term
+            .selection_to_string()
+            .filter(|text| !text.is_empty()))
     }
 }
 impl Drop for Runtime {

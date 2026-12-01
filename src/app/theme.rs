@@ -351,6 +351,17 @@ fn color_on(color: gpui_kit::Hsla, background: u32) -> u32 {
     blend(rgb, background, color.a)
 }
 
+pub(super) fn terminal_selection_colors(theme: &Theme, palette: Palette) -> (u32, u32) {
+    // Use an opaque selection fill so ANSI cell backgrounds cannot wash it out.
+    // Increase visibility for themes whose selection hue is close to the canvas.
+    let selection = color_on(theme.selection.alpha(0.45), palette.canvas);
+    let background = (0..=20)
+        .map(|step| blend(palette.text, selection, step as f32 / 20.))
+        .find(|background| contrast(*background, palette.canvas) >= 1.6)
+        .unwrap_or(palette.text);
+    (readable(palette.text, &[background]), background)
+}
+
 fn contrast(a: u32, b: u32) -> f32 {
     let luminance = |color: u32| {
         let channel = |shift: u32| {
@@ -570,6 +581,36 @@ pub(super) fn theme_choices(mode: ThemeMode, cx: &gpui_kit::App) -> Vec<ThemeCho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_selections_are_visible_and_readable_in_every_theme() {
+        for source in THEME_PACKS {
+            let pack: gpui_kit::component::ThemeSet = serde_json::from_str(source).unwrap();
+            for config in pack.themes {
+                let mut theme = Theme::default();
+                theme.apply_config(&Rc::new(config));
+                let palette = if matches!(
+                    theme.theme_name().as_ref(),
+                    "Conduit Light" | "Conduit Dark"
+                ) {
+                    palette_for_mode(theme.mode)
+                } else {
+                    palette_from_theme(&theme)
+                };
+                let (foreground, background) = terminal_selection_colors(&theme, palette);
+                assert!(
+                    contrast(background, palette.canvas) >= 1.6,
+                    "{}",
+                    theme.theme_name()
+                );
+                assert!(
+                    contrast(foreground, background) >= 4.5,
+                    "{}",
+                    theme.theme_name()
+                );
+            }
+        }
+    }
 
     #[test]
     fn paired_theme_text_selections_are_visible_and_readable() {

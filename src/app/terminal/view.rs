@@ -22,7 +22,7 @@ pub(super) struct TerminalView {
     font_size: f32,
     family: SharedString,
     metrics: Option<(SharedString, f32)>,
-    colors: (u32, u32, u32),
+    colors: (u32, u32, u32, u32),
     selecting: bool,
     error: Option<String>,
     pending_paste: Option<String>,
@@ -44,14 +44,20 @@ impl TerminalView {
             font_size: 14.,
             family: "Consolas".into(),
             metrics: None,
-            colors: (palette().text, palette().canvas, palette().surface_strong),
+            colors: Self::colors(cx),
             selecting: false,
             error: None,
             pending_paste: None,
         }
     }
+    fn colors(cx: &App) -> (u32, u32, u32, u32) {
+        let palette = palette();
+        let (foreground, background) =
+            super::super::theme::terminal_selection_colors(cx.theme(), palette);
+        (palette.text, palette.canvas, foreground, background)
+    }
     pub fn configure(&mut self, family: SharedString, size: f32, cx: &mut Context<Self>) {
-        let colors = (palette().text, palette().canvas, palette().surface_strong);
+        let colors = Self::colors(cx);
         if colors != self.colors {
             self.colors = colors;
             cx.notify();
@@ -116,12 +122,40 @@ impl TerminalView {
         };
         self.send(bytes.into_bytes(), cx);
     }
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        if k.modifiers.control && k.modifiers.shift && k.key == "c" {
-            if let Some(text) = self.runtime.selected_text() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+    fn copy_or_interrupt(
+        &mut self,
+        interrupt_if_empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.runtime.try_selected_text() {
+            Ok(Some(text)) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Ok(None) if interrupt_if_empty && self.marked.is_empty() => self.send(vec![3], cx),
+            Ok(None) => {}
+            Err(()) => {
+                let view = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.focus.is_focused(window) {
+                            view.copy_or_interrupt(interrupt_if_empty, window, cx);
+                        }
+                    });
+                });
+                window.request_animation_frame();
             }
+        }
+    }
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && k.key == "c" {
+            if !k.modifiers.shift && (!self.marked.is_empty() || event.prefer_character_input) {
+                return;
+            }
+            let visible_selection = self
+                .snapshot
+                .as_ref()
+                .is_some_and(|screen| screen.cells.iter().any(|(_, _, _, selected)| *selected));
+            self.copy_or_interrupt(!k.modifiers.shift && !visible_selection, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -326,6 +360,7 @@ impl Render for TerminalView {
         let entity = cx.entity();
         let prepaint = entity.clone();
         let paint = entity.clone();
+        let selection_colors = (self.colors.2, self.colors.3);
         let grid =
             div()
                 .id("terminal-grid")
@@ -522,8 +557,8 @@ impl Render for TerminalView {
                                         std::mem::swap(&mut fg, &mut bg);
                                     }
                                     if *selected {
-                                        bg = rgb(palette().surface_strong);
-                                        fg = rgb(palette().text);
+                                        bg = rgb(selection_colors.1);
+                                        fg = rgb(selection_colors.0);
                                     }
                                     if bg != rgb(palette().canvas) {
                                         window.paint_quad(fill(
@@ -748,6 +783,148 @@ impl Render for TerminalView {
 mod tests {
     use gpui_kit::{ClipboardItem, EntityInputHandler, TestAppContext};
     use std::time::{Duration, Instant};
+
+    #[gpui_kit::test]
+    fn run_console_ctrl_c_copies_selection_and_interrupts_only_without_selection(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            run_configs::{RunConfig, Template},
+            terminal::{RunState, ShellProfile},
+        };
+        use alacritty_terminal::selection::SelectionType;
+
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "run-console-copy");
+        let (runtime, view) = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.startup = None;
+                app.toggle_run_configs(true, window, cx);
+                let mut config = RunConfig {
+                    id: 0,
+                    workspace: root,
+                    name: "Copyable console".into(),
+                    cwd: String::new(),
+                    env: Vec::new(),
+                    ready: None,
+                    template: Template::Command {
+                        program: ShellProfile::PowerShell.resolve().unwrap().0.to_string_lossy().into(),
+                        args: vec![
+                            "-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
+                            "Write-Output 'copy-selection-marker'; while ($true) { Start-Sleep -Milliseconds 100 }".into(),
+                        ],
+                    },
+                };
+                config.id = app.store.workflow.save_run_config(config.clone()).unwrap();
+                app.launch_run_terminal(config, false, window, cx).unwrap();
+                let session = &app.terminals.sessions[0];
+                (session.runtime.clone(), session.view.clone())
+            })
+        });
+        let marker = "copy-selection-marker";
+        let start = Instant::now();
+        let row = loop {
+            if let Some(screen) = runtime.snapshot()
+                && let Some(row) = screen.text().lines().position(|line| line == marker)
+            {
+                break row;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "{:?}",
+                runtime.state()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        draw(cx);
+        runtime.select(row, 0, false, Some(SelectionType::Simple));
+        runtime.select(row, marker.len() - 1, true, None);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.focus.focus(window, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert_eq!(runtime.selected_text().as_deref(), Some(marker));
+        for (key, writable) in [("ctrl-c", true), ("ctrl-shift-c", true), ("ctrl-c", false)] {
+            cx.update(|_, cx| {
+                view.update(cx, |view, _| view.input_enabled = writable);
+                cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+            });
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            cx.update(|window, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(marker.into()),
+                    "{key}, selection={:?}, state={:?}, focus={}, error={:?}",
+                    runtime.selected_text(),
+                    runtime.state(),
+                    view.read(cx).focus.is_focused(window),
+                    view.read(cx).error
+                );
+                assert!(view.read(cx).error.is_none());
+            });
+            assert_eq!(runtime.state(), RunState::Running);
+            assert_eq!(runtime.selected_text().as_deref(), Some(marker));
+        }
+        runtime.select(row, 0, false, Some(SelectionType::Simple));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.input_enabled = true;
+                cx.notify();
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-shift-c");
+        draw(cx);
+        assert_eq!(runtime.state(), RunState::Running);
+        cx.simulate_keystrokes("ctrl-c");
+        let start = Instant::now();
+        while runtime.active() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "Ctrl+C did not interrupt: {:?}",
+                runtime.state()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("unchanged".into())
+            );
+        });
+        // The retained output remains copyable after the process exits.
+        runtime.select(row, 0, false, Some(SelectionType::Simple));
+        runtime.select(row, marker.len() - 1, true, None);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.input_enabled = false;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-c");
+        draw(cx);
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(marker.into())
+            );
+        });
+    }
 
     #[gpui_kit::test]
     fn ime_preedit_paste_confirmation_and_readonly_input(cx: &mut TestAppContext) {
