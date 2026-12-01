@@ -137,12 +137,19 @@ fn conflict_review_preserves_drafts_and_refuses_stale_save(cx: &mut TestAppConte
     // saved, staged and removed from the remaining-conflict list.
     repo.write("file[1].txt", original);
     click(cx, "merge-save");
-    for _ in 0..200 {
+    // Saving invokes real Git processes. The simulated UI clock does not advance
+    // them, and 200 short polls can expire on a busy Windows runner.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
         cx.update(|window, cx| app.update(cx, |app, cx| app.poll_git_actions(window, cx)));
         draw(cx);
         if cx.update(|_, cx| !browser.read(cx).saving) {
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "saving the reviewed merge timed out"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     cx.update(|_, cx| {
