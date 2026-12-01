@@ -10,6 +10,7 @@
 //! `native_id`, so sending a message in an imported session continues the very
 //! same conversation the terminal CLI sees.
 
+mod branching;
 pub(crate) mod children;
 mod diagnostics;
 mod index;
@@ -32,6 +33,8 @@ use std::path::{Path, PathBuf};
 /// A CLI-side session discovered on disk, ready to become a `SessionRecord`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ImportedSession {
+    #[serde(default)]
+    pub branch_points: Vec<crate::branching::Point>,
     #[serde(default)]
     pub usage: crate::domain::Usage,
     #[serde(default)]
@@ -192,6 +195,7 @@ fn merge_session(
             existing.task_list = session.task_list;
         }
         existing.messages = merge_transcript(&existing.messages, messages);
+        crate::branching::restore_imported(existing, session.branch_points);
         return 0;
     }
     if session.is_subagent {
@@ -199,7 +203,7 @@ fn merge_session(
     }
     let id = *next_id;
     *next_id += 1;
-    workspace.sessions.push(crate::domain::SessionRecord {
+    let mut record = crate::domain::SessionRecord {
         task_list: session.task_list,
         subagents: session.subagents,
         is_subagent: false,
@@ -221,7 +225,9 @@ fn merge_session(
         opencode: Default::default(),
         permission: crate::domain::PermissionLevel::default(),
         usage: session.usage,
-    });
+    };
+    crate::branching::restore_imported(&mut record, session.branch_points);
+    workspace.sessions.push(record);
     1
 }
 
@@ -713,6 +719,7 @@ impl ClaudeState {
         Some((
             cwds,
             ImportedSession {
+                branch_points: Vec::new(),
                 usage: usage.finish(),
                 task_list,
                 is_subagent: false,
@@ -776,6 +783,8 @@ fn parse_codex_any(text: &str, workspace: Option<&Path>) -> Option<(String, Impo
 }
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct CodexState {
+    #[serde(default)]
+    turns: branching::NativeTurns,
     #[serde(default)]
     usage: crate::domain::Usage,
     native_id: Option<String>,
@@ -905,6 +914,7 @@ fn extend_codex(
         return state;
     }
     let CodexState {
+        mut turns,
         mut usage,
         native_id,
         is_subagent,
@@ -937,6 +947,7 @@ fn extend_codex(
         .unwrap_or_else(|| PathBuf::from(&cwd));
     for (index, value) in pending.into_iter().chain(values) {
         next_index = index + 1;
+        turns.observe(index, &value);
         let value = &value;
         let payload = value.get("payload").unwrap_or(value);
         let event_created_at = value
@@ -1413,6 +1424,7 @@ fn extend_codex(
     }
 
     CodexState {
+        turns,
         usage,
         native_id,
         is_subagent,
@@ -1445,6 +1457,7 @@ fn extend_codex(
 impl CodexState {
     fn finish(self) -> Option<(String, ImportedSession)> {
         let Self {
+            turns,
             usage,
             native_id,
             is_subagent,
@@ -1487,6 +1500,7 @@ impl CodexState {
             return Some((
                 cwd,
                 ImportedSession {
+                    branch_points: Vec::new(),
                     usage: Default::default(),
                     task_list: None,
                     is_subagent: true,
@@ -1565,6 +1579,7 @@ impl CodexState {
                 }
             }
         }
+        let branch_points = turns.points(&native_id, &rows);
         let messages: Vec<ChatItem> = rows.into_iter().map(|(_, _, item)| item).collect();
         if messages.is_empty() {
             return None;
@@ -1585,6 +1600,7 @@ impl CodexState {
         Some((
             cwd,
             ImportedSession {
+                branch_points,
                 usage,
                 task_list: None,
                 is_subagent: false,
@@ -1963,6 +1979,7 @@ mod tests {
             sessions: vec![parent],
         };
         let imported = ImportedSession {
+            branch_points: Vec::new(),
             usage: Default::default(),
             task_list: None,
             is_subagent: true,
@@ -2451,6 +2468,7 @@ mod tests {
         // through merge_imported instead.
         let imported = vec![
             ImportedSession {
+                branch_points: Vec::new(),
                 usage: Default::default(),
                 task_list: None,
                 is_subagent: false,
@@ -2475,6 +2493,7 @@ mod tests {
                 })],
             },
             ImportedSession {
+                branch_points: Vec::new(),
                 usage: Default::default(),
                 task_list: None,
                 is_subagent: false,

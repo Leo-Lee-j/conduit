@@ -398,6 +398,9 @@ impl ConduitApp {
                         );
                     }
                     let finished_run = self.session_control.runs.remove(&id);
+                    let fork = finished_run.as_ref().is_some_and(|run| {
+                        matches!(run.intent, crate::commands::RequestIntent::Fork(_))
+                    });
                     if let Some(run) = &finished_run {
                         self.defer_background_git(&run.worktree);
                     }
@@ -495,13 +498,21 @@ impl ConduitApp {
                         let (level, title, message) = if let Some(error) = &error {
                             (
                                 NoticeLevel::Error,
-                                conduit::i18n::text_static("stream_events.session_failed"),
+                                conduit::i18n::text_static(if fork {
+                                    "branching.failed"
+                                } else {
+                                    "stream_events.session_failed"
+                                }),
                                 failure_summary(error),
                             )
                         } else {
                             (
                                 NoticeLevel::Success,
-                                conduit::i18n::text_static("stream_events.session_completed"),
+                                conduit::i18n::text_static(if fork {
+                                    "branching.created"
+                                } else {
+                                    "stream_events.session_completed"
+                                }),
                                 session_title,
                             )
                         };
@@ -509,11 +520,13 @@ impl ConduitApp {
                             Notice::new(NoticeSource::Session, level, title, message)
                                 .target(target)
                                 .key(format!("session/{id}/{prefix}/finished"), "finished")
-                                .presentation(if self.session_is_notification_visible(id) {
-                                    NoticePresentation::History
-                                } else {
-                                    NoticePresentation::Toast
-                                }),
+                                .presentation(
+                                    if self.session_is_notification_visible(id) && !fork {
+                                        NoticePresentation::History
+                                    } else {
+                                        NoticePresentation::Toast
+                                    },
+                                ),
                             cx,
                         );
                     }

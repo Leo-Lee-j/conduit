@@ -102,7 +102,7 @@ fn sidebar_drafts_survive_close_and_workspace_switches(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn reply_branch_opens_handoff_without_reentering_the_app(cx: &mut TestAppContext) {
+fn reply_without_native_boundary_opens_context_handoff(cx: &mut TestAppContext) {
     use crate::app::queue::tests::fixture;
     use gpui_kit::{Modifiers, MouseButton};
 
@@ -135,6 +135,142 @@ fn reply_branch_opens_handoff_without_reentering_the_app(cx: &mut TestAppContext
         assert!(
             gpui_kit::base::test_support::find(window, &[], &"native-fork-create".into()).is_some()
         );
+    });
+}
+
+#[gpui_kit::test]
+fn reply_branch_confirmation_cancels_and_rejects_changed_boundaries(cx: &mut TestAppContext) {
+    use crate::app::queue::tests::fixture;
+    use gpui_kit::{Modifiers, MouseButton, component::WindowExt as _};
+
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "branch-confirmation");
+    let (original, next_id) = cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.startup = None;
+            let source = this.session_mut(1).unwrap();
+            source.provider = Provider::Codex;
+            source.messages = serde_json::from_value(serde_json::json!([
+                {"key":"user", "kind":"User", "text":"question"},
+                {"key":"reply", "kind":"Assistant", "text":"answer"}
+            ]))
+            .unwrap();
+            crate::branching::record(source, "queue-first".into(), "turn".into());
+            let original = serde_json::to_value(source).unwrap();
+            this.input.update(cx, |input, cx| {
+                input.set_value("unfinished draft", window, cx)
+            });
+            (original, this.next_id)
+        })
+    });
+    for scenario in 0..3 {
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| this.branch_from_message(1, 1, window, cx));
+            let _ = window.draw(cx);
+            assert!(window.has_active_dialog(cx));
+        });
+        if scenario == 2 {
+            cx.update(|_, cx| {
+                app.update(cx, |this, _| {
+                    this.session_mut(1).unwrap().branching.points[0]
+                        .request
+                        .last_turn_id = "replacement".into();
+                });
+            });
+            cx.simulate_keystrokes("enter");
+        } else if scenario == 1 {
+            cx.simulate_keystrokes("escape");
+        } else {
+            let cancel = cx.update(|window, _| {
+                gpui_kit::base::test_support::find(window, &[], &"cancel".into())
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_mouse_move(cancel, None, Modifiers::default());
+            cx.simulate_mouse_down(cancel, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(cancel, MouseButton::Left, Modifiers::default());
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            app.update(cx, |this, _| {
+                assert_eq!(this.next_id, next_id);
+                assert_eq!(this.selected_session, Some(1));
+                assert!(this.session_control.runs.is_empty());
+                assert!(this.workflow_panels.is_empty());
+                if scenario == 2 {
+                    assert!(
+                        this.notifications
+                            .center
+                            .records()
+                            .iter()
+                            .any(|notice| { notice.message == super::label("branching.changed") })
+                    );
+                    this.session_mut(1).unwrap().branching.points[0]
+                        .request
+                        .last_turn_id = "turn".into();
+                }
+                assert_eq!(
+                    serde_json::to_value(this.session(1).unwrap()).unwrap(),
+                    original
+                );
+            });
+            assert_eq!(
+                app.read(cx).input.read(cx).value().as_ref(),
+                "unfinished draft"
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn native_branch_failure_is_visible_and_keeps_retry_in_the_conversation(cx: &mut TestAppContext) {
+    use crate::app::queue::tests::{fixture, running};
+    use crate::{branching, commands::RequestIntent, protocol::Event};
+    use gpui_kit::component::WindowExt as _;
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "native-branch-failure");
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.persistence.flush();
+            this.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            this.startup = None;
+            let source = this.session_mut(1).unwrap();
+            source.provider = Provider::Codex;
+            source.messages = serde_json::from_value(serde_json::json!([
+                {"key":"user", "kind":"User", "text":"question"},
+                {"key":"reply", "kind":"Assistant", "text":"answer"}
+            ]))
+            .unwrap();
+            branching::record(source, "queue-first".into(), "turn".into());
+            let fork = branching::prepare(source, 2, 3, 100).unwrap();
+            let request = branching::request(&fork).unwrap();
+            this.store.workspaces[0].sessions.insert(0, fork);
+            this.switch(0, Some(3), window, cx);
+            let sender = running(this, 3);
+            this.session_control.runs.get_mut(&3).unwrap().intent = RequestIntent::Fork(request);
+            sender
+                .send(Event::Finished {
+                    error: Some("无法创建分支：所选轮次不存在".into()),
+                    cancelled: false,
+                })
+                .unwrap();
+            this.poll_streams(window, cx);
+            assert!(this.branch_status(3, cx).is_some());
+            assert!(branching::request(this.session(3).unwrap()).is_ok());
+            let notice = this
+                .notifications
+                .center
+                .records()
+                .iter()
+                .find(|notice| notice.title == "创建对话分支失败")
+                .unwrap();
+            assert!(notice.message.contains("所选轮次不存在"));
+            this.poll_notifications(window, cx);
+            assert!(!window.notifications(cx).is_empty());
+            assert!(this.workflow_panels.is_empty());
+        });
     });
 }
 

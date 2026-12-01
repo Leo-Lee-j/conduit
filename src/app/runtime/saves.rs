@@ -400,6 +400,9 @@ impl ConduitApp {
                     }
                 }
                 Err(error) => {
+                    let fork = self.session_control.runs.get(&id).is_some_and(|run| {
+                        matches!(run.intent, crate::commands::RequestIntent::Fork(_))
+                    });
                     if let Some(ticket) = self
                         .session_control
                         .runs
@@ -439,11 +442,19 @@ impl ConduitApp {
                     let mut notice = Notice::new(
                         NoticeSource::Session,
                         NoticeLevel::Error,
-                        conduit::i18n::text_static("runtime.saves.message_not_sent"),
-                        conduit::i18n::format(
-                            "runtime.saves.your_draft_has_been_preserved",
-                            &[("error", error.to_string())],
-                        ),
+                        conduit::i18n::text_static(if fork {
+                            "branching.failed"
+                        } else {
+                            "runtime.saves.message_not_sent"
+                        }),
+                        if fork {
+                            error.to_string()
+                        } else {
+                            conduit::i18n::format(
+                                "runtime.saves.your_draft_has_been_preserved",
+                                &[("error", error.to_string())],
+                            )
+                        },
                     );
                     if let Some(target) = target {
                         notice = notice.target(target);

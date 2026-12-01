@@ -1,5 +1,5 @@
 //! Native branch boundaries are explicit, completed turns, never guessed from message counts.
-use crate::domain::{ItemKind, Provider, SessionRecord};
+use crate::domain::{ChatItem, ItemKind, Provider, SessionRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,7 @@ impl ForkRequest {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Point {
     pub request: ForkRequest,
     pub through: usize,
@@ -49,6 +49,11 @@ fn fingerprint(session: &SessionRecord, through: usize) -> Option<String> {
     let messages = session.messages.get(..through)?;
     let mut bytes = 0usize;
     let mut hash = Sha256::new();
+    hash_items(&mut hash, &mut bytes, messages)?;
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn hash_items(hash: &mut Sha256, bytes: &mut usize, messages: &[ChatItem]) -> Option<()> {
     for item in messages {
         // Timing and tool status can finish after the last protocol event. The visible
         // content and identity must match; presentation-only updates do not invalidate it.
@@ -61,15 +66,63 @@ fn fingerprint(session: &SessionRecord, through: usize) -> Option<String> {
             ItemKind::Error => "error",
         };
         for value in [kind, &item.key, &item.text, &item.input, &item.detail] {
-            bytes = bytes.checked_add(value.len())?;
-            if bytes > MAX_HISTORY_BYTES {
+            *bytes = bytes.checked_add(value.len())?;
+            if *bytes > MAX_HISTORY_BYTES {
                 return None;
             }
             hash.update((value.len() as u64).to_le_bytes());
             hash.update(value.as_bytes());
         }
     }
-    Some(format!("{:x}", hash.finalize()))
+    Some(())
+}
+
+/// Capture ordered boundaries backed by native completion events. Hash each
+/// message once, even when a long imported transcript has many completed turns.
+pub(crate) fn completed_points(
+    messages: &[ChatItem],
+    boundaries: impl IntoIterator<Item = (usize, ForkRequest)>,
+) -> Vec<Point> {
+    let mut points = Vec::new();
+    let mut hash = Sha256::new();
+    let mut bytes = 0usize;
+    let mut cursor = 0;
+    for (through, request) in boundaries {
+        if through <= cursor || through > messages.len() || !request.valid() {
+            continue;
+        }
+        if hash_items(&mut hash, &mut bytes, &messages[cursor..through]).is_none() {
+            break;
+        }
+        cursor = through;
+        points.push(Point {
+            request,
+            through,
+            last_key: messages[through - 1].key.clone(),
+            fingerprint: format!("{:x}", hash.clone().finalize()),
+        });
+    }
+    if points.len() > MAX_POINTS {
+        points.drain(..points.len() - MAX_POINTS);
+    }
+    points
+}
+
+/// Import may preserve a locally recorded transcript with different keys or
+/// content. Only restore points whose entire prefix still matches after merging.
+pub(crate) fn restore_imported(session: &mut SessionRecord, imported: Vec<Point>) {
+    if session.provider != Provider::Codex || !session.transcript.loaded {
+        return;
+    }
+    let boundaries = imported.iter().filter_map(|point| {
+        (session.native_id.as_deref() == Some(point.request.thread_id.as_str()))
+            .then_some((point.through, point.request.clone()))
+    });
+    for point in completed_points(&session.messages, boundaries) {
+        if imported.contains(&point) {
+            push_point(session, point);
+        }
+    }
 }
 
 pub fn record(session: &mut SessionRecord, thread_id: String, turn_id: String) {
@@ -97,11 +150,16 @@ pub fn record(session: &mut SessionRecord, thread_id: String, turn_id: String) {
         last_key: last.key.clone(),
         fingerprint,
     };
+    push_point(session, point);
+}
+
+fn push_point(session: &mut SessionRecord, point: Point) {
     session
         .branching
         .points
         .retain(|p| p.request != point.request);
     session.branching.points.push(point);
+    session.branching.points.sort_by_key(|point| point.through);
     if session.branching.points.len() > MAX_POINTS {
         let extra = session.branching.points.len() - MAX_POINTS;
         session.branching.points.drain(..extra);
@@ -129,6 +187,29 @@ pub fn point_at(session: &SessionRecord, through: usize) -> Result<&Point, Strin
                     .is_some_and(|m| m.key == p.last_key)
         })
         .ok_or_else(|| error("branching.no_boundary"))
+}
+
+/// Resolve a visible reply to its recorded turn boundary, including trailing
+/// tools/notices but never a later user prompt or another assistant reply.
+pub fn point_for_reply(session: &SessionRecord, index: usize) -> Result<&Point, String> {
+    if session
+        .messages
+        .get(index)
+        .is_none_or(|message| message.kind != ItemKind::Assistant)
+    {
+        return Err(error("branching.no_boundary"));
+    }
+    let end = session.messages[index + 1..]
+        .iter()
+        .position(|message| {
+            message.kind == ItemKind::User
+                || (message.kind == ItemKind::Assistant && !message.text.trim().is_empty())
+        })
+        .map_or(session.messages.len(), |offset| index + 1 + offset);
+    let point = session.branching.points.iter().rev().find(|point| {
+        point.through > index && point.through <= end && point_at(session, point.through).is_ok()
+    });
+    point.ok_or_else(|| error("branching.no_boundary"))
 }
 
 pub fn prepare(
@@ -218,6 +299,41 @@ mod tests {
             ]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn reply_branch_uses_only_the_recorded_boundary_of_that_reply() {
+        let mut session = source();
+        session.messages.push(
+            serde_json::from_value(serde_json::json!({
+                "key": "turn-0-tool", "kind": "Tool", "text": "tool result"
+            }))
+            .unwrap(),
+        );
+        record(&mut session, "source".into(), "turn-0".into());
+        session.messages.extend(
+            serde_json::from_value::<Vec<crate::domain::ChatItem>>(serde_json::json!([
+                {"key":"notice", "kind":"Notice", "text":"completed"},
+                {"key":"turn-1-user", "kind":"User", "text":"later question"},
+                {"key":"turn-1-reply", "kind":"Assistant", "text":"later answer"}
+            ]))
+            .unwrap(),
+        );
+        record(&mut session, "source".into(), "turn-1".into());
+        assert_eq!(point_for_reply(&session, 1).unwrap().through, 3);
+        assert_eq!(point_for_reply(&session, 5).unwrap().through, 6);
+        assert!(point_for_reply(&session, 0).is_err());
+        assert!(point_for_reply(&session, usize::MAX).is_err());
+        session.branching.points.remove(0);
+        assert!(
+            point_for_reply(&session, 1).is_err(),
+            "never branch at a later turn"
+        );
+        session.messages[4].kind = ItemKind::Tool;
+        assert!(
+            point_for_reply(&session, 1).is_err(),
+            "never include a later assistant reply"
+        );
     }
 
     #[test]

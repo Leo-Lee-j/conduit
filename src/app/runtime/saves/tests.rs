@@ -41,6 +41,149 @@ fn finish_save(app: &mut ConduitApp, window: &mut Window, cx: &mut Context<Condu
 }
 
 #[gpui_kit::test]
+fn reply_branch_click_creates_exact_prefix_and_retries_in_chat(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton};
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = fixture(cx, "reply-quick-branch");
+    let (release, snapshot, id, original) = cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.startup = None;
+            this.store.cli.codex_path = Some(root.join("offline.cmd"));
+            let source = this.session_mut(1).unwrap();
+            source.provider = Provider::Codex;
+            source.messages = serde_json::from_value(serde_json::json!([
+                {"key":"user", "kind":"User", "text":"first question"},
+                {"key":"reply", "kind":"Assistant", "text":"first answer"},
+                {"key":"notice", "kind":"Notice", "text":"completed"}
+            ]))
+            .unwrap();
+            crate::branching::record(source, "queue-first".into(), "first-turn".into());
+            source.messages.extend(
+                serde_json::from_value::<Vec<crate::domain::ChatItem>>(serde_json::json!([
+                    {"key":"later-user", "kind":"User", "text":"later question"},
+                    {"key":"later-reply", "kind":"Assistant", "text":"later answer"}
+                ]))
+                .unwrap(),
+            );
+            crate::branching::record(source, "queue-first".into(), "later-turn".into());
+            let original = serde_json::to_value(source).unwrap();
+            this.input
+                .update(cx, |input, cx| input.set_value("source draft", window, cx));
+            let (release, snapshot) = hold_save(this);
+            cx.notify();
+            (release, snapshot, this.next_id, original)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let point = cx.debug_bounds("reply-branch-button-1").unwrap().center();
+    cx.simulate_mouse_move(point, None, Modifiers::default());
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let confirm = cx.update(|window, cx| {
+        let _ = window.draw(cx);
+        assert!(window.has_active_dialog(cx));
+        let this = app.read(cx);
+        assert_eq!(this.selected_session, Some(1));
+        assert_eq!(this.next_id, id);
+        assert!(this.session_control.runs.is_empty());
+        assert!(
+            snapshot.try_recv().is_err(),
+            "confirmation must precede saving"
+        );
+        gpui_kit::base::test_support::find(window, &[], &"ok".into())
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    cx.simulate_mouse_move(confirm, None, Modifiers::default());
+    cx.simulate_mouse_down(confirm, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(confirm, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    snapshot.recv_timeout(Duration::from_secs(3)).unwrap();
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        app.update(cx, |this, cx| {
+            assert_eq!(this.selected_session, Some(id));
+            assert!(this.workflow_panels.is_empty());
+            assert_eq!(this.drafts[&1], "source draft");
+            let fork = this.session(id).unwrap();
+            assert_eq!(fork.branching.origin.as_ref().unwrap().point.through, 3);
+            assert_eq!(
+                serde_json::to_value(&fork.messages[..3]).unwrap(),
+                serde_json::to_value(&this.session(1).unwrap().messages[..3]).unwrap(),
+            );
+            assert!(
+                fork.messages[3..]
+                    .iter()
+                    .all(|message| message.kind == crate::domain::ItemKind::Notice)
+            );
+            assert_eq!(
+                fork.branching
+                    .origin
+                    .as_ref()
+                    .unwrap()
+                    .point
+                    .request
+                    .last_turn_id,
+                "first-turn"
+            );
+            assert_eq!(
+                serde_json::to_value(this.session(1).unwrap()).unwrap(),
+                original
+            );
+            assert!(this.session_fork_pending(id));
+            this.branch_from_message(1, 1, window, cx);
+            assert!(
+                !window.has_active_dialog(cx),
+                "a pending branch opens its progress"
+            );
+            assert_eq!(
+                this.next_id,
+                id + 1,
+                "repeat click during save must not create another branch"
+            );
+            release
+                .send(Err("injected fork save failure".into()))
+                .unwrap();
+            finish_save(this, window, cx);
+            assert!(!this.session_control.runs.contains_key(&id));
+            assert!(this.notifications.center.records().iter().any(|notice| {
+                notice.title == "创建对话分支失败"
+                    && notice.message.contains("injected fork save failure")
+            }));
+        });
+        let _ = window.draw(cx);
+    });
+    let (release, snapshot) = cx.update(|_, cx| app.update(cx, |this, _| hold_save(this)));
+    let point = cx.debug_bounds("branch-retry").unwrap().center();
+    cx.simulate_mouse_move(point, None, Modifiers::default());
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    snapshot.recv_timeout(Duration::from_secs(3)).unwrap();
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            assert_eq!(this.selected_session, Some(id));
+            assert_eq!(this.next_id, id + 1);
+            assert!(this.workflow_panels.is_empty());
+            this.session_control.runs.get_mut(&id).unwrap().cancel();
+            release.send(Ok(())).unwrap();
+            finish_save(this, window, cx);
+            this.switch(0, Some(1), window, cx);
+            assert_eq!(this.input.read(cx).value().as_ref(), "source draft");
+            assert_eq!(
+                serde_json::to_value(this.session(1).unwrap()).unwrap(),
+                original
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn native_forks_preserve_drafts_and_require_a_saved_unchanged_request(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = fixture(cx, "native-fork-barrier");

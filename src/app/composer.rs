@@ -983,13 +983,19 @@ impl ConduitApp {
         // Engine activity and step/file tags reserve their own status row.
         // The latest-message control floats over the transcript, so showing it
         // never changes the viewport during a wheel gesture.
+        let branch_status = self
+            .composer_session()
+            .and_then(|id| self.branch_status(id, cx));
         let turn_activity = self
             .composer_session()
+            .filter(|_| branch_status.is_none())
             .and_then(|id| self.turn_activity_strip(id));
         let turn_stats = self
             .composer_session()
+            .filter(|_| branch_status.is_none())
             .and_then(|id| self.turn_stats_tags(id, cx));
-        let has_status_row = turn_activity.is_some() || turn_stats.is_some();
+        let has_status_row =
+            branch_status.is_some() || turn_activity.is_some() || turn_stats.is_some();
         // Status, queued prompts, and the composer share the transcript column.
         let status_row = div().w_full().px(px(chat::CHAT_CONTENT_GUTTER)).child(
             h_flex()
@@ -1004,6 +1010,8 @@ impl ConduitApp {
                 .justify_end()
                 .gap(px(6.))
                 .pb(px(8.))
+                .flex_wrap()
+                .when_some(branch_status, |row, status| row.child(status))
                 .when_some(turn_activity, |row, activity| row.child(activity))
                 .when_some(turn_stats, |row, tags| row.child(tags)),
         );

@@ -63,6 +63,7 @@ impl Scanner {
                 sessions.push_back(Session {
                     cwd,
                     record: ImportedSession {
+                        branch_points: Vec::new(),
                         usage: Default::default(),
                         task_list: None,
                         is_subagent: false,

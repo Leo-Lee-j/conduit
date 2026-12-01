@@ -589,6 +589,7 @@ fn reclassifying_an_existing_subagent_preserves_metadata_and_cold_body_without_i
         "messages":[{"key":"local-reply", "kind":"Assistant", "text":"Locally preserved reply", "elapsed_ms":1234}]
     })).unwrap();
     let incoming = ImportedSession {
+        branch_points: Vec::new(),
         usage: Default::default(),
         task_list: None,
         is_subagent: true,
@@ -683,6 +684,7 @@ fn codex_incremental_state_preserves_fallback_dedup_and_turn_timing() {
     std::fs::write(&path, &first).unwrap();
     let initial = fixture.scan();
     assert_eq!(initial.sessions[0][0].messages.len(), 2);
+    assert!(initial.sessions[0][0].branch_points.is_empty());
     assert_eq!(initial.codex_parse_bytes, first.len() as u64);
     assert_eq!(initial.codex_probe_bytes, first.len() as u64);
     assert_eq!(initial.claude_parse_bytes, 0);
@@ -705,6 +707,56 @@ fn codex_incremental_state_preserves_fallback_dedup_and_turn_timing() {
     );
     assert_eq!(batch.sessions[0][0].messages.len(), 2);
     assert_eq!(batch.sessions[0][0].messages[1].elapsed_ms, Some(2000));
+    assert_eq!(batch.sessions[0][0].branch_points, expected.branch_points);
+    assert_eq!(expected.branch_points.len(), 1);
+    assert_eq!(expected.branch_points[0].through, 2);
+    assert_eq!(expected.branch_points[0].request.last_turn_id, "turn");
+    assert_eq!(
+        fixture.scan().sessions[0][0].branch_points,
+        expected.branch_points
+    );
+}
+
+#[test]
+fn parser_upgrade_restores_branch_points_even_when_old_history_stamps_match() {
+    let fixture = Fixture::new();
+    let path = fixture.file(Provider::Codex, "branches");
+    let text = fixture.codex_meta() + &[
+        serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}),
+        serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]}}),
+        serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}),
+        serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"first"}}),
+    ].iter().map(|value| format!("{value}\n")).collect::<String>();
+    std::fs::write(&path, &text).unwrap();
+    let first = fixture.scan();
+    let connection = rusqlite::Connection::open(&fixture.index).unwrap();
+    connection
+        .execute(
+            "UPDATE history_files SET metadata = json_set(metadata, '$.version', 10)",
+            [],
+        )
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut scanner = Scanner::open(
+        Some(&fixture.root),
+        vec![fixture.workspace.clone()],
+        first.file_stamps,
+        &fixture.index,
+        None,
+        &cancel,
+    );
+    let mut imported = Vec::new();
+    loop {
+        let batch = scanner.next(&cancel);
+        assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
+        imported.extend(batch.sessions.into_iter().flatten());
+        if batch.done {
+            break;
+        }
+    }
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].branch_points.len(), 1);
+    assert_eq!(imported[0].branch_points[0].request.last_turn_id, "first");
 }
 
 #[test]

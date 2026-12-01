@@ -1499,6 +1499,7 @@ impl ConduitApp {
             ItemKind::Assistant => {
                 let link_app = cx.entity().downgrade();
                 let reply_range = assistant_reply_range(session, index);
+                let can_branch = crate::branching::point_for_reply(session, index).is_ok();
                 let reply_in_progress = reply_range.end == session.messages.len()
                     && (self.session_control.runs.contains_key(&session_id) || session.interrupted);
                 let show_actions = !reply_in_progress
@@ -1566,12 +1567,27 @@ impl ConduitApp {
                     message_action_button(
                         SharedString::from(format!("reply-branch-{session_id}-{index}")),
                         Icon::new(FullIconName::GitFork),
-                        conduit::i18n::text_static("workflow.branch_here"),
+                        conduit::i18n::text_static(if can_branch {
+                            "workflow.branch_here"
+                        } else {
+                            "workflow.handoff_here"
+                        }),
                     )
                     .map(|button| reveal_message_action(button, message_group.clone()))
                     .debug_selector(move || format!("reply-branch-button-{index}"))
+                    .disabled(
+                        can_branch
+                            && (!self.writable
+                                || self.closing
+                                || self.session_busy(session_id)
+                                || self.composer_save_pending()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_handoff_at(session_id, index, window, cx)
+                        if can_branch {
+                            this.branch_from_message(session_id, index, window, cx);
+                        } else {
+                            this.open_handoff_at(session_id, index, window, cx);
+                        }
                     })),
                 );
                 if regenerable {

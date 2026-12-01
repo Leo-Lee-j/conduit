@@ -1105,16 +1105,23 @@ impl WorkflowPanel {
         let owner = cx.weak_entity();
         v_flex()
             .gap_2()
-            .child(label("workflow.handoff_hint"))
             .child(format!(
                 "{}: {}",
                 label("workflow.source"),
                 self.source_session
                     .map_or_else(|| "—".into(), |id| format!("#{id}"))
             ))
+            .child(self.native_branch_controls(writable, cx))
+            .child(
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(palette().border))
+                    .child(label("workflow.handoff_hint")),
+            )
             .child(label("workflow.through"))
             .child(Input::new(&self.through))
-            .child(self.native_branch_controls(writable, cx))
             .child(
                 Button::new("handoff-prepare")
                     .small()
