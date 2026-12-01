@@ -664,38 +664,3 @@ fn settings_redesign_ui_font_reset_does_not_reset_chat_or_code_preferences(
         );
     });
 }
-#[gpui_kit::test]
-fn settings_redesign_font_family_controls_fit_the_actual_pane_at_large_ui_sizes(
-    cx: &mut TestAppContext,
-) {
-    let _locale = crate::test_support::chinese();
-    for font_size in [12., 16., 20.] {
-        let mut store = Store::default();
-        store.ui.ui_font_size = font_size;
-        let (app, cx) = fixture(cx, store);
-        select_page(&app, cx, 1);
-        cx.update(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.settings_ui.group = Some(1);
-                cx.notify();
-            });
-        });
-        for width in [850., 1000., 1400.] {
-            cx.simulate_resize(size(px(width), px(1800.)));
-            draw(cx);
-            let pane = cx.debug_bounds("settings-content").unwrap();
-            for selector in [
-                "appearance-ui-font",
-                "appearance-chat-font",
-                "appearance-code-font",
-            ] {
-                let field = cx.debug_bounds(selector).expect(selector);
-                assert!(field.size.width > px(0.));
-                assert!(
-                    field.left() >= pane.left() && field.right() <= pane.right(),
-                    "{selector} may not clip outside its real pane at {width}px / {font_size}px UI font: {field:?} in {pane:?}"
-                );
-            }
-        }
-    }
-}

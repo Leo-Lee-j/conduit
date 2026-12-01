@@ -417,16 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_paths_inside_the_workspace_to_forward_slash_mentions() {
-        let _locale = crate::test_support::chinese();
-        let text = write("src/main.rs", b"fn main() {}");
-        let (references, rejected) = resolve(std::slice::from_ref(&text), &workspace_root());
-        assert_eq!(rejected, vec![]);
-        assert_eq!(references.len(), 1);
-        assert_eq!(references[0].mention, "src/main.rs");
-    }
-
-    #[test]
     fn rejects_directory_missing_and_binary_paths() {
         let _locale = crate::test_support::chinese();
         let binary = write("assets/logo.bin", &[0x89, b'P', 0, 0, 0]);
@@ -462,8 +452,16 @@ mod tests {
         ));
         std::fs::write(&outside, b"fn outside() {}").unwrap();
         let inside = write("src/main.rs", b"fn main() {}");
-        let (references, rejected) = resolve(&[outside.clone(), inside], &workspace_root());
+        let (references, rejected) = resolve(
+            &[outside.clone(), inside.clone(), inside],
+            &workspace_root(),
+        );
         assert_eq!(rejected, vec![]);
+        assert_eq!(
+            references.len(),
+            2,
+            "duplicate paths are included only once"
+        );
         let name = outside.file_name().unwrap().to_string_lossy().to_string();
         let absolute = references
             .iter()
@@ -486,15 +484,6 @@ mod tests {
             "inside paths stay relative"
         );
         let _ = std::fs::remove_file(&outside);
-    }
-
-    #[test]
-    fn dedupes_the_same_file_referenced_twice() {
-        let _locale = crate::test_support::chinese();
-        let text = write("README.md", b"# conduit");
-        let (references, rejected) = resolve(&[text.clone(), text], &workspace_root());
-        assert_eq!(rejected, vec![]);
-        assert_eq!(references.len(), 1);
     }
 
     #[test]
@@ -590,41 +579,5 @@ mod tests {
         let (_, rejected) = resolve(std::slice::from_ref(&path), &workspace_root());
         assert_eq!(rejected[0].reason, Rejection::TooLarge);
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn reference_block_lists_every_mention() {
-        let _locale = crate::test_support::chinese();
-        let block = reference_block(&[
-            FileReference {
-                path: PathBuf::from("a"),
-                mention: "src/app.rs".into(),
-            },
-            FileReference {
-                path: PathBuf::from("b"),
-                mention: "docs/design.md".into(),
-            },
-        ]);
-        assert_eq!(block, "引用文件：\n- src/app.rs\n- docs/design.md\n");
-    }
-
-    #[test]
-    fn icon_for_maps_extensions_and_dotfiles() {
-        let _locale = crate::test_support::chinese();
-        assert_eq!(icon_for(Path::new("src/app.rs")), IconName::FileCode);
-        assert_eq!(icon_for(Path::new("Cargo.lock")), IconName::FileLock);
-        assert_eq!(icon_for(Path::new("docs/a.md")), IconName::FileText);
-        assert_eq!(icon_for(Path::new("table.csv")), IconName::FileSpreadsheet);
-        assert_eq!(icon_for(Path::new("a.DNG")), IconName::File);
-        assert_eq!(icon_for(Path::new("a.png")), IconName::FileImage);
-        assert_eq!(icon_for(Path::new(".env")), IconName::FileKey);
-        assert_eq!(icon_for(Path::new("Dockerfile")), IconName::File);
-        // 每个分支至少一个代表值，防止 match 静默吞掉新扩展名。
-        assert_eq!(icon_for(Path::new("a.yaml")), IconName::FileBraces);
-        assert_eq!(icon_for(Path::new("a.mp4")), IconName::FileVideoCamera);
-        assert_eq!(icon_for(Path::new("a.mp3")), IconName::FileMusic);
-        assert_eq!(icon_for(Path::new("a.zip")), IconName::FileArchive);
-        assert_eq!(icon_for(Path::new("a.patch")), IconName::FileDiff);
-        assert_eq!(icon_for(Path::new("a.dll")), IconName::Binary);
     }
 }

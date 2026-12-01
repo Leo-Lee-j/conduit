@@ -686,25 +686,19 @@ mod snapshot_tests {
     }
 
     #[test]
-    fn old_sessions_default_to_unpinned() {
-        let _locale = crate::test_support::chinese();
-        let session: SessionRecord =
-            serde_json::from_str(r#"{"id":1,"provider":"Claude","created_at":0,"exit_code":null}"#)
-                .unwrap();
-        assert!(!session.pinned);
-    }
-
-    #[test]
-    fn subagent_visibility_defaults_to_main_and_roundtrips() {
+    fn session_flags_preserve_legacy_defaults_and_roundtrip() {
         let mut session: SessionRecord = serde_json::from_value(serde_json::json!({
             "id":1, "provider":"Codex", "created_at":0, "exit_code":null
         }))
         .unwrap();
         assert!(!session.is_subagent);
+        assert!(!session.pinned);
         session.is_subagent = true;
+        session.pinned = true;
         let restored: SessionRecord =
             serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
         assert!(restored.is_subagent);
+        assert!(restored.pinned);
     }
 
     #[test]

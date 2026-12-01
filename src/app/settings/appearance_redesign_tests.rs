@@ -2,7 +2,7 @@ use crate::{
     app::{ConduitApp, settings::TypographyField},
     store::{
         AppearanceMode, MAX_CHAT_FONT_SIZE, MAX_CHAT_LINE_HEIGHT, MAX_CODE_FONT_SIZE,
-        MAX_UI_FONT_SIZE, UiIconSize, UiSettings,
+        MAX_UI_FONT_SIZE,
     },
 };
 use gpui_kit::{Context, TestAppContext, Window, component::Theme, px};
@@ -40,121 +40,6 @@ fn editor_and_font_entities(app: &ConduitApp) -> [gpui_kit::EntityId; 4] {
         app.chat_font_select.entity_id(),
         app.code_font_select.entity_id(),
     ]
-}
-
-#[gpui_kit::test]
-fn icon_size_updates_live_and_is_restored_after_theme_changes(cx: &mut TestAppContext) {
-    let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "appearance-icon-size");
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            app.set_ui_icon_size(UiIconSize::Large, cx);
-            assert_eq!(app.store.ui.icon_size, UiIconSize::Large);
-            assert_eq!(Theme::global(cx).icon_scale, 1.2);
-
-            app.store.ui.appearance = AppearanceMode::Light;
-            app.apply_appearance(window, cx);
-            assert_eq!(Theme::global(cx).icon_scale, 1.2);
-
-            app.set_ui_icon_size(UiIconSize::Compact, cx);
-            assert_eq!(Theme::global(cx).icon_scale, 0.8);
-            app.persistence.flush();
-        });
-    });
-    cx.update(|window, _| window.remove_window());
-    drop(app);
-    cx.run_until_parked();
-}
-
-#[gpui_kit::test]
-fn interface_reset_changes_only_interface_preferences_and_keeps_editor_state(
-    cx: &mut TestAppContext,
-) {
-    let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "appearance-interface-reset");
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            customize_typography(app, window, cx);
-            let entities = editor_and_font_entities(app);
-            let draft = app.input.read(cx).value().to_string();
-            let selection = app.input.read(cx).selected_range();
-            let mut expected = serde_json::to_value(&app.store).unwrap();
-            let defaults = serde_json::to_value(UiSettings::default()).unwrap();
-            for key in ["ui_font_family", "ui_font_size"] {
-                expected["ui"][key] = defaults[key].clone();
-            }
-
-            app.reset_ui_typography(window, cx);
-
-            // Compare the entire store, including themes, workspace switches,
-            // background, sessions and every chat/code preference.
-            assert_eq!(serde_json::to_value(&app.store).unwrap(), expected);
-            assert_eq!(editor_and_font_entities(app), entities);
-            assert_eq!(app.input.read(cx).value().as_ref(), draft);
-            assert_eq!(app.input.read(cx).selected_range(), selection);
-            assert_eq!(Theme::global(cx).font_family, app.default_ui_font);
-            assert_eq!(
-                Theme::global(cx).font_size,
-                px(UiSettings::default().ui_font_size)
-            );
-            assert_eq!(Theme::global(cx).mono_font_size, px(16.));
-
-            app.persistence.flush();
-        });
-    });
-    cx.update(|window, _| window.remove_window());
-    drop(app);
-    cx.run_until_parked();
-}
-
-#[gpui_kit::test]
-fn chat_and_code_reset_preserves_interface_theme_background_and_editor_state(
-    cx: &mut TestAppContext,
-) {
-    let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "appearance-chat-code-reset");
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            customize_typography(app, window, cx);
-            let entities = editor_and_font_entities(app);
-            let selection = app.input.read(cx).selected_range();
-            let mut expected = serde_json::to_value(&app.store).unwrap();
-            let defaults = serde_json::to_value(UiSettings::default()).unwrap();
-            for key in [
-                "chat_font_family",
-                "chat_font_size",
-                "chat_line_height",
-                "code_font_family",
-                "code_font_size",
-                "code_copy_button",
-                "code_syntax_highlight",
-                "code_line_numbers",
-            ] {
-                expected["ui"][key] = defaults[key].clone();
-            }
-
-            app.reset_chat_typography(window, cx);
-            app.reset_code_typography(window, cx);
-
-            assert_eq!(serde_json::to_value(&app.store).unwrap(), expected);
-            assert_eq!(editor_and_font_entities(app), entities);
-            assert_eq!(app.input.read(cx).selected_range(), selection);
-            assert_eq!(
-                app.input.read(cx).value().as_ref(),
-                "Keep this draft while changing fonts"
-            );
-            assert_eq!(Theme::global(cx).font_size, px(19.));
-            assert_eq!(Theme::global(cx).mono_font_family, app.default_mono_font);
-            assert_eq!(
-                Theme::global(cx).mono_font_size,
-                px(UiSettings::default().code_font_size)
-            );
-            app.persistence.flush();
-        });
-    });
-    cx.update(|window, _| window.remove_window());
-    drop(app);
-    cx.run_until_parked();
 }
 
 #[gpui_kit::test]

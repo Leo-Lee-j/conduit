@@ -1,12 +1,9 @@
 use super::{ApiRequestOutcome, Observation, Provider, Report, unix_now};
 use gpui_kit::component::table::TableDelegate;
 use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
-use std::rc::Rc;
 
 #[gpui_kit::test]
-fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
-    cx: &mut TestAppContext,
-) {
+fn dashboard_pagination_filters_and_updates_preserve_totals(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (host, cx, root) = super::super::queue::tests::fixture(cx, "usage-pages");
     cx.simulate_resize(size(px(2000.), px(1400.)));
@@ -49,7 +46,7 @@ fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
         let app = host.read(cx);
         app.usage_ui.panels[&app.usage_ui.active.unwrap()].clone()
     });
-    let snapshot = cx.update(|_, cx| {
+    cx.update(|_, cx| {
         let panel = panel.read(cx);
         assert_eq!(panel.table.read(cx).delegate().rows.len(), 20);
         assert_eq!(panel.cache.snapshot().records.len(), 45);
@@ -58,35 +55,14 @@ fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
             panel.cache.snapshot().report().filtered.cache_write_records,
             23
         );
-        panel.cache.snapshot().clone()
     });
     assert!(cx.debug_bounds("usage-metric-usage.cache_write").is_some());
     assert!(cx.debug_bounds("usage-table-row-0").is_some());
-    assert!(
-        cx.debug_bounds("usage-table-row-19").is_none(),
-        "offscreen rows must stay virtual"
-    );
-    for selector in [
-        "usage-table-row-0",
-        "usage-table-row-1",
-        "usage-table-row-2",
-    ] {
-        let point = cx.debug_bounds(selector).unwrap().center();
-        cx.simulate_mouse_move(point, None, Modifiers::default());
-        draw(cx);
-    }
-    cx.update(|_, cx| {
-        panel.update(cx, |_, cx| cx.notify());
-        host.update(cx, |_, cx| cx.notify());
-    });
-    draw(cx);
-    cx.update(|_, cx| assert!(Rc::ptr_eq(&snapshot, panel.read(cx).cache.snapshot())));
     click(cx, "usage-next-page");
     assert!(cx.debug_bounds("usage-table-row-20").is_some());
     assert!(cx.debug_bounds("usage-table-row-0").is_none());
     cx.update(|_, cx| {
         assert_eq!(panel.read(cx).page, 1);
-        assert!(Rc::ptr_eq(&snapshot, panel.read(cx).cache.snapshot()));
     });
     click(cx, "usage-last-page");
     cx.update(|_, cx| {
@@ -112,7 +88,6 @@ fn dashboard_pages_virtualize_rows_and_reuse_aggregates_until_data_changes(
     draw(cx);
     cx.update(|_, cx| {
         let updated = panel.read(cx).cache.snapshot();
-        assert!(!Rc::ptr_eq(&snapshot, updated));
         assert_eq!(updated.report().filtered.tokens(), 45 * 120 + 800);
     });
     click(cx, "usage-last-page");

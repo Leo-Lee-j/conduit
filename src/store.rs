@@ -1687,6 +1687,11 @@ mod tests {
         ));
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let mut store = Store::load_from(&path).unwrap();
+        let legacy_ui: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            serde_json::to_value(&store.ui).unwrap(),
+            serde_json::to_value(legacy_ui).unwrap()
+        );
         assert!(!store.ui.encourager.enabled);
         assert!(!store.ui.encourager.pet_enabled);
         assert_eq!(store.ui.encourager.pet_position, None);
@@ -1700,23 +1705,7 @@ mod tests {
         assert!(!store.ui.auto_collapse_inactive_workspaces);
         assert_eq!(store.ui.auto_collapse_inactive_days, 1);
         assert_eq!(UiSettings::default().auto_collapse_inactive_days, 1);
-        assert_eq!(
-            serde_json::from_value::<UiSettings>(serde_json::json!({}))
-                .unwrap()
-                .auto_collapse_inactive_days,
-            1
-        );
         assert!(store.ui.auto_sort_workspaces);
-        assert!(
-            serde_json::from_value::<UiSettings>(serde_json::json!({}))
-                .unwrap()
-                .auto_sort_workspaces
-        );
-        assert!(
-            !serde_json::from_value::<UiSettings>(serde_json::json!({}))
-                .unwrap()
-                .auto_collapse_inactive_workspaces
-        );
         assert_eq!(store.ui.max_tabs, 8);
         assert!(store.ui.full_width_content);
         assert!(!store.ui.files_open_beside);
@@ -1725,16 +1714,6 @@ mod tests {
         assert!(store.ui.group_tabs);
         assert!(!store.ui.collapse_reasoning);
         assert!(!store.ui.auto_collapse_question_history);
-        assert!(
-            !serde_json::from_value::<UiSettings>(serde_json::json!({}))
-                .unwrap()
-                .auto_collapse_question_history
-        );
-        assert!(
-            !serde_json::from_value::<UiSettings>(serde_json::json!({}))
-                .unwrap()
-                .collapse_reasoning
-        );
         assert_eq!(store.ui.naming_mode, NamingMode::FirstMessage);
         assert!(!store.ui.auto_cleanup_empty_sessions);
         assert_eq!(store.ui.ui_font_family, None);
@@ -1789,68 +1768,14 @@ mod tests {
             "Write an English subject followed by a body.\nKeep it under 72 columns.".into();
         store.save_to(&path).unwrap();
         let reloaded = Store::load_from(&path).unwrap();
-        assert!(reloaded.ui.auto_cleanup_empty_sessions);
-        assert!(reloaded.ui.encourager.enabled);
-        assert!(reloaded.ui.encourager.pet_enabled);
         assert_eq!(
-            reloaded.ui.encourager.pet_position,
-            Some(EncouragerPetPosition { x: 1280, y: 720 })
+            serde_json::to_value(&reloaded.ui).unwrap(),
+            serde_json::to_value(&store.ui).unwrap(),
         );
-        assert_eq!(
-            reloaded.ui.encourager.provider_id.as_deref(),
-            Some("encourager-test")
-        );
-        assert_eq!(
-            reloaded.ui.encourager.model.as_deref(),
-            Some("encourager-model")
-        );
-        assert_eq!(reloaded.ui.encourager.persona, EncouragerPersona::Cat);
-        assert_eq!(
-            reloaded.ui.encourager.verbosity,
-            EncouragerVerbosity::Chatty
-        );
-        assert!(reloaded.ui.encourager.include_context);
-        assert_eq!(reloaded.ui.sessions_per_workspace, 8);
         assert_eq!(
             reloaded.git.commit_message_prompt,
             store.git.commit_message_prompt
         );
-        assert_eq!(
-            reloaded.ui.last_provider,
-            Some(crate::domain::Provider::Codex)
-        );
-        assert!(!reloaded.ui.performance_monitor);
-        assert_eq!(reloaded.ui.appearance, AppearanceMode::System);
-        assert_eq!(reloaded.ui.light_theme, "Catppuccin Latte");
-        assert_eq!(reloaded.ui.dark_theme, "Tokyo Night");
-        assert!(reloaded.ui.auto_collapse_inactive_workspaces);
-        assert_eq!(reloaded.ui.auto_collapse_inactive_days, 7);
-        assert!(!reloaded.ui.auto_sort_workspaces);
-        assert_eq!(reloaded.ui.max_tabs, 12);
-        assert!(!reloaded.ui.full_width_content);
-        assert!(reloaded.ui.files_open_beside);
-        assert_eq!(reloaded.ui.content_split_ratio, Some(0.65));
-        assert!(!reloaded.ui.compact_middle_packages);
-        assert!(!reloaded.ui.group_tabs);
-        assert!(reloaded.ui.collapse_reasoning);
-        assert!(reloaded.ui.auto_collapse_question_history);
-        assert_eq!(reloaded.ui.naming_mode, NamingMode::Latest);
-        assert_eq!(
-            reloaded.ui.ui_font_family.as_deref(),
-            Some("Microsoft YaHei")
-        );
-        assert_eq!(reloaded.ui.ui_font_size, 18.0);
-        assert_eq!(reloaded.ui.chat_font_family.as_deref(), Some("Segoe UI"));
-        assert_eq!(reloaded.ui.chat_font_size, 17.0);
-        assert_eq!(reloaded.ui.chat_line_height, 1.7);
-        assert_eq!(
-            reloaded.ui.code_font_family.as_deref(),
-            Some("Cascadia Mono")
-        );
-        assert_eq!(reloaded.ui.code_font_size, 14.0);
-        assert!(!reloaded.ui.code_copy_button);
-        assert!(!reloaded.ui.code_syntax_highlight);
-        assert!(reloaded.ui.code_line_numbers);
         fs::remove_file(path).unwrap();
     }
     #[test]
@@ -1965,41 +1890,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_colors_default_empty_and_roundtrip_by_path() {
-        let old: UiSettings = serde_json::from_str("{}").unwrap();
-        assert!(old.workspace_colors.is_empty());
-
-        let path = PathBuf::from("/workspace/project");
-        let settings = UiSettings {
-            workspace_colors: HashMap::from([(path.clone(), 0x2a7fffff)]),
-            ..Default::default()
-        };
-        let restored: UiSettings =
-            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-        assert_eq!(restored.workspace_colors.get(&path), Some(&0x2a7fffff));
-    }
-
-    #[test]
-    fn pinned_workspaces_default_empty_and_roundtrip_by_path() {
-        let old: UiSettings = serde_json::from_str("{}").unwrap();
-        assert!(old.pinned_workspaces.is_empty());
-        assert!(
-            serde_json::to_value(&old)
-                .unwrap()
-                .get("pinned_workspaces")
-                .is_none()
-        );
-        let pins = HashSet::from([PathBuf::from("/a/project"), PathBuf::from("/b/project")]);
-        let settings = UiSettings {
-            pinned_workspaces: pins.clone(),
-            ..Default::default()
-        };
-        let restored: UiSettings =
-            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-        assert_eq!(restored.pinned_workspaces, pins);
-    }
-
-    #[test]
     fn pinned_workspaces_follow_canonical_paths_and_drop_removed_records_on_reload() {
         let directory =
             std::env::temp_dir().join(format!("conduit-workspace-pins-{}", std::process::id()));
@@ -2027,41 +1917,62 @@ mod tests {
     }
 
     #[test]
-    fn icon_size_defaults_for_existing_settings_and_roundtrips() {
+    fn ui_preferences_preserve_legacy_defaults_and_roundtrip() {
         let old: UiSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.workspace_colors.is_empty());
+        assert!(old.pinned_workspaces.is_empty());
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("pinned_workspaces")
+                .is_none()
+        );
         assert_eq!(old.icon_size, UiIconSize::Standard);
-
-        for size in UiIconSize::ALL {
-            let settings = UiSettings {
-                icon_size: size,
-                ..Default::default()
-            };
-            let encoded = serde_json::to_string(&settings).unwrap();
-            let restored: UiSettings = serde_json::from_str(&encoded).unwrap();
-            assert_eq!(restored.icon_size, size);
-        }
-    }
-
-    #[test]
-    fn default_session_permission_is_backward_compatible_and_persisted() {
-        use crate::domain::PermissionLevel;
-        let old: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(
             old.default_session_permission,
-            PermissionLevel::WorkspaceWrite
+            crate::domain::PermissionLevel::WorkspaceWrite
         );
-        for permission in [
-            PermissionLevel::ReadOnly,
-            PermissionLevel::WorkspaceWrite,
-            PermissionLevel::FullAccess,
+
+        for (field, value) in [
+            (
+                "workspace_colors",
+                serde_json::json!({"/workspace/project": 0x2a7fffffu32}),
+            ),
+            (
+                "pinned_workspaces",
+                serde_json::json!(["/a/project", "/b/project"]),
+            ),
+            ("icon_size", serde_json::json!("compact")),
+            ("icon_size", serde_json::json!("standard")),
+            ("icon_size", serde_json::json!("large")),
+            ("default_session_permission", serde_json::json!("read_only")),
+            (
+                "default_session_permission",
+                serde_json::json!("workspace_write"),
+            ),
+            (
+                "default_session_permission",
+                serde_json::json!("full_access"),
+            ),
         ] {
-            let settings = UiSettings {
-                default_session_permission: permission,
-                ..Default::default()
-            };
+            let settings: UiSettings =
+                serde_json::from_value(serde_json::json!({field: value})).unwrap();
             let restored: UiSettings =
                 serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-            assert_eq!(restored.default_session_permission, permission);
+            let actual = serde_json::to_value(restored).unwrap()[field].clone();
+            if field == "pinned_workspaces" {
+                // HashSet order is not a persistence contract.
+                let mut paths = actual
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p.as_str().unwrap())
+                    .collect::<Vec<_>>();
+                paths.sort_unstable();
+                assert_eq!(serde_json::to_value(paths).unwrap(), value, "{field}");
+            } else {
+                assert_eq!(actual, value, "{field}");
+            }
         }
     }
     #[test]

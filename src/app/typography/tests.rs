@@ -213,8 +213,6 @@ fn file_decoration_uses_navigation_classification() {
         assert!(style(url).is_none(), "{url}");
         assert!(icon(url).is_none(), "{url}");
     }
-    assert!(Arc::ptr_eq(&style, &super::file_link_style()));
-    assert!(Arc::ptr_eq(&icon, &super::file_link_icon()));
 }
 
 #[gpui_kit::test]

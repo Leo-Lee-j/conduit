@@ -97,6 +97,12 @@ fn appearance_group_resets_are_isolated_and_readonly_safe(cx: &mut TestAppContex
             app.store.ui.auto_collapse_inactive_days = 12;
             app.store.ui.appearance = AppearanceMode::Dark;
             app.store.ui.background.strength = 30;
+            app.input.update(cx, |input, cx| {
+                input.set_value("Keep this draft while resetting appearance", window, cx);
+                input.set_selected_range(5..15, cx);
+            });
+            let draft = app.input.read(cx).value();
+            let selection = app.input.read(cx).selected_range();
             let original = serde_json::to_value(&app.store).unwrap();
             for (writable, closing) in [(false, false), (true, true)] {
                 app.writable = writable;
@@ -146,6 +152,8 @@ fn appearance_group_resets_are_isolated_and_readonly_safe(cx: &mut TestAppContex
                     "{group:?}"
                 );
                 assert_eq!(app.input.entity_id(), editor);
+                assert_eq!(app.input.read(cx).value(), draft, "{group:?}");
+                assert_eq!(app.input.read(cx).selected_range(), selection, "{group:?}");
             }
             app.persistence.flush();
         });

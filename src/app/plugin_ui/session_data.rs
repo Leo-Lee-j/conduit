@@ -1729,14 +1729,47 @@ mod tests {
     }
 
     #[test]
-    fn cache_hit_excludes_invalid_turns() {
-        let invalid = [turn("invalid", Some(100), Some(200), Some(20))];
-        assert_eq!(consumption(invalid.iter(), None).0.cache_hit(), None);
-        let known = turn("known", Some(100), Some(80), Some(20));
-        let (total, _) = consumption(invalid.iter(), Some(&known));
-        assert_eq!(total.input, Some(200));
-        assert_eq!(total.cached, Some(280));
-        assert_eq!(total.cache_hit(), Some(80.));
+    fn cache_hit_weights_only_valid_known_inputs() {
+        for (input, cached, expected) in [
+            (Some(100), Some(200), None),
+            (Some(100), Some(0), Some(0.)),
+            (Some(100), None, None),
+            (Some(0), Some(0), None),
+        ] {
+            let record = turn("single", input, cached, Some(20));
+            assert_eq!(
+                consumption([&record].into_iter(), None).0.cache_hit(),
+                expected,
+                "input={input:?}, cached={cached:?}"
+            );
+        }
+        for (label, first, second, expected, input_total, cached_total) in [
+            ("invalid and known", (100, 200), (100, 80), 80., 200, 280),
+            ("weighted", (100, 80), (300, 60), 35., 400, 140),
+            (
+                "overflow",
+                (u64::MAX, u64::MAX),
+                (u64::MAX, 0),
+                50.,
+                u64::MAX,
+                u64::MAX,
+            ),
+        ] {
+            let first = turn("first", Some(first.0), Some(first.1), Some(20));
+            let second = turn("second", Some(second.0), Some(second.1), Some(40));
+            for live in [false, true] {
+                let records = [&first, &second];
+                let (stored, current) = if live {
+                    (&records[..1], Some(&second))
+                } else {
+                    (&records[..], None)
+                };
+                let (total, _) = consumption(stored.iter().copied(), current);
+                assert_eq!(total.cache_hit(), Some(expected), "{label}, live={live}");
+                assert_eq!(total.input, Some(input_total), "{label}, live={live}");
+                assert_eq!(total.cached, Some(cached_total), "{label}, live={live}");
+            }
+        }
     }
 
     #[test]
@@ -1855,24 +1888,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_hit_does_not_saturate_its_weighted_denominator() {
-        let records = [
-            turn("cached", Some(u64::MAX), Some(u64::MAX), Some(0)),
-            turn("uncached", Some(u64::MAX), Some(0), Some(0)),
-        ];
-        assert_eq!(consumption(records.iter(), None).0.cache_hit(), Some(50.));
-    }
-
-    #[test]
-    fn cache_hit_is_weighted_by_eligible_input() {
-        let records = [
-            turn("small", Some(100), Some(80), Some(20)),
-            turn("large", Some(300), Some(60), Some(40)),
-        ];
-        assert_eq!(consumption(records.iter(), None).0.cache_hit(), Some(35.));
-    }
-
-    #[test]
     fn live_turn_without_usage_keeps_known_cache_hit() {
         let records = [turn("known", Some(100), Some(80), Some(20))];
         let current = turn("live", None, None, None);
@@ -1884,15 +1899,5 @@ mod tests {
         assert_eq!(latest.unwrap().key, "live");
         assert_eq!(total.cache_stats.coverage(), Some(100.));
         assert!(total.cache_stats.has_unknown_input);
-    }
-
-    #[test]
-    fn cache_hit_distinguishes_zero_from_unknown() {
-        let known_zero = [turn("zero", Some(100), Some(0), Some(20))];
-        assert_eq!(consumption(known_zero.iter(), None).0.cache_hit(), Some(0.));
-        let unknown = [turn("unknown", Some(100), None, Some(20))];
-        assert_eq!(consumption(unknown.iter(), None).0.cache_hit(), None);
-        let no_input = [turn("empty", Some(0), Some(0), Some(20))];
-        assert_eq!(consumption(no_input.iter(), None).0.cache_hit(), None);
     }
 }
