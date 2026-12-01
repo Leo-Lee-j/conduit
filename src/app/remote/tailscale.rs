@@ -170,8 +170,7 @@ impl ConduitApp {
                                             .label(app.remote_settings_text("stop"))
                                             .on_click(move |_, window, cx| {
                                                 stop_view.update(cx, |app, cx| {
-                                                    app.remote.stop();
-                                                    app.remote.error = None;
+                                                    app.remote.revoke();
                                                     cx.notify();
                                                 });
                                                 window.close_dialog(cx);

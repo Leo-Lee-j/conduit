@@ -1,4 +1,5 @@
 //! Loopback HTTP transport. The desktop entity owns all workspace state.
+pub(crate) mod access;
 pub(crate) mod activity;
 mod server;
 pub(crate) mod tailscale;

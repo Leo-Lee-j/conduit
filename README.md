@@ -96,7 +96,7 @@ The [plugin catalog](docs/plugins/github-catalog.md) supports GitHub discovery a
 cargo run --locked --bin conduit
 ```
 
-Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Pairing is required again after restarting Conduit; see the [Web control preview guide (中文)](docs/remote.md) for setup and limitations.
+Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Tailscale pairing is restored automatically when Conduit restarts and lapses after 30 days without use; LAN mode requires pairing again after a restart; see the [Web control preview guide (中文)](docs/remote.md) for setup and limitations.
 
 ## Documentation
 

@@ -8,7 +8,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let (host, requests) = Host::bind("", 0).unwrap();
+        let (host, requests) = Host::bind("", 0, None).unwrap();
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .http_status_as_error(false)
@@ -287,7 +287,7 @@ fn run_approval_route_queues_only_the_decoded_action() {
 fn local_http_transport_pairs_without_secure_cookie() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let (host, _requests) = Host::launch(listener, &origin, false).unwrap();
+    let (host, _requests) = Host::launch(listener, &origin, false, None).unwrap();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
@@ -375,4 +375,125 @@ fn model_selection_requires_version_and_deduplicates_the_session_command() {
 fn lan_listener_rejects_non_private_addresses() {
     assert!(Host::bind_lan(Ipv4Addr::LOCALHOST, 0).is_err());
     assert!(Host::bind_lan(Ipv4Addr::new(203, 0, 113, 8), 0).is_err());
+}
+
+fn access_path(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "conduit-remote-{name}-{}-{}",
+        std::process::id(),
+        now()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    directory.join("remote-control.json")
+}
+
+/// Pairs through the real handler and returns the cookie token.
+fn pair_directly(host: &Host) -> String {
+    let link = host.link().unwrap();
+    let secret = link.split_once("#pair=").unwrap().1.to_owned();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let response = runtime
+        .block_on(pair(
+            State(host.clone()),
+            Json(Pair {
+                secret,
+                device_name: "phone".into(),
+            }),
+        ))
+        .unwrap_or_else(|fault| panic!("pairing failed: {}", fault.code))
+        .into_response();
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains(&format!("Max-Age={DEVICE_LIFETIME}")));
+    let pair = cookie.split(';').next().unwrap();
+    pair.split_once('=').unwrap().1.to_owned()
+}
+
+fn cookie_headers(host: &Host, token: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{}={token}", host.0.cookie)).unwrap(),
+    );
+    headers
+}
+
+const TAILNET: &str = "https://desk.example.ts.net";
+
+#[test]
+fn tailscale_pairing_survives_restart_until_revoked() {
+    let path = access_path("restore");
+    let (first, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    assert!(super::super::access::load(&path).unwrap().device.is_none());
+    let token = pair_directly(&first);
+    let saved = super::super::access::load(&path).unwrap();
+    assert_eq!(saved.origin, TAILNET);
+    assert_eq!(saved.device.as_ref().unwrap().name, "phone");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains(&token));
+    let epoch = first.epoch().to_owned();
+    first.stop();
+
+    let (second, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    assert_ne!(second.epoch(), epoch);
+    let device = auth(&second, &cookie_headers(&second, &token)).unwrap();
+    assert_eq!(device.name, "phone");
+    assert_eq!(second.device_name().as_deref(), Some("phone"));
+    assert!(auth(&second, &cookie_headers(&second, &"x".repeat(43))).is_err());
+
+    second.revoke().unwrap();
+    assert!(!second.active());
+    assert!(!path.exists());
+    let (third, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    assert!(auth(&third, &cookie_headers(&third, &token)).is_err());
+    third.revoke().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn saved_pairing_is_dropped_when_idle_or_for_another_origin() {
+    let path = access_path("expiry");
+    let (host, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let token = pair_directly(&host);
+    host.stop();
+
+    let mut saved = super::super::access::load(&path).unwrap();
+    saved.device.as_mut().unwrap().last_seen = now() - DEVICE_LIFETIME - 1;
+    super::super::access::save(&path, &saved).unwrap();
+    let (idle, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    assert!(auth(&idle, &cookie_headers(&idle, &token)).is_err());
+    assert!(super::super::access::load(&path).unwrap().device.is_none());
+    idle.stop();
+
+    let (host, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let token = pair_directly(&host);
+    host.stop();
+    let (other, _requests) =
+        Host::bind("https://other.example.ts.net", 0, Some(path.clone())).unwrap();
+    assert!(auth(&other, &cookie_headers(&other, &token)).is_err());
+    other.revoke().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn sliding_expiry_renews_after_a_day_of_use() {
+    let path = access_path("renew");
+    let (host, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let token = pair_directly(&host);
+    let stale = now() + DEVICE_LIFETIME - RENEW_INTERVAL - 10;
+    host.identity().device.as_mut().unwrap().expires = stale;
+    assert!(auth(&host, &cookie_headers(&host, &token)).unwrap().expires > stale);
+    let saved = super::super::access::load(&path).unwrap();
+    assert!(saved.device.unwrap().last_seen + DEVICE_LIFETIME > stale);
+    host.revoke().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn local_and_lan_hosts_never_persist_access() {
+    let path = access_path("local");
+    let (host, _requests) = Host::bind("", 0, Some(path.clone())).unwrap();
+    pair_directly(&host);
+    assert!(!path.exists());
+    host.revoke().unwrap();
 }

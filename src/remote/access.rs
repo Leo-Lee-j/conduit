@@ -1,0 +1,95 @@
+//! Persisted Tailscale pairing, so a paired browser survives desktop restarts.
+//! Only the token digest is stored; CSRF tokens and pairing secrets stay in memory.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Access {
+    pub version: u32,
+    pub origin: String,
+    pub device: Option<SavedDevice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedDevice {
+    pub id: String,
+    /// URL-safe base64 SHA-256 of the cookie token.
+    pub cookie_hash: String,
+    pub name: String,
+    pub last_seen: u64,
+}
+
+impl Access {
+    pub(crate) fn new(origin: &str) -> Self {
+        Self {
+            version: VERSION,
+            origin: origin.to_owned(),
+            device: None,
+        }
+    }
+}
+
+pub(crate) fn path() -> PathBuf {
+    conduit::diagnostics::data_dir().join("remote-control.json")
+}
+
+/// Missing, corrupt, or unsupported files keep Web control off until a new pairing.
+pub(crate) fn load(path: &Path) -> Option<Access> {
+    let access: Access = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (access.version == VERSION).then_some(access)
+}
+
+pub(crate) fn save(path: &Path, access: &Access) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&temp)?;
+    file.write_all(&serde_json::to_vec_pretty(access).map_err(std::io::Error::other)?)?;
+    file.sync_all()?;
+    drop(file);
+    crate::store::replace_file(&temp, path).map_err(std::io::Error::other)
+}
+
+pub(crate) fn clear(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_rejects_unknown_versions() {
+        let directory =
+            std::env::temp_dir().join(format!("conduit-remote-access-{}", std::process::id()));
+        let path = directory.join("remote-control.json");
+        assert!(load(&path).is_none());
+        let mut access = Access::new("https://desk.example.ts.net");
+        access.device = Some(SavedDevice {
+            id: "id".into(),
+            cookie_hash: "hash".into(),
+            name: "phone".into(),
+            last_seen: 1,
+        });
+        save(&path, &access).unwrap();
+        assert_eq!(load(&path), Some(access.clone()));
+        access.version = 9;
+        save(&path, &access).unwrap();
+        assert!(load(&path).is_none());
+        std::fs::write(&path, b"{broken").unwrap();
+        assert!(load(&path).is_none());
+        clear(&path).unwrap();
+        clear(&path).unwrap();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}

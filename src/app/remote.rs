@@ -29,6 +29,7 @@ pub(super) struct RemoteUi {
     tailscale_status: Option<String>,
     tailscale_authorization: Option<String>,
     advanced: bool,
+    restore_checked: bool,
 }
 
 struct Serving {
@@ -38,10 +39,22 @@ struct Serving {
 }
 
 impl RemoteUi {
+    /// Stops serving but keeps a saved Tailscale pairing for the next launch.
     pub(super) fn stop(&mut self) {
         self.tailscale_task = None;
         if let Some(server) = self.server.take() {
             server.host.stop();
+        }
+    }
+
+    /// Stops serving and forgets the paired browser, including the saved authorization.
+    pub(super) fn revoke(&mut self) {
+        self.tailscale_task = None;
+        self.error = None;
+        if let Some(server) = self.server.take()
+            && let Err(error) = server.host.revoke()
+        {
+            self.error = Some(error.to_string());
         }
     }
 
@@ -277,7 +290,9 @@ impl ConduitApp {
         origin: &str,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
-        self.remote_start_with(|| Host::start(origin), cx)
+        // Tests must never read or write the real data directory.
+        let access = (!cfg!(test)).then(remote::access::path);
+        self.remote_start_with(|| Host::start(origin, access), cx)
     }
 
     pub(super) fn remote_start_lan(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
@@ -1068,7 +1083,26 @@ impl ConduitApp {
         cx.notify();
     }
 
+    /// Resumes a saved Tailscale pairing once the desktop has finished loading.
+    fn restore_remote(&mut self, cx: &mut Context<Self>) {
+        if self.remote.restore_checked || !self.remote_writable() {
+            return;
+        }
+        self.remote.restore_checked = true;
+        if cfg!(test) || self.remote.server.is_some() {
+            return;
+        }
+        let Some(access) = remote::access::load(&remote::access::path()) else {
+            return;
+        };
+        if let Err(error) = self.remote_start(&access.origin, cx) {
+            self.remote.error = Some(error.to_string());
+        }
+        cx.notify();
+    }
+
     pub(super) fn poll_remote(&mut self, cx: &mut Context<Self>) {
+        self.restore_remote(cx);
         self.poll_remote_tailscale(cx);
         self.poll_remote_activity(cx);
         let mut index = 0;
@@ -1142,11 +1176,18 @@ impl ConduitApp {
         let active = server.is_some();
         let status = self.remote.error.clone().unwrap_or_else(|| {
             if let Some(server) = server {
-                format!(
+                let mut status = format!(
                     "{} · {}",
                     server.host.origin(),
                     self.remote_settings_text("all_workspaces")
-                )
+                );
+                if let Some(device) = server.host.device_name() {
+                    status.push_str(&format!(
+                        " · {}{device}",
+                        self.remote_settings_text("paired_device")
+                    ));
+                }
+                status
             } else {
                 self.remote_settings_text("off")
             }
@@ -1182,8 +1223,7 @@ impl ConduitApp {
                                     .label(stop.clone())
                                     .on_click(move |_, _, cx| {
                                         second.update(cx, |app, cx| {
-                                            app.remote.stop();
-                                            app.remote.error = None;
+                                            app.remote.revoke();
                                             cx.notify();
                                         });
                                     }),
@@ -1446,7 +1486,7 @@ mod tests {
     fn web_control_answers_only_the_current_run_first_question(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-approval");
-        let (host, _requests) = Host::start("").unwrap();
+        let (host, _requests) = Host::start("", None).unwrap();
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
@@ -1527,7 +1567,7 @@ mod tests {
     fn web_control_decisions_are_single_use_and_bound_to_the_active_run(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-decision");
-        let (host, _requests) = Host::start("").unwrap();
+        let (host, _requests) = Host::start("", None).unwrap();
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let (runtime, _events, take_decision) = ChatRuntime::test_approval_channel();
@@ -1728,7 +1768,7 @@ mod tests {
     fn web_control_restore_gets_a_persisted_auto_archive_grace_period(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore");
-        let (host, _requests) = Host::start("").unwrap();
+        let (host, _requests) = Host::start("", None).unwrap();
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 let (saved, snapshots) = std::sync::mpsc::channel();
@@ -1800,7 +1840,7 @@ mod tests {
     ) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore-failed");
-        let (host, _requests) = Host::start("").unwrap();
+        let (host, _requests) = Host::start("", None).unwrap();
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 app.persistence =
@@ -1870,7 +1910,7 @@ mod tests {
     fn web_control_preserves_desktop_draft_and_rejects_old_run(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control");
-        let (host, _requests) = Host::start("").unwrap();
+        let (host, _requests) = Host::start("", None).unwrap();
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));

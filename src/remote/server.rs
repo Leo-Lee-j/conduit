@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, TcpListener, UdpSocket},
+    path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -24,7 +25,10 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 
 const PAIR_LIFETIME: u64 = 300;
-const DEVICE_LIFETIME: u64 = 12 * 3600;
+/// Idle lifetime; each use renews the browser cookie and the saved authorization.
+const DEVICE_LIFETIME: u64 = 30 * 24 * 3600;
+/// Avoid rewriting the access file on every request.
+const RENEW_INTERVAL: u64 = 24 * 3600;
 const REQUEST_LIFETIME: u64 = 600;
 const MAX_OPERATIONS: usize = 256;
 // Test hosts must not compete with running desktop instances for their port.
@@ -40,6 +44,8 @@ struct Shared {
     secure: bool,
     epoch: String,
     fingerprint_key: String,
+    /// Present only for the Tailscale HTTPS origin, whose address is stable across restarts.
+    access: Option<PathBuf>,
     identity: Mutex<Identity>,
     requests: async_channel::Sender<Request>,
     revision: watch::Sender<u64>,
@@ -75,8 +81,11 @@ struct Operation {
 }
 
 impl Host {
-    pub(crate) fn start(origin: &str) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
-        Self::bind(origin, LISTEN_PORT)
+    pub(crate) fn start(
+        origin: &str,
+        access: Option<PathBuf>,
+    ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
+        Self::bind(origin, LISTEN_PORT, access)
     }
 
     pub(crate) fn start_lan() -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
@@ -93,10 +102,14 @@ impl Host {
         }
         let listener = TcpListener::bind((address, port))?;
         let origin = format!("http://{address}:{}", listener.local_addr()?.port());
-        Self::launch(listener, &origin, false)
+        Self::launch(listener, &origin, false, None)
     }
 
-    fn bind(origin: &str, port: u16) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
+    fn bind(
+        origin: &str,
+        port: u16,
+        access: Option<PathBuf>,
+    ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let local_origin = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         let origin = if origin.is_empty() {
@@ -116,15 +129,30 @@ impl Host {
                 "Use the exact Tailscale Serve HTTPS address or leave it empty for local preview.",
             ));
         }
-        Self::launch(listener, &normalized, secure)
+        Self::launch(listener, &normalized, secure, access.filter(|_| secure))
     }
 
     fn launch(
         listener: TcpListener,
         origin: &str,
         secure: bool,
+        access: Option<PathBuf>,
     ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
         listener.set_nonblocking(true)?;
+        // Restore before serving; a failed save keeps Web control off rather than
+        // serving an authorization that the next restart could not revoke.
+        let device = match &access {
+            Some(path) => {
+                let device = restore(path, origin)?;
+                let mut saved = super::access::Access::new(origin);
+                saved.device = device.as_ref().map(saved_device);
+                super::access::save(path, &saved).map_err(|error| {
+                    std::io::Error::other(format!("Could not save Web control access: {error}"))
+                })?;
+                device
+            }
+            None => None,
+        };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -142,10 +170,11 @@ impl Host {
             secure,
             epoch: secret()?,
             fingerprint_key: secret()?,
+            access,
             identity: Mutex::new(Identity {
                 pair: None,
                 next_pair_attempt: None,
-                device: None,
+                device,
                 operations: HashMap::new(),
             }),
             requests,
@@ -203,6 +232,32 @@ impl Host {
         identity.pair = None;
         drop(identity);
         self.changed();
+    }
+
+    /// Stops serving and forgets the paired browser so the next launch cannot restore it.
+    pub(crate) fn revoke(&self) -> std::io::Result<()> {
+        self.stop();
+        match &self.0.access {
+            Some(path) => super::access::clear(path),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn device_name(&self) -> Option<String> {
+        self.identity()
+            .device
+            .as_ref()
+            .filter(|device| device.expires > now())
+            .map(|device| device.name.clone())
+    }
+
+    fn persist(&self, identity: &Identity) -> std::io::Result<()> {
+        let Some(path) = &self.0.access else {
+            return Ok(());
+        };
+        let mut access = super::access::Access::new(&self.0.origin);
+        access.device = identity.device.as_ref().map(saved_device);
+        super::access::save(path, &access)
     }
 
     pub(crate) fn link(&self) -> std::io::Result<String> {
@@ -277,6 +332,42 @@ fn lan_ipv4() -> std::io::Result<Ipv4Addr> {
             "Connect this computer to a private Wi-Fi or Ethernet network, then try again.",
         )),
     }
+}
+
+fn saved_device(device: &Device) -> super::access::SavedDevice {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    super::access::SavedDevice {
+        id: device.id.to_string(),
+        cookie_hash: URL_SAFE_NO_PAD.encode(device.cookie_hash),
+        name: device.name.clone(),
+        last_seen: device.expires.saturating_sub(DEVICE_LIFETIME),
+    }
+}
+
+fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Option<Device>> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let Some(saved) = super::access::load(path)
+        .filter(|access| access.origin == origin)
+        .and_then(|access| access.device)
+    else {
+        return Ok(None);
+    };
+    let expires = saved.last_seen.saturating_add(DEVICE_LIFETIME);
+    let hash = URL_SAFE_NO_PAD
+        .decode(&saved.cookie_hash)
+        .ok()
+        .and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+    let (Some(cookie_hash), true) = (hash, expires > now()) else {
+        return Ok(None);
+    };
+    Ok(Some(Device {
+        id: Arc::from(saved.id),
+        cookie_hash,
+        // CSRF tokens never leave memory; the page reads a new one from /auth/session.
+        csrf: secret()?,
+        name: saved.name,
+        expires,
+    }))
 }
 
 impl IntoResponse for Fault {
@@ -456,7 +547,7 @@ async fn bounded_api(State(host): State<Host>, mut request: HttpRequest, next: N
     result.unwrap_or_else(|_| Fault::unavailable().into_response())
 }
 
-fn auth(host: &Host, headers: &HeaderMap) -> Result<Device, Fault> {
+fn token<'a>(host: &Host, headers: &'a HeaderMap) -> Result<&'a str, Fault> {
     let mut cookies = headers
         .get_all(header::COOKIE)
         .iter()
@@ -472,13 +563,26 @@ fn auth(host: &Host, headers: &HeaderMap) -> Result<Device, Fault> {
     if cookies.next().is_some() {
         return Err(unauthorized());
     }
-    let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    host.identity()
+    Ok(token)
+}
+
+fn auth(host: &Host, headers: &HeaderMap) -> Result<Device, Fault> {
+    let hash: [u8; 32] = Sha256::digest(token(host, headers)?.as_bytes()).into();
+    let mut identity = host.identity();
+    let device = identity
         .device
-        .as_ref()
+        .as_mut()
         .filter(|device| device.expires > now() && bool::from(hash.ct_eq(&device.cookie_hash)))
-        .cloned()
-        .ok_or_else(unauthorized)
+        .ok_or_else(unauthorized)?;
+    // Sliding expiry, renewed at most daily so idle browsers still lapse after the lifetime.
+    if device.expires >= now() + DEVICE_LIFETIME - RENEW_INTERVAL {
+        return Ok(device.clone());
+    }
+    device.expires = now() + DEVICE_LIFETIME;
+    let device = device.clone();
+    // A failed renewal only shortens the restored lifetime; the current page keeps working.
+    let _ = host.persist(&identity);
+    Ok(device)
 }
 
 fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
@@ -543,8 +647,12 @@ async fn pair(
         name: name.into(),
         expires: now() + DEVICE_LIFETIME,
     };
+    let previous = identity.device.replace(device.clone());
+    if host.persist(&identity).is_err() {
+        identity.device = previous;
+        return Err(Fault::save_failed());
+    }
     identity.pair = None;
-    identity.device = Some(device.clone());
     drop(identity);
     host.changed();
     Ok((
@@ -553,8 +661,14 @@ async fn pair(
     ))
 }
 
-async fn auth_session(State(host): State<Host>, headers: HeaderMap) -> Result<Json<Value>, Fault> {
-    Ok(Json(session_json(&auth(&host, &headers)?)))
+async fn auth_session(
+    State(host): State<Host>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Fault> {
+    let device = auth(&host, &headers)?;
+    // Renew the browser cookie so an installed page stays paired while it is used.
+    let renewed = cookie(&host, token(&host, &headers)?, DEVICE_LIFETIME);
+    Ok(([(header::SET_COOKIE, renewed)], Json(session_json(&device))))
 }
 
 async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<impl IntoResponse, Fault> {
@@ -567,8 +681,14 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<impl Int
         .is_some_and(|current| current.id == device.id)
     {
         identity.device = None;
+        if host.persist(&identity).is_err() {
+            // Never leave a signed-out browser restorable after the next launch.
+            drop(identity);
+            let _ = host.revoke();
+        }
+    } else {
+        drop(identity);
     }
-    drop(identity);
     host.changed();
     Ok((
         StatusCode::NO_CONTENT,

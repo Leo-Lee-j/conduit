@@ -21,7 +21,7 @@ const model = {
   pending: null, checking: false, metadata: null, generation: 0,
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
-  lastStatusAt: 0, browserOpen: false, resumeChat: true,
+  lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.hash) history.replaceState(null, "", location.pathname);
@@ -125,6 +125,20 @@ function events() {
   model.eventSource = stream;
   stream.addEventListener("refresh", refreshSoon);
   stream.onerror = () => { online(false); refreshSoon(); };
+}
+
+function desktopRestarted() {
+  model.generation++;
+  model.restoredWorkspace = model.workspace?.name || null;
+  model.auth = null;
+  model.system = null;
+  model.workspace = null;
+  model.ready = false;
+  model.sessionFresh = false;
+  model.eventSource?.close();
+  model.eventSource = null;
+  notice("电脑上的 Conduit 已重启，已自动恢复连接。", 4000);
+  refreshSoon();
 }
 
 function renderSessionStatus() {
@@ -264,13 +278,21 @@ async function refresh() {
       const [system, workspaces] = await Promise.all([api("/system"), readWorkspaces(generation)]);
       if (generation !== model.generation) return;
       if (model.system && model.system.host_epoch !== system.host_epoch) {
-        connectivity(new HttpError(401, "连接已变更，请重新配对"));
+        // The desktop restarted but restored this pairing. Workspace IDs and the CSRF
+        // token are per-launch, so reload them; unconfirmed requests stay for checking.
+        desktopRestarted();
         return;
       }
       model.system = { ...system, local_time: Math.floor(Date.now() / 1000) };
       model.workspaces = workspaces;
       const selected = model.workspace?.id || stored("conduit-workspace");
-      model.workspace = workspaces.find(item => item.id === selected) || workspaces[0] || null;
+      // Workspace IDs change with each desktop launch; keep the same workspace by name.
+      const restored = model.restoredWorkspace;
+      model.restoredWorkspace = null;
+      model.workspace = workspaces.find(item => item.id === selected)
+        || (restored && workspaces.find(item => item.name === restored))
+        || workspaces[0] || null;
+      if (model.workspace) stored("conduit-workspace", model.workspace.id);
       model.ready = true;
       renderWorkspaces();
       events();

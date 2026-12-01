@@ -9,7 +9,7 @@ use std::path::PathBuf;
 fn all_workspaces_use_stable_ids_and_removed_sessions_are_unavailable(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-all-workspaces");
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let _running = running(app, 2);
@@ -78,7 +78,7 @@ fn remote_create_and_chat_target_another_workspace_without_switching_desktop(
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = fixture(cx, "remote-create-other");
     std::fs::create_dir_all(root.join("other")).unwrap();
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
@@ -133,7 +133,7 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
 ) {
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-live-status");
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             assert_eq!(
@@ -210,7 +210,7 @@ fn external_native_activity_blocks_writes_and_local_runtime_takes_precedence(
     use crate::remote::activity::{Observation, Status};
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-external-status");
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.session_mut(2).unwrap().provider = Provider::Codex;
@@ -356,7 +356,7 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
 ) {
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-models");
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
@@ -430,7 +430,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
 ) {
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-model-rollback");
-    let (host, _requests) = Host::start("").unwrap();
+    let (host, _requests) = Host::start("", None).unwrap();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             add_model_service(app);
