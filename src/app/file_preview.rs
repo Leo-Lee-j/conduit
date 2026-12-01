@@ -120,6 +120,16 @@ pub(super) struct CodeSearch {
     horizontal: bool,
 }
 impl CodeSearch {
+    pub(super) fn map_offsets(&mut self, offset: impl Fn(usize) -> usize) {
+        for (range, _) in self.ranges.iter_mut().chain(self.changes.iter_mut()) {
+            *range = offset(range.start)..offset(range.end);
+        }
+        self.caret = self.caret.map(&offset);
+        if let Some(target) = &mut self.target {
+            *target = offset(target.start)..offset(target.end);
+        }
+    }
+
     pub(super) fn reveal_block(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if self.target.is_none() || !self.pending.replace(false) {
             return;
@@ -998,6 +1008,27 @@ impl FilePreview {
 #[cfg(test)]
 mod tests {
     use super::SourcePosition;
+
+    #[test]
+    fn tab_expansion_maps_search_reveal_and_review_marks_together() {
+        use super::*;
+        let mut search = CodeSearch {
+            ranges: vec![(1..4, true), (6..9, false)],
+            changes: vec![(1..4, false)],
+            caret: Some(9),
+            target: Some(6..9),
+            pending: Rc::new(Cell::new(true)),
+            scroll: ScrollHandle::new(),
+            horizontal: true,
+        };
+        // "\tfoo\n\tbar" becomes "    foo\n    bar".
+        search.map_offsets(|offset| offset + if offset > 5 { 6 } else { 3 });
+        assert_eq!(search.ranges, vec![(4..7, true), (12..15, false)]);
+        assert_eq!(search.changes, vec![(4..7, false)]);
+        assert_eq!(search.caret, Some(15));
+        assert_eq!(search.target, Some(12..15));
+        assert!(search.pending.get());
+    }
 
     #[test]
     fn citation_positions_preserve_unicode_and_clamp_to_source() {

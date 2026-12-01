@@ -60,7 +60,7 @@ fn copied(cx: &mut VisualTestContext) -> String {
 fn fenced_blocks_copy_and_select_only_code_with_or_without_line_numbers(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for numbered in [false, true] {
-        let first = "let first = 1;\n// 中文";
+        let first = "\tlet first = 1;\n\t\t// 中文";
         let second = "second block";
         let markdown = format!("```rust\n{first}\n```\n\n```\n{second}\n```");
         let second_offset = markdown.find("```\nsecond").unwrap();
@@ -102,6 +102,111 @@ fn fenced_blocks_copy_and_select_only_code_with_or_without_line_numbers(cx: &mut
             window.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);
         });
         assert_eq!(copied(cx), first);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}
+
+// Protects the rendering/selection boundary: tabs must have visible width,
+// while a copied selection must retain the original tabs and Unicode bytes.
+#[gpui_kit::test]
+fn tab_indented_code_keeps_alignment_and_original_selection(cx: &mut TestAppContext) {
+    use super::NumberedCode;
+    use gpui_kit::{App, InteractiveElement, TextLayout, prelude::FluentBuilder};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct SourceFixture {
+        source: SharedString,
+        wrap: bool,
+        layout: Rc<RefCell<TextLayout>>,
+        focus: gpui_kit::FocusHandle,
+    }
+    impl Render for SourceFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let highlights = super::super::code_highlight::highlight_names("java", &self.source)
+                .into_iter()
+                .filter_map(|(range, name)| {
+                    Theme::global(cx)
+                        .highlight_theme
+                        .style
+                        .syntax
+                        .style(name)
+                        .map(|style| (range, style))
+                })
+                .collect();
+            let code = NumberedCode::new("tab-source", self.source.clone(), highlights, None);
+            *self.layout.borrow_mut() = code.text.layout().clone();
+            div()
+                .id("tab-source-fixture")
+                .track_focus(&self.focus)
+                .w(px(280.))
+                .font_family("Consolas")
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .when(!self.wrap, |view| view.whitespace_nowrap())
+                .child(code)
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let source = "\t@Resource\n    @Resource\n \t\tString 名称 = \"a long value that wraps in the narrow preview\";\n\treturn 名称;";
+    for wrap in [false, true] {
+        let layout = Rc::new(RefCell::new(TextLayout::default()));
+        let captured = layout.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let fixture = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                SourceFixture {
+                    source: source.into(),
+                    wrap,
+                    layout: captured,
+                    focus,
+                }
+            });
+            gpui_kit::component::Root::new(fixture, window, cx)
+        });
+        settle(cx);
+        let layout = layout.borrow().clone();
+        let text = layout.text();
+        let resources: Vec<_> = text.match_indices("@Resource").map(|(i, _)| i).collect();
+        assert_eq!(resources.len(), 2);
+        let first = layout.position_for_index(resources[0]).unwrap();
+        let second = layout.position_for_index(resources[1]).unwrap();
+        assert_eq!(first.x, second.x, "a tab aligns with four spaces");
+        assert!(
+            first.x > layout.bounds().left(),
+            "indentation must be visible"
+        );
+        let string = layout
+            .position_for_index(text.find("String").unwrap())
+            .unwrap();
+        assert!(string.x > first.x, "nested mixed indentation must advance");
+
+        let drag = |cx: &mut VisualTestContext, start, end| {
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            settle(cx);
+        };
+        let start = layout.position_for_index(0).unwrap() + point(px(0.), px(8.));
+        let end = layout.position_for_index(text.len()).unwrap() + point(px(1.), px(8.));
+        drag(cx, start, end);
+        assert_eq!(cx.update(TextSelection::selected_text), source);
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);
+        });
+        assert_eq!(copied(cx), source);
+
+        cx.update(|window, cx: &mut App| TextSelection::clear(window, cx));
+        let offset = text.find("String").unwrap();
+        let start = layout.position_for_index(offset).unwrap() + point(px(0.), px(8.));
+        let end = layout
+            .position_for_index(offset + "String 名称".len())
+            .unwrap()
+            + point(px(0.), px(8.));
+        drag(cx, start, end);
+        assert_eq!(cx.update(TextSelection::selected_text), "String 名称");
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }

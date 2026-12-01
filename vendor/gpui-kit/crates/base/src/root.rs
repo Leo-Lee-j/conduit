@@ -229,9 +229,9 @@ impl Root {
 
     fn on_action_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
         let text = crate::TextSelection::selected_text(window, cx)
-            .trim()
-            .to_string();
-        if text.is_empty() {
+            .trim_matches(['\r', '\n'])
+            .to_owned();
+        if text.trim().is_empty() {
             cx.propagate();
             return;
         }

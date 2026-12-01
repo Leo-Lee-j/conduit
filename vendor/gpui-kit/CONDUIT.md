@@ -18,7 +18,10 @@ checkout without changing Cargo's cache or running a preparation script.
   list indentation, body-column text refinements, and a shared per-URL link
   decoration and SVG icon resolvers. Defaults retain upstream behavior.
 - `crates/base/src/text/text_view.rs`: optional view builders applied after
-  theme/style resolution.
+  theme/style resolution. Selection copy trims only boundary newlines, preserving
+  spaces and tabs so code indentation survives the focused TextView copy action.
+- `crates/base/src/root.rs`: the fallback selection copy action also preserves
+  spaces and tabs; blank-only selections still propagate.
 - `crates/base/src/text/node.rs`: applies refinements to existing semantic
   nodes, shares list indentation across markers/nesting/continuations, and
   measures table cells with the same text style that paints them. Table cache

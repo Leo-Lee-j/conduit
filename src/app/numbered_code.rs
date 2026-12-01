@@ -21,6 +21,9 @@ use super::*;
 // serde-compatible twin), so pin the gpui one `Style::padding` expects.
 use gpui_kit::Edges;
 
+mod tabs;
+use tabs::DisplayText;
+
 /// Node name shared by the parser and the renderer registration.
 pub(super) const NUMBERED_CODE: &str = "conduit-numbered-code";
 
@@ -119,22 +122,17 @@ fn render_numbered_code(
     };
     let start = node.source_range().map(|span| span.start).unwrap_or(0);
     let id = SharedString::from(format!("{}-lines-{start}", config.copy_scope));
-    let code = NumberedCode {
-        id: ElementId::Name(id.clone()),
-        text: StyledText::new(data.code.clone()).with_highlights(highlights),
-        code: data.code.clone(),
-        top: px(14.),
-        line_numbers: config.line_numbers,
-        selectable: config.selectable,
-        search: config
-            .search
-            .as_ref()
-            .and_then(WeakEntity::upgrade)
-            .and_then(|view| {
-                view.read(cx)
-                    .code_block_search(node.source_range()?.clone(), &data.code)
-            }),
-    };
+    let search = config
+        .search
+        .as_ref()
+        .and_then(WeakEntity::upgrade)
+        .and_then(|view| {
+            view.read(cx)
+                .code_block_search(node.source_range()?.clone(), &data.code)
+        });
+    let mut code = NumberedCode::new(id.clone(), data.code.clone(), highlights, search);
+    code.line_numbers = config.line_numbers;
+    code.selectable = config.selectable;
 
     let selector = format!("{id}-block");
     v_flex()
@@ -216,6 +214,13 @@ pub(super) fn file_code(
                 .map(|style| (range.clone(), style))
         })
         .collect();
+    let mut element = NumberedCode::new(
+        SharedString::from(format!("file-source-{id}-{revision}")),
+        code,
+        highlights,
+        search,
+    );
+    element.top = px(8.);
     div()
         .id("file-source-view")
         .debug_selector(|| "file-source-view".into())
@@ -224,15 +229,7 @@ pub(super) fn file_code(
         .min_w_full()
         .when(wrap, |d| d.w_full())
         .when(!wrap, |d| d.whitespace_nowrap())
-        .child(NumberedCode {
-            id: SharedString::from(format!("file-source-{id}-{revision}")).into(),
-            text: StyledText::new(code.clone()).with_highlights(highlights),
-            code,
-            top: px(8.),
-            line_numbers: true,
-            selectable: true,
-            search,
-        })
+        .child(element)
         .into_any_element()
 }
 
@@ -243,6 +240,7 @@ struct NumberedCode {
     id: ElementId,
     text: StyledText,
     code: SharedString,
+    display: DisplayText,
     top: Pixels,
     line_numbers: bool,
     selectable: bool,
@@ -411,10 +409,22 @@ impl Element for NumberedCode {
             let selected_before = TextSelection::selected_text(window, cx);
             let projection = handle.update_runs(
                 &[TextSelectionRun::new(
-                    self.code.clone(),
+                    self.display.text.clone(),
                     layout.clone(),
                     text_bounds,
                 )],
+                cx,
+            );
+            let source = self.code.clone();
+            let selected = projection.ranges()[0]
+                .clone()
+                .map(|range| self.display.source_range(range));
+            handle.copy_with(
+                move |_| {
+                    selected
+                        .as_ref()
+                        .map_or_else(String::new, |range| source[range.clone()].to_owned())
+                },
                 cx,
             );
             if selected_before != TextSelection::selected_text(window, cx) {
@@ -435,6 +445,33 @@ impl Element for NumberedCode {
 }
 
 impl NumberedCode {
+    fn new(
+        id: impl Into<ElementId>,
+        code: SharedString,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        mut search: Option<super::file_preview::CodeSearch>,
+    ) -> Self {
+        let display = DisplayText::new(code.clone());
+        let text = StyledText::new(display.text.clone()).with_highlights(
+            highlights
+                .into_iter()
+                .map(|(range, style)| (display.range(range), style)),
+        );
+        if let Some(search) = &mut search {
+            search.map_offsets(|offset| display.offset(offset));
+        }
+        Self {
+            id: id.into(),
+            text,
+            code,
+            display,
+            top: px(14.),
+            line_numbers: true,
+            selectable: true,
+            search,
+        }
+    }
+
     fn paint_numbers(
         &self,
         layout: &TextLayout,
@@ -446,7 +483,7 @@ impl NumberedCode {
         text_style.color = Hsla::from(rgb(palette().faint));
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let line_height = layout.line_height();
-        for (index, start) in line_starts(&self.code).enumerate() {
+        for (index, start) in line_starts(&self.display.text).enumerate() {
             let Some(position) = layout.position_for_index(start) else {
                 continue;
             };

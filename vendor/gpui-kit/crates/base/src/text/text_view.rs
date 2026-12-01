@@ -886,8 +886,10 @@ impl Element for TextView {
             .relative()
             .text_color(foreground)
             .on_action(move |_: &crate::input::Copy, window, cx| {
-                let text = TextSelection::selected_text(window, cx).trim().to_string();
-                if text.is_empty() {
+                let text = TextSelection::selected_text(window, cx)
+                    .trim_matches(['\r', '\n'])
+                    .to_owned();
+                if text.trim().is_empty() {
                     cx.propagate();
                     return;
                 }
@@ -4024,7 +4026,7 @@ mod tests {
             focus.dispatch_action(&crate::input::Copy, window, cx);
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
-                Some(expected.trim().to_string())
+                Some(expected.trim_matches(['\r', '\n']).to_owned())
             );
             assert!(focus.is_focused(window));
             assert_eq!(TextSelection::selected_text(window, cx), expected);
