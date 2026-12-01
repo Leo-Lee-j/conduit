@@ -2808,6 +2808,20 @@ impl ConduitApp {
         self.plugins.is_selected(builtins::GIT) && !self.plugins.collapsed()
     }
 
+    pub(super) fn activate_git_navigation(&mut self, cx: &mut Context<Self>) {
+        if self.git_navigation_open() && !self.github_ui.sidebar_active {
+            if self.git.workspace != self.selected_workspace_path() {
+                self.sync_git_workspace(cx);
+                return;
+            }
+            // A fresh opening gets one refresh, deferred while Git is busy.
+            self.files.last_git_refresh = self.git.probe.as_ref().and_then(|probe| {
+                (Some(&probe.path) == self.selected_workspace_path().as_ref()).then(Instant::now)
+            });
+            self.poll_git_navigation(cx);
+        }
+    }
+
     pub(super) fn git_status_visible(&self) -> bool {
         (!self.plugins.collapsed()
             && matches!(
@@ -2859,14 +2873,25 @@ impl ConduitApp {
     }
 
     pub(super) fn poll_git_navigation(&mut self, cx: &mut Context<Self>) {
-        if self.git_status_visible()
+        let interval = if self.git_navigation_open() {
+            // The PR/MR tab hides the commit panel, including its timer.
+            if self.github_ui.sidebar_active {
+                return;
+            }
+            Duration::from_secs(10 * 60)
+        } else {
+            Duration::from_secs(10)
+        };
+        if !self.closing
+            && self.selected_workspace_path().is_some()
+            && self.git_status_visible()
             && self.git.probe.is_none()
             && self.git.operation.is_none()
             && self.git.generation.is_none()
             && self
                 .files
                 .last_git_refresh
-                .is_none_or(|time| time.elapsed() >= Duration::from_secs(10))
+                .is_none_or(|time| time.elapsed() >= interval)
         {
             self.refresh_git(cx);
         }
@@ -3012,7 +3037,10 @@ impl ConduitApp {
                     .label(conduit::i18n::text_static("files.commit"))
                     .debug_selector(|| "git-commit-tab".into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.github_ui.sidebar_active = false;
+                        if this.github_ui.sidebar_active {
+                            this.github_ui.sidebar_active = false;
+                            this.activate_git_navigation(cx);
+                        }
                         cx.notify();
                     })),
             )
@@ -4005,6 +4033,170 @@ mod git_navigation_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         draw(cx);
+    }
+
+    fn commit_panel<'a>(
+        cx: &'a mut TestAppContext,
+        repo: &Repo,
+    ) -> (Entity<ConduitApp>, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        repo.git(&["add", "--", "src/main.rs"]);
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let output = slot.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = ConduitApp::with_store(window, cx, Ok(repo.store()), false, false);
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                app.writable = true;
+                app.startup = None;
+                app.selected_workspace = Some(0);
+                app.selected_session = Some(1);
+                app.open_tabs = vec![DocumentTab::Chat(1)];
+                app
+            });
+            *output.borrow_mut() = Some(app.clone());
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = slot.borrow().as_ref().unwrap().clone();
+        draw(cx);
+        click(cx, "nav-git");
+        wait_git(cx, &app);
+        (app, cx)
+    }
+
+    #[gpui_kit::test]
+    fn commit_panel_refreshes_on_open_and_every_ten_minutes(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        let (app, cx) = commit_panel(cx, &repo);
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                assert!(a.git.snapshot.is_some());
+                for seconds in [10, 60, 599] {
+                    let refreshed = Instant::now() - Duration::from_secs(seconds);
+                    a.files.last_git_refresh = Some(refreshed);
+                    a.poll_git_navigation(cx);
+                    assert!(a.git.probe.is_none());
+                    assert_eq!(a.files.last_git_refresh, Some(refreshed));
+                }
+                a.files.last_git_refresh = Some(Instant::now() - Duration::from_secs(600));
+                a.poll_git_navigation(cx);
+                assert!(a.git.probe.is_some());
+                let refreshed = a.files.last_git_refresh;
+                a.poll_git_navigation(cx);
+                assert_eq!(a.files.last_git_refresh, refreshed);
+            })
+        });
+        wait_git(cx, &app);
+        // Collapse pauses the panel; expanding refreshes even a recent snapshot.
+        click(cx, "nav-collapse");
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.files.last_git_refresh = Some(Instant::now() - Duration::from_secs(601));
+                a.poll_git_navigation(cx);
+                assert!(a.git.probe.is_none());
+                a.mark_git_refresh();
+            })
+        });
+        click(cx, "nav-collapse");
+        assert!(cx.update(|_, cx| app.read(cx).git.probe.is_some()));
+        wait_git(cx, &app);
+        // A hidden commit tab must not run its timer, even with stale state.
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.github_ui.sidebar_active = true;
+                a.files.last_git_refresh = Some(Instant::now() - Duration::from_secs(601));
+                a.poll_git_navigation(cx);
+                assert!(a.git.probe.is_none());
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "git-commit-tab");
+        assert!(cx.update(|_, cx| app.read(cx).git.probe.is_some()));
+        wait_git(cx, &app);
+        click(cx, "git-commit-tab");
+        assert!(cx.update(|_, cx| app.read(cx).git.probe.is_none()));
+        // Manual refresh remains immediate.
+        click(cx, "git-refresh");
+        assert!(cx.update(|_, cx| app.read(cx).git.probe.is_some()));
+        wait_git(cx, &app);
+    }
+
+    #[gpui_kit::test]
+    fn commit_generation_button_stops_and_rejects_late_success(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        let (app, cx) = commit_panel(cx, &repo);
+        let (runtime, sender) = crate::chat_runtime::ChatRuntime::test_channel();
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                let path = a.selected_workspace_path().unwrap();
+                a.git.drafts[&path].input.update(cx, |input, cx| {
+                    input.set_value("manual draft", window, cx);
+                });
+                a.git.generation = Some(crate::app::state::CommitGeneration {
+                    cancelled: false,
+                    path,
+                    runtime,
+                    started: Instant::now(),
+                    original: "manual draft".into(),
+                    parts: vec![],
+                    error: None,
+                    last_diagnostic: None,
+                    cleanup_error: None,
+                });
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-commit-skeleton").is_some());
+        assert!(cx.debug_bounds("git-cancel-generate").is_none());
+        // Exercise the real mouse path across a redraw, including the animation.
+        let point = cx.debug_bounds("git-generate-message").unwrap().center();
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.debug_bounds("git-commit-skeleton").is_none());
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                let generation = a.git.generation.as_ref().unwrap();
+                assert!(generation.cancelled && generation.runtime.is_cancelled());
+                let started = generation.started;
+                a.toggle_commit_generation(cx);
+                assert_eq!(a.git.generation.as_ref().unwrap().started, started);
+                // An overdue timer waits for cleanup, too.
+                a.files.last_git_refresh = Some(Instant::now() - Duration::from_secs(601));
+                a.poll_git_navigation(cx);
+                assert!(a.git.probe.is_none());
+            })
+        });
+        sender
+            .send(crate::protocol::Event::Text {
+                key: "reply".into(),
+                text: "feat: late success".into(),
+            })
+            .unwrap();
+        sender
+            .send(crate::protocol::Event::Finished {
+                error: None,
+                cancelled: false,
+            })
+            .unwrap();
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.poll_git_actions(window, cx);
+                assert!(a.git.generation.is_none());
+                assert_eq!(
+                    a.git.drafts[&repo.0].input.read(cx).value().as_ref(),
+                    "manual draft"
+                );
+                a.poll_git_navigation(cx);
+                assert!(a.git.probe.is_some());
+            })
+        });
+        wait_git(cx, &app);
     }
 
     #[gpui_kit::test]

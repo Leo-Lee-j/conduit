@@ -85,6 +85,7 @@ mod git_review;
 mod git_state;
 mod git_ui;
 mod github;
+mod glyph_swap;
 mod localization;
 mod mentions;
 mod mermaid;

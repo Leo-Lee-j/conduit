@@ -34,6 +34,7 @@
 | [模型思考能力](model-reasoning.md) | 型号与档位、匹配优先级及维护方式 |
 | [国际化](internationalization.md) | 界面语言、消息键和翻译检查 |
 | [应用背景图](background-images.md) | 图源、渲染分层、缓存预算与性能验收 |
+| [图标与 emoji 切换动画](ui-motion.md) | 共用轻弹切换组件、时序参数、接入方式与减少动态效果 |
 | [测试与验收](testing.md) | 测试选择、隔离环境、人工验收和结果记录 |
 | [性能与指标](performance.md) | 有界工作、缓存、用量语义与测量边界 |
 | [发布与更新](releasing.md) | 签名、CI、安装包、更新与故障恢复 |

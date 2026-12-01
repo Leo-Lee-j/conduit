@@ -17,6 +17,12 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 同一主题的可重新生成预览程序最多保留最近两套；清理前保留运行中的版本、报告、
 截图、夹具及有未提交修改的工作树。`target/` 内可能包含工作树，禁止整目录清空。
 
+## UI 切换动画
+
+图标或 emoji 的状态切换使用 [轻弹切换约定](docs/ui-motion.md)与
+`src/app/glyph_swap.rs` 的共用组件；直接参考该文档的参数、接入方式和无障碍规则，
+无需重新寻找「会话数据 → API 连接质量」作为动画来源。
+
 ## 发布版本与更新说明
 
 当用户要求 release、发布版本、打版本标签或准备发布时，先阅读

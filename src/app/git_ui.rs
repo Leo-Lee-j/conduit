@@ -1356,7 +1356,7 @@ impl ConduitApp {
                         generation.runtime.cancel();
                     }
                     Event::Finished { error, cancelled } => {
-                        generation.cancelled =
+                        generation.cancelled |=
                             cancelled && generation.error.is_none() && error.is_none();
                         generation_result =
                             Some(generation.error.clone().or(error).or_else(|| {
@@ -1475,6 +1475,19 @@ impl ConduitApp {
         self.git.branch_probe = self.selected_workspace_path().map(BranchProbe::start);
     }
 
+    pub(super) fn toggle_commit_generation(&mut self, cx: &mut Context<Self>) {
+        let path = self.selected_workspace_path();
+        if let Some(generation) = &mut self.git.generation {
+            if path.as_ref() == Some(&generation.path) && !generation.cancelled {
+                generation.cancelled = true;
+                generation.runtime.cancel();
+                cx.notify();
+            }
+        } else {
+            self.generate_commit_message(cx);
+        }
+    }
+
     pub(super) fn commit_editor(&self, view: Entity<Self>, cx: &App) -> AnyElement {
         let Some(path) = self.selected_workspace_path() else {
             return div().into_any_element();
@@ -1486,7 +1499,12 @@ impl ConduitApp {
             .git
             .generation
             .as_ref()
-            .is_some_and(|generation| generation.path == path);
+            .is_some_and(|generation| generation.path == path && !generation.cancelled);
+        let stopping = self
+            .git
+            .generation
+            .as_ref()
+            .is_some_and(|generation| generation.path == path && generation.cancelled);
         let busy = self.git.operation.is_some() || self.git.generation.is_some();
         let commit_push = self
             .git
@@ -1562,13 +1580,18 @@ impl ConduitApp {
             });
         let can_commit = commit_blocked.is_none();
         let can_generate = !disabled;
-        let generate_tip = blocked.unwrap_or(conduit::i18n::text_static(
-            "git_ui.generate_a_commit_message_using_the_configured",
-        ));
+        let generate_tip = if generating {
+            conduit::i18n::text_static("git_ui.cancel_generation")
+        } else if stopping {
+            conduit::i18n::text_static("git.progress.stopping")
+        } else {
+            blocked.unwrap_or(conduit::i18n::text_static(
+                "git_ui.generate_a_commit_message_using_the_configured",
+            ))
+        };
         let generate_app = view.clone();
         let commit_app = view.clone();
         let alternate_commit_app = view.clone();
-        let cancel_app = view.clone();
         let tag_input = draft.tag.clone();
         let tag_for_generate = tag_input.clone();
         let local_tags = self.git.local_tags.get(&path).cloned().unwrap_or_default();
@@ -1746,43 +1769,55 @@ impl ConduitApp {
                     )
                     .child(
                         Button::new("git-generate-message")
+                            .debug_selector(|| "git-generate-message".into())
                             .ghost()
                             .small()
                             .compact()
-                            .icon(gpui_kit::assets::IconName::Sparkles)
-                            .accessibility_label(conduit::i18n::text_static(
-                                "git_ui.generate_commit_message_with_ai",
+                            .size(px(24.))
+                            .p_0()
+                            .focus_ring(true)
+                            .child(self.git.generation_icon.render(
+                                "git-generation-icon",
+                                generating,
+                                16.,
+                                cx,
+                                |stop, scale, offset, opacity| {
+                                    div()
+                                        .absolute()
+                                        .size_full()
+                                        .left_0()
+                                        .top(px(offset))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(opacity)
+                                        .child(if stop {
+                                            div()
+                                                .size(px(10. * scale))
+                                                .rounded(px(2.))
+                                                .bg(rgb(palette().danger_text))
+                                                .into_any_element()
+                                        } else {
+                                            Icon::new(FullIconName::Sparkles)
+                                                .size(px(14. * scale))
+                                                .into_any_element()
+                                        })
+                                        .into_any_element()
+                                },
                             ))
+                            .accessibility_label(conduit::i18n::text_static(if generating {
+                                "git_ui.cancel_commit_message_generation"
+                            } else {
+                                "git_ui.generate_commit_message_with_ai"
+                            }))
                             .tooltip(generate_tip)
-                            .disabled(!can_generate)
-                            .loading(generating)
-                            .when(can_generate, |button| button.cursor_pointer())
+                            .disabled(!generating && !can_generate)
+                            .when(generating || can_generate, |button| button.cursor_pointer())
                             .on_click(move |_, _, cx| {
-                                generate_app.update(cx, |this, cx| this.generate_commit_message(cx))
+                                generate_app
+                                    .update(cx, |this, cx| this.toggle_commit_generation(cx))
                             }),
-                    )
-                    .when(generating, |row| {
-                        row.child(
-                            Button::new("git-cancel-generate")
-                                .ghost()
-                                .small()
-                                .compact()
-                                .icon(gpui_kit::assets::IconName::X)
-                                .accessibility_label(conduit::i18n::text_static(
-                                    "git_ui.cancel_commit_message_generation",
-                                ))
-                                .tooltip(conduit::i18n::text_static("git_ui.cancel_generation"))
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    cancel_app.update(cx, |this, cx| {
-                                        if let Some(generation) = &this.git.generation {
-                                            generation.runtime.cancel();
-                                        }
-                                        cx.notify();
-                                    })
-                                }),
-                        )
-                    }),
+                    ),
             )
             .child(tag_row)
             .child(
@@ -1953,7 +1988,9 @@ impl ConduitApp {
         self.clear_tree_git_status();
         self.git.error = None;
         self.refresh_branches();
-        if self.git_status_visible() {
+        if self.git_navigation_open() {
+            self.activate_git_navigation(cx);
+        } else if self.git_status_visible() {
             self.refresh_git(cx);
         }
         cx.notify();
@@ -2005,6 +2042,7 @@ impl ConduitApp {
                         .unwrap_or_default();
                 self.git.repository = repository;
                 if ((head_changed && self.git_status_visible()) || conflicts_changed)
+                    && !self.git_navigation_open()
                     && self.git.probe.is_none()
                 {
                     self.refresh_git(cx);

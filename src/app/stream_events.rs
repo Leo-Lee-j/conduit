@@ -889,11 +889,12 @@ impl ConduitApp {
             if follow && visible && !navigating && self.message_focus.is_none() {
                 self.scroll_to_end();
             }
-            // A finished turn can change workspace files; keep an open Git
-            // panel current without requiring the user to press 刷新.
+            // The commit panel owns its refresh cadence. Other diff views may
+            // still pick up files changed by a completed turn immediately.
             if terminal {
                 self.refresh_branches();
-                if (self.git_navigation_open() || self.active_diff.is_some())
+                if !self.git_navigation_open()
+                    && self.active_diff.is_some()
                     && self.git.probe.is_none()
                 {
                     self.refresh_git(cx);

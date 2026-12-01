@@ -106,7 +106,7 @@ impl PluginUi {
                 builtins::GIT,
                 NavigationAdapter {
                     render: ConduitApp::render_git_navigation,
-                    activate: ConduitApp::refresh_git,
+                    activate: ConduitApp::activate_git_navigation,
                     element_id: "nav-git",
                     task_badge: false,
                     refresh_on_notify: true,
@@ -832,6 +832,7 @@ impl ConduitApp {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.plugins.set_collapsed(!this.plugins.collapsed());
+                    this.activate_git_navigation(cx);
                     cx.notify();
                 })),
         );
