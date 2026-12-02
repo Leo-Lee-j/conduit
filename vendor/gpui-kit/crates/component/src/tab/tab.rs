@@ -1104,7 +1104,7 @@ impl RenderOnce for Tab {
                     } else if self.selected {
                         1.
                     } else {
-                        0.55
+                        0.75
                     };
                     this.child(folder_tab_border(metrics, color, strength, self.ix))
                 },

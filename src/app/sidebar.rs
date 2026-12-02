@@ -688,7 +688,7 @@ impl ConduitApp {
                             .workspace_colors
                             .get(&self.store.workspaces[index].path)
                             .copied();
-                        let active_background = workspace_tint(workspace_color, 0.18)
+                        let active_background = workspace_tint(workspace_color, 0.28)
                             .unwrap_or_else(|| {
                                 rgb(if palette().restrained_projects {
                                     palette().highlight_bg
@@ -697,7 +697,7 @@ impl ConduitApp {
                                 })
                             });
                         let hover_background = if active {
-                            workspace_tint(workspace_color, 0.24)
+                            workspace_tint(workspace_color, 0.36)
                                 .unwrap_or_else(|| rgb(palette().surface_hover))
                         } else {
                             rgb(palette().surface_hover)
@@ -1392,7 +1392,7 @@ impl ConduitApp {
         let restrained_projects = palette().restrained_projects;
         let pinned = self.store.ui.pinned_workspaces.contains(&workspace.path);
         let can_reorder = self.workspace_reorderable(&workspace.path);
-        let workspace_hover_color = workspace_tint(workspace_color, 0.24);
+        let workspace_hover_color = workspace_tint(workspace_color, 0.36);
         let row_background = rgb(palette().sidebar_bg);
         let compact_path = workspace.path.clone();
         let drag_path = workspace.path.clone();
@@ -1460,7 +1460,7 @@ impl ConduitApp {
                 Some(color) => style.bg(opaque_fading_background(color, row_background)),
                 None => style.bg(opaque_fading_background(rgb(palette().surface_hover), row_background)),
             })
-            .when_some(workspace_tint(workspace_color, 0.18), |row, color| row.bg(opaque_fading_background(color, row_background)))
+            .when_some(workspace_tint(workspace_color, 0.28), |row, color| row.bg(opaque_fading_background(color, row_background)))
             .when(restrained_projects && workspace_selected && workspace_color.is_none(), |row| row.bg(opaque_fading_background(rgb(palette().highlight_bg), row_background)))
             .when(can_reorder, |row| {
                 row.on_drag(
