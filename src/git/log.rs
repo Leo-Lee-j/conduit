@@ -54,7 +54,7 @@ pub struct CommitDiffRequest {
     pub parent: Option<String>,
 }
 
-fn resolve_commit(
+pub(super) fn resolve_commit(
     git: &Path,
     workspace: &Path,
     reference: &str,

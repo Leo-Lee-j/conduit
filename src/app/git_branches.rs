@@ -1,6 +1,7 @@
 //! Context menus, branch forms and persistent integration recovery controls.
 use super::*;
 use gpui_kit::component::{checkbox::Checkbox, dialog::DialogEntrance, menu::PopupMenu};
+mod push;
 
 pub(super) struct BranchMenuInteraction {
     menu: Option<WeakEntity<PopupMenu>>,
@@ -906,6 +907,7 @@ struct BranchForm {
     toggle: bool,
     helper: String,
     error: Option<String>,
+    push_review: Option<Entity<push::PushReview>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -931,6 +933,7 @@ fn open_form_dialog(
     let (compact, max_width) = match form.read(cx).kind {
         FormKind::Create | FormKind::Rename => (true, 320.),
         FormKind::Worktree => (true, 420.),
+        FormKind::Push => (true, 960.),
         _ => (false, 560.),
     };
     let focus = form.focus_handle(cx);
@@ -1017,11 +1020,8 @@ fn make_form(
             (
                 conduit::i18n::text_static("git_branches.push_branch"),
                 conduit::i18n::format(
-                    "git_branches.push_available_remotes",
-                    &[
-                        ("selected", selected.to_string()),
-                        ("arg0", repository.remotes.join(", ").to_string()),
-                    ],
+                    "git_push.review_branch",
+                    &[("branch", selected.to_string())],
                 ),
                 vec![
                     (conduit::i18n::text_static("git_branches.remote"), remote),
@@ -1129,15 +1129,36 @@ fn make_form(
                 )
             })
             .collect();
-        let subscriptions = fields
+        let push_review = matches!(kind, FormKind::Push).then(|| {
+            cx.new(|cx| {
+                let mut review = push::PushReview::new(workspace.clone(), request.clone());
+                review.reload(
+                    fields[0].1.read(cx).value().trim().to_string(),
+                    fields[1].1.read(cx).value().trim().to_string(),
+                    cx,
+                );
+                review
+            })
+        });
+        let mut subscriptions: Vec<_> = fields
             .iter()
             .map(|(_, input)| {
-                cx.subscribe(input, |this: &mut BranchForm, _, _: &InputEvent, cx| {
+                cx.subscribe(input, |this: &mut BranchForm, _, event: &InputEvent, cx| {
                     this.error = None;
+                    if matches!(event, InputEvent::Change)
+                        && let Some(review) = &this.push_review
+                    {
+                        let remote = this.fields[0].1.read(cx).value().trim().to_string();
+                        let destination = this.fields[1].1.read(cx).value().trim().to_string();
+                        review.update(cx, |review, cx| review.reload(remote, destination, cx));
+                    }
                     cx.notify();
                 })
             })
             .collect();
+        if let Some(review) = &push_review {
+            subscriptions.push(cx.observe(review, |_, _, cx| cx.notify()));
+        }
         BranchForm {
             task: None,
             app: app.downgrade(),
@@ -1149,6 +1170,7 @@ fn make_form(
             toggle,
             helper,
             error: None,
+            push_review,
             _subscriptions: subscriptions,
         }
     });
@@ -1230,6 +1252,11 @@ impl BranchForm {
             cx.notify();
             return false;
         }
+        if let Some(review) = &self.push_review
+            && !review.read(cx).ready(&values[0], &values[1])
+        {
+            return false;
+        }
         let request = git::BranchRequest {
             action,
             ..self.request.clone()
@@ -1260,7 +1287,11 @@ impl BranchForm {
 impl Render for BranchForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let worktree = matches!(self.kind, FormKind::Worktree);
-        let compact = worktree || matches!(self.kind, FormKind::Create | FormKind::Rename);
+        let compact = worktree
+            || matches!(
+                self.kind,
+                FormKind::Create | FormKind::Rename | FormKind::Push
+            );
         let mut body = v_flex()
             .id("branch-form")
             .debug_selector(|| "branch-form".into())
@@ -1290,54 +1321,64 @@ impl Render for BranchForm {
                     .when(compact, |helper| helper.line_height(relative(1.35)))
                     .child(self.helper.clone()),
             );
+        let mut push_fields = h_flex().w_full().min_w_0().gap_3();
         for (index, (label, input)) in self.fields.iter().enumerate() {
             let directory = worktree && index == 0;
-            body = body.child(
-                v_flex()
-                    .gap_1()
-                    .when(!compact || worktree, |field| field.child(label.clone()))
-                    .child(
-                        h_flex()
-                            .id(("branch-form-field-row", index))
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap_2()
-                            .when(directory, |row| {
-                                row.debug_selector(|| "worktree-path-row".into())
-                            })
-                            .child(
-                                Input::new(input)
-                                    .aria_label(label.clone())
-                                    .flex_1()
+            let field = v_flex()
+                .gap_1()
+                .when(
+                    !compact || worktree || self.push_review.is_some(),
+                    |field| field.child(label.clone()),
+                )
+                .child(
+                    h_flex()
+                        .id(("branch-form-field-row", index))
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .when(directory, |row| {
+                            row.debug_selector(|| "worktree-path-row".into())
+                        })
+                        .child(
+                            Input::new(input)
+                                .aria_label(label.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(if compact { 28. } else { 32. }))
+                                .when(compact, |input| input.small()),
+                        )
+                        .when(directory, |row| {
+                            row.child(
+                                Button::new("worktree-browse")
+                                    .debug_selector(|| "worktree-browse".into())
+                                    .icon(FullIconName::FolderOpen)
+                                    .tooltip(conduit::i18n::text_static(
+                                        "git_branches.choose_parent_directory",
+                                    ))
+                                    .accessibility_label(conduit::i18n::text_static(
+                                        "git_branches.choose_parent_directory",
+                                    ))
+                                    .small()
+                                    .ghost()
+                                    .w(px(28.))
+                                    .h(px(28.))
                                     .min_w_0()
-                                    .h(px(if compact { 28. } else { 32. }))
-                                    .when(compact, |input| input.small()),
+                                    .p_0()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse_worktree_parent(window, cx)
+                                    })),
                             )
-                            .when(directory, |row| {
-                                row.child(
-                                    Button::new("worktree-browse")
-                                        .debug_selector(|| "worktree-browse".into())
-                                        .icon(FullIconName::FolderOpen)
-                                        .tooltip(conduit::i18n::text_static(
-                                            "git_branches.choose_parent_directory",
-                                        ))
-                                        .accessibility_label(conduit::i18n::text_static(
-                                            "git_branches.choose_parent_directory",
-                                        ))
-                                        .small()
-                                        .ghost()
-                                        .w(px(28.))
-                                        .h(px(28.))
-                                        .min_w_0()
-                                        .p_0()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.browse_worktree_parent(window, cx)
-                                        })),
-                                )
-                            }),
-                    ),
-            );
+                        }),
+                );
+            if self.push_review.is_some() {
+                push_fields = push_fields.child(field.flex_1().min_w_0());
+            } else {
+                body = body.child(field);
+            }
+        }
+        if let Some(review) = &self.push_review {
+            body = body.child(push_fields).child(review.clone());
         }
         let toggle = match self.kind {
             FormKind::Create => Some(if self.toggle && !compact {
@@ -1396,10 +1437,17 @@ impl Render for BranchForm {
                     conduit::i18n::text_static("git_branches.create")
                 }
                 FormKind::Rename => conduit::i18n::text_static("git_branches.save"),
+                FormKind::Push => conduit::i18n::text_static("git_push.push"),
                 _ => conduit::i18n::text_static("git_branches.confirm"),
             })
             .small()
             .primary()
+            .disabled(self.push_review.as_ref().is_some_and(|review| {
+                !review.read(cx).ready(
+                    self.fields[0].1.read(cx).value().trim(),
+                    self.fields[1].1.read(cx).value().trim(),
+                )
+            }))
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.submit(cx) {
                     this.close(window, cx);

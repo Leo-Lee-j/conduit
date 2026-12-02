@@ -123,6 +123,128 @@ fn wait(cx: &mut VisualTestContext, app: &Entity<ConduitApp>) {
 }
 
 #[gpui_kit::test]
+fn branch_push_review_requires_confirmation_and_cancel_keeps_remote_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    cx.update(gpui_kit::init);
+    let repo = Repo::new("push-review");
+    let remote = repo.0.join("remote.git");
+    repo.git(&["init", "--bare", "-q", remote.to_str().unwrap()]);
+    repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    repo.git(&["push", "-u", "origin", "main"]);
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.0.join("history.txt"), "reviewed change\n").unwrap();
+    repo.git(&["add", "history.txt"]);
+    repo.git(&["commit", "-qm", "outgoing commit"]);
+    let expected = repo.git(&["rev-parse", "HEAD"]);
+    let workspace = repo.0.canonicalize().unwrap();
+    let repository = git::load_repository(&workspace, &AtomicBool::new(false)).unwrap();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let output = slot.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let store = Store {
+                workspaces: vec![Workspace {
+                    path: workspace.clone(),
+                    sessions: vec![super::super::tests::session()],
+                }],
+                ..Default::default()
+            };
+            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, true);
+            app.startup = None;
+            app.writable = true;
+            app.selected_workspace = Some(0);
+            app.git.workspace = Some(workspace.clone());
+            app.git.repository = Some(repository.clone());
+            app
+        });
+        *output.borrow_mut() = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = slot.borrow().as_ref().unwrap().clone();
+    let open = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            app.update(cx, |_, cx| {
+                git_branches::open_form(
+                    cx.entity(),
+                    workspace.clone(),
+                    repository.clone(),
+                    git::BranchRequest {
+                        expected: repository.context.clone(),
+                        selected: repository
+                            .branch_info
+                            .iter()
+                            .find(|branch| branch.name == "main")
+                            .cloned(),
+                        action: git::BranchAction::Checkout,
+                    },
+                    git_branches::FormKind::Push,
+                    window,
+                    cx,
+                );
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            draw(cx);
+            if cx.debug_bounds("push-files").is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "push review did not finish loading"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(cx.debug_bounds("push-commit-0").is_some());
+        assert!(cx.debug_bounds("push-message").is_some());
+        assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+        assert_eq!(
+            repo.git(&["--git-dir", remote.to_str().unwrap(), "rev-parse", "main"]),
+            original
+        );
+    };
+    open(cx);
+    click(cx, "branch-form-cancel");
+    assert!(cx.debug_bounds("branch-form").is_none());
+    open(cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_none());
+    open(cx);
+    // Changing the remote invalidates the reviewed target immediately, including Enter.
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("missing-remote");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(cx.debug_bounds("branch-form").is_some());
+    assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+    click(cx, "branch-form-cancel");
+    open(cx);
+    click(cx, "branch-form-submit");
+    assert!(cx.debug_bounds("branch-form").is_none());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        draw(cx);
+        let done = cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.poll_git_actions(window, cx));
+            app.read(cx).git.operation.is_none()
+        });
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "confirmed push did not complete");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        repo.git(&["--git-dir", remote.to_str().unwrap(), "rev-parse", "main"]),
+        expected
+    );
+}
+
+#[gpui_kit::test]
 fn branch_update_runs_alongside_a_conversation_on_another_branch(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     cx.update(gpui_kit::init);

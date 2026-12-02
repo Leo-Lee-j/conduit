@@ -1,5 +1,59 @@
 // Included in the real-repository fixture module alongside branch_tests.rs.
 #[test]
+fn push_preview_uses_the_selected_branch_and_configured_fetch_mapping_without_writes() {
+    let repo = seeded_branch_repo();
+    let remote = repo.seed_remote();
+    repo.run(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/review/*",
+    ]);
+    repo.run(&["update-ref", "refs/remotes/review/main", "main"]);
+    repo.run(&["switch", "-c", "feature/预览"]);
+    repo.stage("outgoing\n");
+    assert!(repo.commit("review this commit", false).committed);
+    let feature_head = repo.run(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.run(&["switch", "main"]);
+    let request = branch_request(&repo, "feature/预览", BranchAction::Checkout);
+    let cancel = AtomicBool::new(false);
+    let preview = load_push_preview(&repo.path, &request, "origin", "main", &cancel).unwrap();
+    assert!(preview.target_known && !preview.has_more);
+    assert_eq!(
+        preview.commits,
+        vec![(feature_head, "review this commit".into())]
+    );
+    assert_eq!(repo.run(&["branch", "--show-current"]).trim(), "main");
+    assert_eq!(
+        repo.run(&["--git-dir", remote.to_str().unwrap(), "rev-parse", "main"]),
+        repo.run(&["rev-parse", "main"])
+    );
+    let empty = load_push_preview(
+        &repo.path,
+        &branch_request(&repo, "main", BranchAction::Checkout),
+        "origin",
+        "main",
+        &cancel,
+    )
+    .unwrap();
+    assert!(empty.target_known && empty.commits.is_empty());
+}
+
+#[test]
+fn push_preview_handles_new_destinations_and_rejects_invalid_or_stale_requests() {
+    let repo = seeded_branch_repo();
+    repo.seed_remote();
+    let request = branch_request(&repo, "main", BranchAction::Checkout);
+    let cancel = AtomicBool::new(false);
+    let preview = load_push_preview(&repo.path, &request, "origin", "new/branch", &cancel).unwrap();
+    assert!(!preview.target_known);
+    assert_eq!(preview.commits.len(), 1);
+    assert!(load_push_preview(&repo.path, &request, "missing", "main", &cancel).is_err());
+    assert!(load_push_preview(&repo.path, &request, "origin", "bad..name", &cancel).is_err());
+    repo.run(&["commit", "--allow-empty", "-m", "changed while reviewing"]);
+    assert!(load_push_preview(&repo.path, &request, "origin", "main", &cancel).is_err());
+}
+
+#[test]
 fn new_branch_commit_and_push_publishes_and_tracks_the_same_name() {
     let _locale = crate::test_support::chinese();
     let repo = seeded_branch_repo();

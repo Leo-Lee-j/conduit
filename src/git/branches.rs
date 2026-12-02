@@ -368,7 +368,12 @@ pub(super) fn integration_state(
     )
 }
 
-fn validate_name(git: &Path, workspace: &Path, name: &str, cancel: &AtomicBool) -> Result<()> {
+pub(super) fn validate_name(
+    git: &Path,
+    workspace: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
     if name.is_empty() || name.starts_with('-') || name.trim() != name {
         bail!(conduit::i18n::text(
             "git.branches.enter_a_valid_branch_name"

@@ -15,6 +15,7 @@ mod discard;
 mod ignored;
 mod locks;
 mod log;
+mod push_preview;
 mod selected;
 pub use branches::{
     BranchAction, BranchContext, BranchInfo, BranchRequest, IntegrationState, repository_scope,
@@ -28,6 +29,7 @@ pub use log::{
     CommitDetails, CommitDiffRequest, History, HistoryQuery, LogCommit, load_commit_details,
     load_commit_diff, load_history,
 };
+pub use push_preview::{PushPreview, load_push_preview};
 use std::{
     fs::{self, File},
     io::Read,
