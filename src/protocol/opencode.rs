@@ -799,13 +799,21 @@ impl Protocol {
     }
 
     fn acp_usage(&self, usage: &Value, step: &mut Step) {
+        // OpenCode reports `tokens.input` excluding both cache categories and
+        // omits cache counts that are zero. Normalize to inclusive input.
+        let input = usage["inputTokens"].as_u64();
+        let read = usage["cachedReadTokens"].as_u64().unwrap_or(0);
+        let written = usage["cachedWriteTokens"].as_u64().unwrap_or(0);
         step.events.push(Event::Usage(Usage {
-            input_tokens_known: usage["inputTokens"].as_u64().is_some(),
-            cached_input_tokens_known: usage["cachedReadTokens"].as_u64().is_some(),
+            input_tokens_known: input.is_some(),
+            cached_input_tokens_known: input.is_some(),
             output_tokens_known: usage["outputTokens"].as_u64().is_some(),
-            input_tokens: usage["inputTokens"].as_u64().unwrap_or(0),
-            cached_input_tokens: usage["cachedReadTokens"].as_u64().unwrap_or(0),
-            cache_write_input_tokens: usage["cachedWriteTokens"].as_u64(),
+            input_tokens: input
+                .unwrap_or(0)
+                .saturating_add(read)
+                .saturating_add(written),
+            cached_input_tokens: read,
+            cache_write_input_tokens: input.map(|_| written),
             output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
             total_tokens: usage["totalTokens"].as_u64().unwrap_or(0),
             context_window: self.acp.context_window,

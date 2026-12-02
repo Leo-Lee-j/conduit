@@ -998,7 +998,11 @@ impl Protocol {
                     output_tokens_known: total["outputTokens"].as_u64().is_some(),
                     input_tokens: number(&total["inputTokens"]),
                     cached_input_tokens: number(&total["cachedInputTokens"]),
-                    cache_write_input_tokens: total["cacheWriteInputTokens"].as_u64(),
+                    // OpenAI-style APIs have no cache-write category; known input
+                    // therefore implies zero writes rather than an unknown count.
+                    cache_write_input_tokens: total["cacheWriteInputTokens"]
+                        .as_u64()
+                        .or_else(|| total["inputTokens"].as_u64().map(|_| 0)),
                     output_tokens: number(&total["outputTokens"]),
                     total_tokens: number(&total["totalTokens"]),
                     context_window: number(&usage["modelContextWindow"]),
@@ -2602,6 +2606,35 @@ mod tests {
                 ..
             })
         ));
+    }
+    #[test]
+    fn codex_token_usage_without_cache_writes_reports_zero_writes() {
+        let _locale = crate::test_support::chinese();
+        let mut protocol = Protocol::new(
+            Provider::Codex,
+            "C:\\work".into(),
+            "hello".into(),
+            Some("thread-1".into()),
+        );
+        protocol.accept(json!({"id":2,"result":{"thread":{"id":"thread-1"}}}));
+        let step = protocol.accept(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {"threadId": "thread-1", "tokenUsage": {"total": {
+                "inputTokens": 100, "cachedInputTokens": 60, "outputTokens": 5, "totalTokens": 105
+            }}}
+        }));
+        let Event::Usage(usage) = &step.events[0] else {
+            panic!("expected usage");
+        };
+        assert_eq!(usage.cache_write_input_tokens, Some(0));
+        assert_eq!(
+            crate::domain::ordinary_input_tokens(
+                Some(usage.input_tokens),
+                Some(usage.cached_input_tokens),
+                usage.cache_write_input_tokens
+            ),
+            Some(40)
+        );
     }
     #[test]
     fn claude_assistant_usage_maps_to_usage_event() {

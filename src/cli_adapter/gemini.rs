@@ -356,6 +356,10 @@ impl GeminiAdapter {
                         output_tokens_known: usage["outputTokens"].as_u64().is_some(),
                         input_tokens: usage["inputTokens"].as_u64().unwrap_or(0),
                         cached_input_tokens: usage["cachedReadTokens"].as_u64().unwrap_or(0),
+                        // Gemini's implicit caching has no write category.
+                        cache_write_input_tokens: usage["inputTokens"]
+                            .as_u64()
+                            .map(|_| usage["cachedWriteTokens"].as_u64().unwrap_or(0)),
                         output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
                         total_tokens: usage["totalTokens"].as_u64().unwrap_or(0),
                         turn_output_tokens: usage["outputTokens"].as_u64(),

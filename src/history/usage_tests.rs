@@ -105,6 +105,8 @@ fn native_usage_missing_fields_stay_unknown_and_do_not_use_totals_as_context() {
     assert_eq!(usage.context_tokens, None);
     assert_eq!(usage.history.unwrap().input, None);
     assert!(!usage.cached_input_tokens_known);
+    // Codex has no cache-write category, so known input implies zero writes.
+    assert_eq!(usage.cache_write_input_tokens, Some(0));
     let mut claude = usage::Claude::default();
     claude.accept(&json!({"uuid":"block-id","message":{"usage":{"input_tokens":999}}}));
     assert_eq!(claude.finish(), Usage::default());

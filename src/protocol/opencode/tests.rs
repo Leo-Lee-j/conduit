@@ -242,12 +242,14 @@ fn opencode_new_load_and_resume_apply_model_and_variant_before_prompt() {
         assert!(
             matches!(&chunk.events[0], Event::Delta {key,text} if key == "msg_a" && text == "new text")
         );
-        let done = protocol.accept(json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":2,"cachedReadTokens":4,"cachedWriteTokens":0,"totalTokens":12}}}));
+        let done = protocol.accept(json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":2,"cachedReadTokens":4,"cachedWriteTokens":0,"totalTokens":16}}}));
         assert!(done.done && done.error.is_none());
         assert!(matches!(
             done.events[0],
             Event::Usage(Usage {
-                total_tokens: 12,
+                input_tokens: 14,
+                cached_input_tokens: 4,
+                total_tokens: 16,
                 cache_write_input_tokens: Some(0),
                 ..
             })
@@ -738,4 +740,44 @@ fn subagent_delegation_uses_managed_worker_with_matching_permissions() {
             assert_eq!(worker["permission"]["*"], "deny");
         }
     }
+}
+
+#[test]
+fn opencode_acp_usage_adds_exclusive_cache_counts_and_treats_omitted_as_zero() {
+    let _locale = crate::test_support::chinese();
+    let usage_of = |payload: serde_json::Value| {
+        let (mut protocol, writes) = connected(None, true, None);
+        let done = protocol.accept(
+            json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"end_turn","usage":payload}}),
+        );
+        done.events
+            .iter()
+            .find_map(|event| match event {
+                Event::Usage(usage) => Some(*usage),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // OpenCode's inputTokens excludes cache reads/writes, which can dwarf it.
+    let warm = usage_of(json!({
+        "inputTokens":2000,"outputTokens":100,"cachedReadTokens":40000,
+        "cachedWriteTokens":1000,"totalTokens":43100
+    }));
+    assert_eq!(warm.input_tokens, 43_000);
+    assert_eq!(warm.cached_input_tokens, 40_000);
+    assert_eq!(warm.cache_write_input_tokens, Some(1_000));
+    let mut stats = crate::domain::CacheHitStats::default();
+    stats.add(
+        Some(warm.input_tokens),
+        Some(warm.cached_input_tokens),
+        warm.cache_write_input_tokens,
+    );
+    let rate = stats.rate().unwrap();
+    assert!((rate - 40_000. * 100. / 43_000.).abs() < 1e-9);
+    // Zero cache counts are omitted rather than unknown.
+    let cold = usage_of(json!({"inputTokens":5000,"outputTokens":10,"totalTokens":5010}));
+    assert!(cold.input_tokens_known && cold.cached_input_tokens_known);
+    assert_eq!(cold.input_tokens, 5_000);
+    assert_eq!(cold.cached_input_tokens, 0);
+    assert_eq!(cold.cache_write_input_tokens, Some(0));
 }

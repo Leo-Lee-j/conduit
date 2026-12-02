@@ -297,7 +297,7 @@ fn messages_tools_usage_and_unsupported_requests_have_stable_events() {
     ));
     let step = adapter.accept(json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":0,"outputTokens":10,"totalTokens":10}}}));
     assert!(step.done && step.error.is_none());
-    assert!(step.events.iter().any(|e| matches!(e,Event::Usage(u) if u.input_tokens_known && u.output_tokens_known && u.output_tokens==10 && u.context_tokens==Some(100) && u.context_window==1000)));
+    assert!(step.events.iter().any(|e| matches!(e,Event::Usage(u) if u.input_tokens_known && u.output_tokens_known && u.output_tokens==10 && u.context_tokens==Some(100) && u.context_window==1000 && u.cache_write_input_tokens==Some(0))));
     let (mut adapter, writes) = ready(request());
     let step = adapter
         .accept(json!({"id":writes.last().unwrap()["id"],"result":{"stopReason":"max_tokens","usage":{"inputTokens":8,"outputTokens":5}}}));

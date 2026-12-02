@@ -25,7 +25,10 @@ pub(super) fn codex(usage: &mut Usage, info: &Value) {
     let counts = |value: &Value| RequestUsage {
         input: value["input_tokens"].as_u64(),
         cached: value["cached_input_tokens"].as_u64(),
-        cache_write: value["cache_write_input_tokens"].as_u64(),
+        // Codex has no cache-write category: known input implies zero writes.
+        cache_write: value["cache_write_input_tokens"]
+            .as_u64()
+            .or_else(|| value["input_tokens"].as_u64().map(|_| 0)),
         output: value["output_tokens"].as_u64(),
     };
     let latest = counts(last);
