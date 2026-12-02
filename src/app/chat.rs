@@ -397,10 +397,13 @@ impl ConduitApp {
                 .id("engine-activity")
                 .debug_selector(|| "engine-activity".into())
                 .child(
-                    div()
+                    h_flex()
                         .id("engine-activity-spinner")
                         .debug_selector(|| "engine-activity-spinner".into())
+                        .size(px(ACTIVITY_MARKER_SLOT_SIZE))
                         .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
                         .child(Spinner::new().small().color(rgb(palette().loading).into())),
                 )
                 .child(
