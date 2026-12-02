@@ -66,8 +66,7 @@ pub(super) fn session_activity_dot(scope: &'static str, id: u64, running: bool) 
         .into_any_element()
 }
 
-/// Engine and model marks compiled into the binary; provenance and licensing
-/// notes live in `assets/icons/README.md`.
+/// Embedded brand marks. Sources and licenses are documented alongside the SVGs.
 const BRAND_SVGS: &[(&str, &[u8])] = &[
     ("claude", include_bytes!("../../assets/icons/claude.svg")),
     (
@@ -112,6 +111,42 @@ const BRAND_SVGS: &[(&str, &[u8])] = &[
     ("spark", include_bytes!("../../assets/icons/spark.svg")),
     ("nova", include_bytes!("../../assets/icons/nova.svg")),
     ("wenxin", include_bytes!("../../assets/icons/wenxin.svg")),
+    (
+        "spring",
+        include_bytes!("../../assets/icons/run-configs/spring.svg"),
+    ),
+    (
+        "maven",
+        include_bytes!("../../assets/icons/run-configs/maven.svg"),
+    ),
+    (
+        "gradle",
+        include_bytes!("../../assets/icons/run-configs/gradle.svg"),
+    ),
+    (
+        "java",
+        include_bytes!("../../assets/icons/run-configs/java.svg"),
+    ),
+    (
+        "npm",
+        include_bytes!("../../assets/icons/run-configs/npm.svg"),
+    ),
+    (
+        "pnpm",
+        include_bytes!("../../assets/icons/run-configs/pnpm.svg"),
+    ),
+    (
+        "yarn",
+        include_bytes!("../../assets/icons/run-configs/yarn.svg"),
+    ),
+    (
+        "bun",
+        include_bytes!("../../assets/icons/run-configs/bun.svg"),
+    ),
+    (
+        "python",
+        include_bytes!("../../assets/icons/run-configs/python.svg"),
+    ),
 ];
 
 // Keep full-color SVGs, but rasterize at the actual device-pixel size. The
@@ -159,7 +194,7 @@ fn brand_render(name: &'static str, dark: bool, width: i32, height: i32) -> Arc<
         .clone()
 }
 
-fn brand_image(name: &'static str) -> Div {
+pub(super) fn brand_image(name: &'static str) -> Div {
     let dark = is_dark_mode();
     div().size(px(14.)).flex_shrink_0().child(
         canvas(

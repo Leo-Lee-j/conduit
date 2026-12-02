@@ -523,9 +523,6 @@ impl ConduitApp {
                 &[("name", config.name.clone())],
             )));
             let status = current.map(|runtime| runtime.state());
-            let can_restart = status.as_ref().is_some_and(|state| {
-                !matches!(state, RunState::Stopping | RunState::CleanupFailed(_))
-            }) && !self.run_restart_pending(workspace, &config.key());
             let url = current
                 .filter(|_| status == Some(RunState::Running))
                 .and_then(|runtime| runtime.ready())
@@ -541,7 +538,7 @@ impl ConduitApp {
                         writable,
                         cx,
                     ))
-                    .child(self.restart_button(config, writable && can_restart, cx))
+                    .children(self.restart_button(config, status.as_ref(), writable, cx))
                     .when_some(url, |row, url| {
                         row.child(
                             action_icon(
@@ -684,17 +681,30 @@ impl ConduitApp {
             }))
     }
 
-    fn restart_button(&self, config: &RunConfig, enabled: bool, cx: &mut Context<Self>) -> Button {
+    fn restart_button(
+        &self,
+        config: &RunConfig,
+        state: Option<&RunState>,
+        writable: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        if state != Some(&RunState::Running)
+            || self.run_restart_pending(&config.workspace, &config.key())
+        {
+            return None;
+        }
         let config = config.clone();
-        action_icon(
-            "run-config-restart",
-            FullIconName::RotateCcw,
-            label("terminal.restart"),
+        Some(
+            action_icon(
+                "run-config-restart",
+                FullIconName::RotateCcw,
+                label("terminal.restart"),
+            )
+            .disabled(!writable)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.start_config(config.clone(), true, window, cx);
+            })),
         )
-        .disabled(!enabled)
-        .on_click(cx.listener(move |app, _, window, cx| {
-            app.start_config(config.clone(), true, window, cx);
-        }))
     }
 
     fn run_card(
@@ -733,12 +743,6 @@ impl ConduitApp {
         let status = runtime
             .zip(run_state.as_ref())
             .map(|(runtime, state)| runtime.status_label(state));
-        let active = run_state.as_ref().is_some_and(RunState::active);
-        let stopping = matches!(
-            run_state,
-            Some(RunState::Stopping | RunState::CleanupFailed(_))
-        );
-        let restarting = self.run_restart_pending(&config.workspace, &key);
         let origin = candidate.map(|candidate| {
             if candidate.guessed {
                 format!("{} · {}", label("run_configs.guessed"), candidate.reason)
@@ -791,13 +795,7 @@ impl ConduitApp {
                         writable,
                         cx,
                     ))
-                    .when(active || restarting, |row| {
-                        row.child(self.restart_button(
-                            config,
-                            writable && !stopping && !restarting,
-                            cx,
-                        ))
-                    })
+                    .children(self.restart_button(config, run_state.as_ref(), writable, cx))
                     .when(candidate.is_none(), |row| {
                         let (icon, title) = if is_selected {
                             (

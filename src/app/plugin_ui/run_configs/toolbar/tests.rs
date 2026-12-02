@@ -180,8 +180,16 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
         cx.debug_bounds(format!("run-list-{:?}-run", configs[0].key()).leak())
             .is_some()
     );
+    for config in [&configs[0], &configs[2]] {
+        assert!(
+            cx.debug_bounds(format!("run-list-{:?}-restart", config.key()).leak())
+                .is_none()
+        );
+    }
+    assert!(cx.debug_bounds("run-toolbar-restart").is_none());
     click(cx, &format!("run-list-{:?}-restart", configs[1].key()));
     wait_for(&app, cx, &configs[1], true);
+    assert!(cx.debug_bounds("run-toolbar-restart").is_some());
     click(cx, &format!("run-list-{:?}-stop", configs[1].key()));
     wait_for(&app, cx, &configs[1], false);
     cx.update(|_, cx| {
@@ -200,6 +208,7 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
     draw(cx);
     assert!(cx.debug_bounds("run-config-list").is_none());
     assert!(cx.debug_bounds("run-toolbar-toggle-run").is_some());
+    assert!(cx.debug_bounds("run-toolbar-restart").is_none());
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.writable = false;
@@ -233,8 +242,7 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
         cx.debug_bounds(format!("run-list-{:?}-select", configs[0].key()).leak())
             .is_none()
     );
-    // Removing the last saved configuration leaves an empty picker with a
-    // management entry, and no direct launch control.
+    // Removing the last saved configuration leaves the picker in its empty state.
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.delete_run_config(&configs[3].workspace, configs[3].id, cx)
@@ -245,9 +253,118 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
     });
     draw(cx);
     assert!(cx.debug_bounds("run-config-list").is_some());
+    assert!(cx.debug_bounds("run_configs.no_saved").is_some());
     assert!(cx.debug_bounds("run-toolbar-toggle-run").is_none());
     assert!(
         cx.debug_bounds(format!("run-list-{:?}-select", configs[3].key()).leak())
             .is_none()
+    );
+}
+
+#[gpui_kit::test]
+fn run_picker_sizes_to_names_and_filters_without_changing_selection(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "run-picker-search");
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.toggle_run_configs(true, window, cx);
+        })
+    });
+    draw(cx);
+    let empty_width = cx.debug_bounds("run-configs-status").unwrap().size.width;
+    assert!(
+        empty_width < px(110.),
+        "empty trigger width: {empty_width:?}"
+    );
+    let save = |app: &mut ConduitApp, name: &str, template| {
+        let mut config = editor::new_config(root.clone());
+        config.name = name.into();
+        config.template = template;
+        app.store.workflow.save_run_config(config).unwrap()
+    };
+    let java = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.toggle_run_configs(true, window, cx);
+            save(
+                app,
+                "API",
+                Template::Gradle {
+                    task: ":api:bootRun".into(),
+                    jvm_args: vec![],
+                    profiles: vec![],
+                    app_args: vec![],
+                },
+            )
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("run-configs-status").unwrap().size.width > empty_width);
+    click(cx, "run-configs-status");
+    let compact = cx.debug_bounds("run-config-list").unwrap().size.width;
+    let node = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let id = save(
+                app,
+                &"LongFrontendName".repeat(6),
+                Template::NodeScript {
+                    manager: crate::run_configs::NodeManager::Pnpm,
+                    script: "dev".into(),
+                    args: vec![],
+                },
+            );
+            cx.notify();
+            id
+        })
+    });
+    draw(cx);
+    let expanded = cx.debug_bounds("run-config-list").unwrap().size.width;
+    assert!(expanded > compact);
+    let java_row = format!("run-list-Saved({java})-select").leak();
+    let node_row = format!("run-list-Saved({node})-select").leak();
+    for (query, java_visible, node_visible) in [
+        ("LongFront", false, true),
+        ("PNPM", false, true),
+        ("springboot", true, false),
+        ("missing", false, false),
+    ] {
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(query);
+        draw(cx);
+        assert_eq!(cx.debug_bounds(java_row).is_some(), java_visible, "{query}");
+        assert_eq!(cx.debug_bounds(node_row).is_some(), node_visible, "{query}");
+        assert_eq!(
+            cx.debug_bounds("run_configs.no_matches").is_some(),
+            !java_visible && !node_visible
+        );
+        assert_eq!(
+            cx.debug_bounds("run-config-list").unwrap().size.width,
+            expanded
+        );
+    }
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("run-config-list").is_none());
+    click(cx, "run-configs-status");
+    assert!(cx.debug_bounds(java_row).is_some());
+    assert!(cx.debug_bounds(node_row).is_some());
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.toolbar_selected_run(&root).unwrap().id, java);
+        assert_eq!(app.active_run_count(&root), 0);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.delete_run_config(&root, java, cx).unwrap();
+            app.delete_run_config(&root, node, cx).unwrap();
+        })
+    });
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("run-configs-status").unwrap().size.width,
+        empty_width
     );
 }

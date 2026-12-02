@@ -40,7 +40,7 @@ struct StatusRevision {
     context_version: u64,
     width: f32,
     appearance: (u32, u32, u32, u32),
-    runs: Vec<(crate::run_configs::Key, String, String, bool)>,
+    runs: Vec<(crate::run_configs::Key, String, &'static str, String, bool)>,
 }
 
 struct StatusRow {
@@ -189,7 +189,16 @@ impl ConduitApp {
                     .map(|c| if c.is_ascii() { 6. } else { 11. })
                     .sum();
                 let width = if item.id.as_str() == builtins::RUN_STATUS {
-                    (text_width + 76.).clamp(160., 240.)
+                    let has_config = self
+                        .selected_workspace_path()
+                        .is_some_and(|workspace| self.toolbar_selected_run(&workspace).is_some());
+                    if has_config {
+                        (text_width + 76.).clamp(160., 240.)
+                    } else {
+                        // Only the title, play mark, chevron, padding and gaps.
+                        // Empty workspaces have no process actions to reserve space for.
+                        (text_width + 48.).min(240.)
+                    }
                 } else {
                     (text_width + 16. + if item.icon.is_some() { 20. } else { 0. })
                         .clamp(40., ITEM_MAX_WIDTH)
