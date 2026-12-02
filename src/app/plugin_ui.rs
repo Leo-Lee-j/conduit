@@ -666,7 +666,13 @@ impl ConduitApp {
                 &[("tooltip", tooltip)],
             )
         };
-        let button = Button::new("nav-branches")
+        let current_branch = self
+            .git
+            .repository
+            .as_ref()
+            .filter(|repository| !repository.detached)
+            .map(|repository| repository.current.clone());
+        let mut button = Button::new("nav-branches")
             .debug_selector(|| "git-branch-trigger".into())
             .ghost()
             .small()
@@ -684,18 +690,28 @@ impl ConduitApp {
                 } else {
                     this.show_branch_navigation(window, cx);
                 }
-            }))
-            .when(!counts.is_empty(), |button| {
-                button.child(
-                    h_flex()
-                        .id("nav-branches-counts")
-                        .test_support()
-                        .debug_selector(|| "nav-branches-counts".into())
-                        .items_center()
-                        .gap(px(4.))
-                        .children(counts),
-                )
-            });
+            }));
+        if let Some(branch) = current_branch {
+            button = button.child(
+                div()
+                    .max_w(px(120.))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_text_size(12.))
+                    .child(branch),
+            );
+        }
+        let button = button.when(!counts.is_empty(), |button| {
+            button.child(
+                h_flex()
+                    .id("nav-branches-counts")
+                    .test_support()
+                    .debug_selector(|| "nav-branches-counts".into())
+                    .items_center()
+                    .gap(px(4.))
+                    .children(counts),
+            )
+        });
         h_flex()
             .items_center()
             .gap(px(4.))
