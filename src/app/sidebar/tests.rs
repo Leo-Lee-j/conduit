@@ -257,10 +257,8 @@ fn project_groups_keep_nested_guides_and_keyboard_navigation_connected(cx: &mut 
     let folder = cx.debug_bounds("project-folder-0").unwrap();
     let outer = [
         "project-guide-workspace-0",
-        "project-guide-0-Day",
         "project-guide-session-1",
         "project-guide-workspace-1",
-        "project-guide-1-Day",
         "project-guide-session-2",
     ]
     .map(|id| cx.debug_bounds(id).unwrap());
@@ -273,7 +271,9 @@ fn project_groups_keep_nested_guides_and_keyboard_navigation_connected(cx: &mut 
     let inner = cx.debug_bounds("session-guide-1").unwrap();
     assert_eq!(inner.left(), outer[0].left() + px(26.));
     assert_eq!(
-        cx.debug_bounds("workspace-guide-0-Day").unwrap().bottom(),
+        cx.debug_bounds("workspace-guide-0-header")
+            .unwrap()
+            .bottom(),
         inner.top()
     );
     assert_eq!(
@@ -564,10 +564,10 @@ fn activity_cards_refresh_status_switch_sessions_and_leave_room_for_projects(
 }
 
 #[gpui_kit::test]
-fn time_groups_preserve_pinned_limits_and_roll_over_without_new_messages(cx: &mut TestAppContext) {
-    use cache::{Row, SessionGroup};
+fn flat_sessions_preserve_pinned_limits_and_order_across_age_boundaries(cx: &mut TestAppContext) {
+    use cache::Row;
     let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "sidebar-groups");
+    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "sidebar-flat-sessions");
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             let now = 10_000_020;
@@ -608,42 +608,79 @@ fn time_groups_preserve_pinned_limits_and_roll_over_without_new_messages(cx: &mu
                     })
                     .collect::<Vec<_>>()
             };
-            let groups = |app: &ConduitApp| {
+            let rows = |app: &ConduitApp| {
                 app.sidebar
                     .rows
                     .iter()
-                    .filter_map(|row| match row {
-                        Row::Group { path: p, group } if p == &path => Some(*group),
-                        _ => None,
-                    })
+                    .filter(|row| row.path() == Some(path.as_path()))
+                    .cloned()
                     .collect::<Vec<_>>()
             };
             assert_eq!(visible(app), vec![1, 3, 4]);
             assert_eq!(
-                groups(app),
-                vec![SessionGroup::Pinned, SessionGroup::Day, SessionGroup::Week]
+                rows(app),
+                vec![
+                    Row::Workspace {
+                        path: path.clone(),
+                        count: 4,
+                        last: Some(1)
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 1
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 3
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 4
+                    },
+                    Row::More {
+                        path: path.clone(),
+                        total: 3,
+                        expanded: false
+                    },
+                ]
             );
             app.expanded_workspaces.insert(0);
             refresh(app, now);
             assert_eq!(visible(app), vec![1, 3, 4, 5]);
             assert_eq!(
-                groups(app),
+                rows(app),
                 vec![
-                    SessionGroup::Pinned,
-                    SessionGroup::Day,
-                    SessionGroup::Week,
-                    SessionGroup::Older
+                    Row::Workspace {
+                        path: path.clone(),
+                        count: 4,
+                        last: Some(1)
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 1
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 3
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 4
+                    },
+                    Row::Session {
+                        path: path.clone(),
+                        id: 5
+                    },
+                    Row::More {
+                        path: path.clone(),
+                        total: 3,
+                        expanded: true
+                    },
                 ]
             );
+            let expanded_rows = rows(app);
             refresh(app, now + 60);
-            assert_eq!(
-                groups(app),
-                vec![
-                    SessionGroup::Pinned,
-                    SessionGroup::Week,
-                    SessionGroup::Older
-                ]
-            );
+            assert_eq!(rows(app), expanded_rows);
             assert_eq!(visible(app), vec![1, 3, 4, 5]);
         })
     });

@@ -7,37 +7,6 @@ use std::rc::Rc;
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 pub(super) const WORKSPACE_MOVE_DURATION: Duration = Duration::from_millis(240);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SessionGroup {
-    Pinned,
-    Day,
-    Week,
-    Older,
-}
-
-impl SessionGroup {
-    fn new(pinned: bool, activity: u64, now: u64) -> Self {
-        if pinned {
-            Self::Pinned
-        } else if activity > 0 && now.saturating_sub(activity) < 24 * 60 * 60 {
-            Self::Day
-        } else if activity > 0 && now.saturating_sub(activity) < 7 * 24 * 60 * 60 {
-            Self::Week
-        } else {
-            Self::Older
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        conduit::i18n::text_static(match self {
-            Self::Pinned => "sidebar.group_pinned",
-            Self::Day => "sidebar.group_day",
-            Self::Week => "sidebar.group_week",
-            Self::Older => "sidebar.group_older",
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Row {
     Project {
@@ -53,10 +22,6 @@ pub(super) enum Row {
         last: Option<u64>,
     },
     Loading(PathBuf),
-    Group {
-        path: PathBuf,
-        group: SessionGroup,
-    },
     Session {
         path: PathBuf,
         id: u64,
@@ -73,7 +38,6 @@ impl Row {
         match self {
             Self::Project { key: path, .. }
             | Self::Workspace { path, .. }
-            | Self::Group { path, .. }
             | Self::Session { path, .. }
             | Self::More { path, .. }
             | Self::Loading(path) => Some(path),
@@ -82,7 +46,6 @@ impl Row {
     }
     pub(super) fn height(&self) -> f32 {
         match self {
-            Self::Group { .. } => 22.,
             Self::More { .. } => 24.,
             Self::Empty => 76.,
             _ => ROW_HEIGHT,
@@ -90,9 +53,6 @@ impl Row {
     }
     pub(super) fn same_identity(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Group { path: a, group: ga }, Self::Group { path: b, group: gb }) => {
-                a == b && ga == gb
-            }
             (Self::Session { id: a, .. }, Self::Session { id: b, .. }) => a == b,
             _ => {
                 std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -272,7 +232,7 @@ impl Inputs {
             && self.results == other.results
             && self.show_archived == other.show_archived
             && self.limit == other.limit
-            // Group labels must cross their age boundaries even without new messages.
+            // Recheck workspace inactivity at minute boundaries.
             && self.age_tick * self.age_interval / 60 == other.age_tick * other.age_interval / 60
     }
 }
@@ -650,25 +610,11 @@ impl SidebarState {
                     .take_while(|id| group.summaries[id].pinned)
                     .count();
                 let ordinary = total - pinned;
-                let mut previous_group = None;
                 for id in filtered.into_iter().take(if expanded {
                     total
                 } else {
                     pinned + inputs.limit
                 }) {
-                    let summary = &group.summaries[&id];
-                    let session_group = SessionGroup::new(
-                        summary.pinned,
-                        summary.activity,
-                        inputs.age_tick * inputs.age_interval,
-                    );
-                    if previous_group != Some(session_group) {
-                        rows.push(Row::Group {
-                            path: path.clone(),
-                            group: session_group,
-                        });
-                        previous_group = Some(session_group);
-                    }
                     rows.push(Row::Session {
                         path: path.clone(),
                         id,
