@@ -1,10 +1,16 @@
 use super::*;
+use crate::run_configs::cargo::{CargoConfig, CargoTarget};
 use crate::run_configs::{NodeManager, PyTarget, Template, parse_env};
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Command,
     Node,
+    CargoBin,
+    CargoExample,
     Maven,
     Gradle,
     Jar,
@@ -14,9 +20,11 @@ enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Command,
         Self::Node,
+        Self::CargoBin,
+        Self::CargoExample,
         Self::Maven,
         Self::Gradle,
         Self::Jar,
@@ -29,6 +37,8 @@ impl Kind {
         label(match self {
             Self::Command => "run_configs.command",
             Self::Node => "run_configs.node",
+            Self::CargoBin => "run_configs.cargo_bin",
+            Self::CargoExample => "run_configs.cargo_example",
             Self::Maven => "run_configs.maven",
             Self::Gradle => "run_configs.gradle",
             Self::Jar => "run_configs.jar",
@@ -42,6 +52,7 @@ impl Kind {
         label(match self {
             Self::Command => "run_configs.program",
             Self::Node => "run_configs.script",
+            Self::CargoBin | Self::CargoExample => "run_configs.cargo_target",
             Self::Maven => "run_configs.goals",
             Self::Gradle => "run_configs.task",
             Self::Jar => "run_configs.jar_path",
@@ -53,6 +64,9 @@ impl Kind {
 
     fn java(self) -> bool {
         matches!(self, Self::Maven | Self::Gradle | Self::Jar)
+    }
+    fn cargo(self) -> bool {
+        matches!(self, Self::CargoBin | Self::CargoExample)
     }
     fn python(self) -> bool {
         matches!(
@@ -89,6 +103,11 @@ struct Editor {
     cwd: Entity<InputState>,
     app_cwd: Entity<InputState>,
     interpreter: Entity<InputState>,
+    cargo_manifest: Entity<InputState>,
+    cargo_package: Entity<InputState>,
+    cargo_features: Entity<InputState>,
+    cargo_profile: Entity<InputState>,
+    cargo_no_defaults: bool,
     ready: Entity<InputState>,
     profiles: Entity<InputState>,
     args: Entity<TextareaState>,
@@ -190,7 +209,24 @@ impl Editor {
         let mut profiles = Vec::new();
         let mut advanced = false;
         let mut app_cwd = None;
+        let mut cargo_manifest = "Cargo.toml".to_owned();
+        let mut cargo_package = String::new();
+        let mut cargo_features = Vec::new();
+        let mut cargo_profile = String::new();
+        let mut cargo_no_defaults = false;
         let (kind, target, args) = match config.template {
+            Template::Cargo(config) => {
+                cargo_manifest = config.manifest;
+                cargo_package = config.package.unwrap_or_default();
+                cargo_features = config.features;
+                cargo_profile = config.profile.unwrap_or_default();
+                cargo_no_defaults = config.no_default_features;
+                let (kind, target) = match config.target {
+                    CargoTarget::Bin(name) => (Kind::CargoBin, name),
+                    CargoTarget::Example(name) => (Kind::CargoExample, name),
+                };
+                (kind, target, config.args)
+            }
             Template::Command { program, args } => (Kind::Command, program, args),
             Template::NodeScript {
                 manager: saved,
@@ -263,6 +299,10 @@ impl Editor {
         let app_cwd = line(app_cwd.unwrap_or_default());
         let ready = line(config.ready.unwrap_or_default());
         let profiles = line(profiles.join(","));
+        let cargo_manifest = line(cargo_manifest);
+        let cargo_package = line(cargo_package);
+        let cargo_features = line(cargo_features.join(", "));
+        let cargo_profile = line(cargo_profile);
         let mut area = |value: String| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -288,6 +328,11 @@ impl Editor {
             cwd,
             app_cwd,
             interpreter,
+            cargo_manifest,
+            cargo_package,
+            cargo_features,
+            cargo_profile,
+            cargo_no_defaults,
             ready,
             profiles,
             args,
@@ -329,6 +374,26 @@ impl Editor {
                 .collect()
         };
         let template = match self.kind {
+            Kind::CargoBin | Kind::CargoExample => Template::Cargo(CargoConfig {
+                manifest: self.cargo_manifest.read(cx).value().trim().to_owned(),
+                target: if self.kind == Kind::CargoBin {
+                    CargoTarget::Bin(target)
+                } else {
+                    CargoTarget::Example(target)
+                },
+                package: optional(self.cargo_package.read(cx).value().as_str()),
+                features: self
+                    .cargo_features
+                    .read(cx)
+                    .value()
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|feature| !feature.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                profile: optional(self.cargo_profile.read(cx).value().as_str()),
+                no_default_features: self.cargo_no_defaults,
+                args: args(),
+            }),
             Kind::Command => Template::Command {
                 program: target,
                 args: args(),
@@ -498,6 +563,16 @@ impl Render for Editor {
                     ))
                 })
                 .child(field(kind.target(), Input::new(&self.target)))
+                .when(kind.cargo(), |body| {
+                    body.child(field(
+                        label("run_configs.cargo_package"),
+                        Input::new(&self.cargo_package),
+                    ))
+                    .child(field(
+                        label("run_configs.cargo_features"),
+                        Input::new(&self.cargo_features),
+                    ))
+                })
                 .child(field(label("run_configs.args"), Textarea::new(&self.args)))
                 .when(kind.java(), |body| {
                     body.child(field(
@@ -563,6 +638,29 @@ impl Render for Editor {
                 )
                 .when(self.advanced, |body| {
                     body.child(field(label("run_configs.cwd"), Input::new(&self.cwd)))
+                        .when(kind.cargo(), |body| {
+                            body.child(field(
+                                label("run_configs.cargo_manifest"),
+                                Input::new(&self.cargo_manifest),
+                            ))
+                            .child(field(
+                                label("run_configs.cargo_profile"),
+                                Input::new(&self.cargo_profile),
+                            ))
+                            .child(
+                                gpui_kit::component::checkbox::Checkbox::new(
+                                    "run-editor-cargo-no-defaults",
+                                )
+                                .label(label("run_configs.cargo_no_defaults"))
+                                .checked(self.cargo_no_defaults)
+                                .on_click(cx.listener(
+                                    |editor, checked: &bool, _, cx| {
+                                        editor.cargo_no_defaults = *checked;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
                         .when(kind == Kind::Maven, |body| {
                             body.child(field(
                                 label("run_configs.app_cwd"),

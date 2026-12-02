@@ -3,6 +3,7 @@ mod idea;
 mod java;
 mod node;
 mod python;
+mod rust;
 
 use super::{RunConfig, Template};
 use std::{
@@ -114,10 +115,24 @@ struct Project<'a> {
     cwd: &'a Path,
     results: &'a mut Results,
     children: Vec<String>,
+    cargo_children: Vec<PathBuf>,
     java: Vec<java::Build>,
+    jar_profiles: Vec<String>,
 }
 
-impl Project<'_> {
+impl<'a> Project<'a> {
+    fn new(workspace: &'a Path, cwd: &'a Path, results: &'a mut Results) -> Self {
+        Self {
+            workspace,
+            cwd,
+            results,
+            children: Vec::new(),
+            cargo_children: Vec::new(),
+            java: Vec::new(),
+            jar_profiles: Vec::new(),
+        }
+    }
+
     fn add(
         &mut self,
         name: String,
@@ -177,6 +192,8 @@ pub(crate) fn scan(workspace: &Path) -> Results {
     let mut visited = HashSet::new();
     let mut result = Results::default();
     let mut java_builds = Vec::new();
+    let mut artifact_projects = Vec::new();
+    let mut rust = rust::Rust::default();
     while let Some(path) = projects.pop_front() {
         if visited.len() >= MAX_PROJECTS || !view.access() {
             result.partial = true;
@@ -188,16 +205,23 @@ pub(crate) fn scan(workspace: &Path) -> Results {
         if !visited.insert(canonical) {
             continue;
         }
-        let mut project = Project {
-            workspace,
-            cwd: &path,
-            results: &mut result,
-            children: Vec::new(),
-            java: Vec::new(),
-        };
+        let mut project = Project::new(workspace, &path, &mut result);
         for detector in [&node::Node as &dyn Detector, &java::Java, &python::Python] {
             if view.access() {
                 detector.detect(&mut view, &path, &mut project);
+            }
+        }
+        rust.detect(&mut view, &path, &mut project);
+        artifact_projects.push((path.clone(), std::mem::take(&mut project.jar_profiles)));
+        // Cargo members are already expanded, canonical workspace-relative paths.
+        // They share the project budget without the legacy two-level depth cap.
+        for child in project.cargo_children {
+            if projects.len() >= MAX_PROJECTS {
+                project.results.partial = true;
+                break;
+            }
+            if !projects.contains(&child) {
+                projects.push_back(child);
             }
         }
         java_builds.extend(project.java);
@@ -239,6 +263,16 @@ pub(crate) fn scan(workspace: &Path) -> Results {
         }
     }
     idea::detect(&mut view, workspace, &java_builds, &mut result);
+    // Build output can contain thousands of unrelated files (especially Cargo
+    // target/). Discover all source projects and imported configs before spending
+    // the remaining shared budget looking for runnable Java artifacts.
+    for (path, profiles) in artifact_projects {
+        if !view.access() {
+            break;
+        }
+        let mut project = Project::new(workspace, &path, &mut result);
+        java::detect_jars(&mut view, &path, &mut project, &profiles);
+    }
     result.partial |= view.partial;
     result
 }

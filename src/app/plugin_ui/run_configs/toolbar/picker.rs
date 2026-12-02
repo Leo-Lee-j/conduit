@@ -31,6 +31,7 @@ pub(super) struct RunType {
 
 pub(super) fn run_type(template: &Template) -> RunType {
     let (name, mark) = match template {
+        Template::Cargo(_) => ("Rust / Cargo", "rust"),
         Template::Maven { goals, .. } if goals.iter().any(|goal| goal == "spring-boot:run") => {
             ("Spring Boot", "spring")
         }

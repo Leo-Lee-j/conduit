@@ -1,6 +1,6 @@
 # 工作区运行配置
 
-运行配置随主程序提供，使用内置原生插件和集成终端。它支持 Node.js、Python、Java 和通用命令，也会读取可识别的 IntelliJ IDEA Spring Boot 配置。该功能已经实现，架构及后续候选见[运行配置设计](design/run-configurations.md)。
+运行配置随主程序提供，使用内置原生插件和集成终端。它支持 Rust / Cargo、Node.js、Python、Java 和通用命令，也会读取可识别的 IntelliJ IDEA Spring Boot 配置。该功能已经实现，架构及后续候选见[运行配置设计](design/run-configurations.md)。
 
 ## 使用
 
@@ -21,11 +21,16 @@
 
 | 类型 | 配置与探测 |
 | --- | --- |
+| Rust / Cargo | 二进制与可执行示例、workspace 成员和内部 path 依赖；支持包名、features、profile 与应用参数 |
 | Node.js | `package.json` scripts，支持 npm、pnpm、yarn、bun |
 | Java | Maven、Gradle、jar 模板，JVM 参数、Spring profiles 和应用参数 |
 | Python | 脚本、模块和入口命令，支持指定解释器及项目 `.venv` |
 | 通用命令 | 自行填写程序和参数 |
 | IDEA Spring Boot | 读取 `.idea/runConfigurations/*.xml` 和 `.idea/workspace.xml` 中可关联到项目构建的配置；不等于支持所有 IDEA 配置类型 |
+
+Cargo 探测读取 `Cargo.toml`、`src/main.rs`、`src/bin` 和 `examples`，识别显式目标、自定义源码路径、`autobins` / `autoexamples` 开关与 `required-features`，优先展示 `default-run` 入口。Workspace 支持成员路径通配符、`exclude` 和工作区内的隐式 path 依赖；深层成员仍受扫描预算和工作区边界限制。纯库、测试目标、构建脚本及库形式的示例不生成运行候选。
+
+Cargo 二进制与示例使用独立模板。所需 features 会填入配置并可在保存前检查；应用参数放在 Cargo 的 `--` 之后。高级设置可调整相对工作区的 manifest 路径、运行目录、profile（例如 `release`）及是否禁用默认 features。Manifest 独立于运行目录，修改工作目录不会意外选择另一个项目。探测不调用 Cargo、下载依赖或安装工具链；运行时需要已有可用的 Cargo。Tauri 开发启动器、Cargo aliases、测试和构建任务暂不自动探测。
 
 配置保存在 Conduit 的工作流数据中。环境变量是普通配置字段，目前没有独立的敏感变量密钥库或项目配置导出功能；不要将其当作受保护凭据存储。CLI 模型服务的凭据管理是另一套机制。
 

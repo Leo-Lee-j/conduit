@@ -113,6 +113,35 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn discovers_standalone_jars_with_profiles_after_source_detection() {
+    let fixture = Fixture::new("standalone-jars");
+    fixture.write("target/server.jar", "");
+    fixture.write("target/server-sources.jar", "");
+    fixture.write("target/server-javadoc.jar", "");
+    fixture.write("build/libs/worker.jar", "");
+    fixture.write("build/libs/worker-plain.jar", "");
+    fixture.write("src/main/resources/application-dev.yml", "");
+    let result = scan(&fixture.0);
+    assert!(!result.partial);
+    let names = result
+        .candidates
+        .iter()
+        .map(|candidate| {
+            assert!(matches!(
+                &candidate.config.template,
+                Template::JavaJar { .. }
+            ));
+            assert_eq!(candidate.profiles, ["dev"]);
+            candidate.config.name.as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["Java · target/server.jar", "Java · build/libs/worker.jar"]
+    );
+}
+
+#[test]
 fn imports_shared_and_local_idea_spring_boot_configs_for_maven_module() {
     let fixture = Fixture::new("maven");
     fixture.write(

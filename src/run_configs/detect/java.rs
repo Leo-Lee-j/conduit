@@ -145,32 +145,41 @@ impl Detector for Java {
                 profiles.clone(),
             );
         }
-        for dir in ["target", "build/libs"] {
-            for name in view
-                .entries(&project.join(dir), false)
-                .into_iter()
-                .filter(|name| {
-                    name.ends_with(".jar")
-                        && !["-sources.jar", "-javadoc.jar", "-plain.jar"]
-                            .iter()
-                            .any(|suffix| name.ends_with(suffix))
-                })
-            {
-                let jar = format!("{dir}/{name}");
-                found.add(
-                    format!("Java · {jar}"),
-                    Template::JavaJar {
-                        jar: jar.clone(),
-                        jvm_args: Vec::new(),
-                        profiles: Vec::new(),
-                        app_args: Vec::new(),
-                    },
-                    false,
-                    jar,
-                    Some(SPRING_READY),
-                    profiles.clone(),
-                );
-            }
+        found.jar_profiles = profiles;
+    }
+}
+
+pub(super) fn detect_jars(
+    view: &mut WorkspaceView,
+    project: &Path,
+    found: &mut Project<'_>,
+    profiles: &[String],
+) {
+    for dir in ["target", "build/libs"] {
+        for name in view
+            .entries(&project.join(dir), false)
+            .into_iter()
+            .filter(|name| {
+                name.ends_with(".jar")
+                    && !["-sources.jar", "-javadoc.jar", "-plain.jar"]
+                        .iter()
+                        .any(|suffix| name.ends_with(suffix))
+            })
+        {
+            let jar = format!("{dir}/{name}");
+            found.add(
+                format!("Java · {jar}"),
+                Template::JavaJar {
+                    jar: jar.clone(),
+                    jvm_args: Vec::new(),
+                    profiles: Vec::new(),
+                    app_args: Vec::new(),
+                },
+                false,
+                jar,
+                Some(SPRING_READY),
+                profiles.to_vec(),
+            );
         }
     }
 }

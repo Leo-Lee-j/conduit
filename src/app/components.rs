@@ -116,6 +116,10 @@ const BRAND_SVGS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/run-configs/spring.svg"),
     ),
     (
+        "rust",
+        include_bytes!("../../assets/icons/run-configs/rust.svg"),
+    ),
+    (
         "maven",
         include_bytes!("../../assets/icons/run-configs/maven.svg"),
     ),

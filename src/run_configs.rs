@@ -1,4 +1,5 @@
 //! Workspace-owned launch templates. Validation and command assembly do not depend on GPUI.
+pub(crate) mod cargo;
 pub(crate) mod detect;
 pub(crate) mod ready;
 
@@ -32,6 +33,7 @@ pub(crate) enum Key {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Template {
+    Cargo(cargo::CargoConfig),
     Command {
         program: String,
         args: Vec<String>,
@@ -197,6 +199,9 @@ impl RunConfig {
             cwd.starts_with(&root) && cwd.is_dir(),
             conduit::i18n::text("run_configs.outside_workspace")
         );
+        if let Template::Cargo(config) = &self.template {
+            config.check_manifest(&root)?;
+        }
         if let Template::Maven {
             app_cwd: Some(path),
             ..
@@ -374,6 +379,7 @@ fn build_arg_supported(arg: &str) -> bool {
 impl Template {
     fn validate(&self) -> Result<()> {
         let (target, lists): (&str, &[&[String]]) = match self {
+            Self::Cargo(config) => return config.validate(),
             Self::Command { program, args } => (program, &[args]),
             Self::Maven {
                 goals,
@@ -461,6 +467,7 @@ impl Template {
 
     fn invocation(&self, cwd: &Path, root: &Path) -> Result<(bool, String, Vec<String>)> {
         let (program, args) = match self {
+            Self::Cargo(config) => ("cargo".into(), config.invocation(root)?),
             Self::Command { program, args } => (program.clone(), args.clone()),
             Self::Maven {
                 goals,
