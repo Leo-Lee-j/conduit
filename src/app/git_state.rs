@@ -35,6 +35,8 @@ pub(super) struct GitUi {
     pub(super) collapsed_groups: HashSet<GitChangeGroup>,
     pub(super) group_by_status: bool,
     pub(super) selected_files: HashMap<PathBuf, HashSet<String>>,
+    /// Row selection for file operations, independent of commit checkboxes.
+    pub(super) highlighted_files: HashMap<PathBuf, HashSet<String>>,
 }
 impl Default for GitUi {
     fn default() -> Self {
@@ -65,6 +67,7 @@ impl Default for GitUi {
             collapsed_groups: HashSet::from([GitChangeGroup::Untracked]),
             group_by_status: false,
             selected_files: HashMap::new(),
+            highlighted_files: HashMap::new(),
         }
     }
 }

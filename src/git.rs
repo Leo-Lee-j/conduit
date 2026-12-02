@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 mod branches;
 mod compare;
 pub mod conflicts;
+mod delete;
 mod discard;
 mod ignored;
 mod locks;
@@ -315,6 +316,11 @@ pub enum Operation {
         file: ChangedFile,
         target: CommitTarget,
     },
+    /// Delete working-tree files while preserving their index entries.
+    DeleteFiles {
+        files: Vec<ChangedFile>,
+        target: CommitTarget,
+    },
     Branch(Box<BranchRequest>),
     ResolveConflict(Box<conflicts::Resolution>),
     Commit {
@@ -454,6 +460,7 @@ impl OperationProbe {
             Operation::Stage { .. } | Operation::StageTracked { .. } => "git.progress.stage",
             Operation::Unstage { .. } => "git.progress.unstage",
             Operation::Discard { .. } => "git.progress.discard",
+            Operation::DeleteFiles { .. } => "git_ui.deleting_files",
             Operation::ResolveConflict(_) => "git.progress.resolve",
             Operation::Commit { push: true, .. } => "git.progress.commit_push",
             Operation::Commit { .. } => "git.progress.commit",
@@ -1378,6 +1385,13 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                 Ok(conduit::i18n::format(
                     "git.discarded_changes_to",
                     &[("arg0", file.path.to_string())],
+                ))
+            }
+            Operation::DeleteFiles { files, target } => {
+                delete::delete_files(&git, workspace, &files, &target, cancel)?;
+                Ok(conduit::i18n::format(
+                    "git_ui.deleted_files",
+                    &[("count", files.len().to_string())],
                 ))
             }
             Operation::Stage { files, target } => {
@@ -2673,6 +2687,116 @@ mod tests {
         }
     }
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn delete_files_preserves_index_and_unselected_files() {
+        let repo = TestRepository::new().expect("Git is required");
+        repo.stage("committed\n");
+        assert!(repo.commit("initial", false).error.is_none());
+        repo.stage("staged snapshot\n");
+        fs::write(repo.path.join("tracked.txt"), "unstaged content\n").unwrap();
+        fs::write(repo.path.join("new [1] 中文.txt"), "new\n").unwrap();
+        fs::write(repo.path.join("keep.txt"), "keep\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = load(&repo.path, &cancel).unwrap();
+        let files = snapshot
+            .files
+            .iter()
+            .filter(|file| file.path != "keep.txt")
+            .cloned()
+            .collect();
+        let result = operate(
+            &repo.path,
+            Operation::DeleteFiles {
+                files,
+                target: snapshot.target.clone(),
+            },
+            &cancel,
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(!repo.path.join("tracked.txt").exists());
+        assert!(!repo.path.join("new [1] 中文.txt").exists());
+        assert_eq!(
+            fs::read_to_string(repo.path.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert_eq!(repo.run(&["show", ":tracked.txt"]), "staged snapshot\n");
+        assert_eq!(
+            commit_target(&repo.git, &repo.path, &cancel).unwrap(),
+            snapshot.target
+        );
+    }
+
+    #[test]
+    fn delete_files_rejects_stale_status_index_and_cancellation_before_deleting() {
+        let repo = TestRepository::new().expect("Git is required");
+        repo.stage("initial\n");
+        assert!(repo.commit("initial", false).error.is_none());
+        fs::write(repo.path.join("first.txt"), "first\n").unwrap();
+        fs::write(repo.path.join("second.txt"), "second\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = load(&repo.path, &cancel).unwrap();
+        let mut stale = snapshot.files.clone();
+        stale.last_mut().unwrap().index = 'M';
+        assert!(
+            delete::delete_files(&repo.git, &repo.path, &stale, &snapshot.target, &cancel).is_err()
+        );
+        assert!(repo.path.join("first.txt").exists());
+        assert!(repo.path.join("second.txt").exists());
+        assert!(
+            delete::delete_files(
+                &repo.git,
+                &repo.path,
+                &snapshot.files,
+                &snapshot.target,
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
+        repo.stage("changed index\n");
+        assert!(
+            delete::delete_files(
+                &repo.git,
+                &repo.path,
+                &snapshot.files,
+                &snapshot.target,
+                &cancel
+            )
+            .is_err()
+        );
+        assert!(repo.path.join("first.txt").exists());
+        assert!(repo.path.join("second.txt").exists());
+    }
+
+    #[test]
+    fn delete_files_rejects_directories_metadata_and_paths_outside_repository() {
+        let repo = TestRepository::new().expect("Git is required");
+        fs::write(repo.path.join("keep.txt"), "keep").unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = load(&repo.path, &cancel).unwrap();
+        for path in [
+            "../outside.txt",
+            "nested/../../outside.txt",
+            ".git/config",
+            "C:/outside.txt",
+            "empty-hooks",
+        ] {
+            let mut files = snapshot.files.clone();
+            files.push(ChangedFile {
+                index: '?',
+                worktree: '?',
+                path: path.into(),
+                original: None,
+            });
+            assert!(
+                delete::delete_files(&repo.git, &repo.path, &files, &snapshot.target, &cancel)
+                    .is_err(),
+                "{path}"
+            );
+            assert!(repo.path.join("keep.txt").exists(), "{path}");
+            assert!(repo.path.join(".git/config").exists(), "{path}");
+        }
+    }
 
     fn discard_test_file(repo: &TestRepository, path: &str) -> OperationResult {
         let snapshot = load(&repo.path, &AtomicBool::new(false)).unwrap();

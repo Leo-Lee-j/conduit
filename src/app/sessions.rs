@@ -822,6 +822,7 @@ impl ConduitApp {
         self.collapsed_workspaces.remove(&removed.path);
         self.workspace_drafts.remove(&removed.path);
         self.git.selected_files.remove(&removed.path);
+        self.git.highlighted_files.remove(&removed.path);
         self.composer_files
             .retain(|target, _| target.workspace != removed.path);
         self.expanded_workspaces.clear();

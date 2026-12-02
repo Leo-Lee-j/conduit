@@ -4065,10 +4065,161 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
+    fn commit_rows_select_independently_and_batch_stage_unstage_delete(cx: &mut TestAppContext) {
+        fn mouse_row(
+            cx: &mut VisualTestContext,
+            selector: &'static str,
+            button: MouseButton,
+            control: bool,
+        ) {
+            let point = cx.debug_bounds(selector).unwrap().center();
+            let modifiers = Modifiers {
+                control,
+                ..Modifiers::default()
+            };
+            cx.simulate_mouse_move(point, None, modifiers);
+            cx.simulate_mouse_down(point, button, modifiers);
+            cx.simulate_mouse_up(point, button, modifiers);
+            draw(cx);
+        }
+        fn menu_action(cx: &mut VisualTestContext, label: &str) {
+            let point = cx.update(|window, _| window.find_by_label(label).bounds().center());
+            cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        std::fs::write(repo.0.join("other.txt"), "leave this file").unwrap();
+        let (app, cx) = commit_panel(cx, &repo);
+        click(cx, "git-group-Untracked");
+        let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
+        click(cx, "git-change-file-src/main.rs");
+        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        cx.update(|_, cx| {
+            let a = app.read(cx);
+            assert_eq!(a.git.selected_files[&repo.0], checked);
+            assert_eq!(a.git.highlighted_files[&repo.0].len(), 2);
+        });
+        // Ctrl-click toggles rows; checkbox clicks only change commit inclusion.
+        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
+            1
+        );
+        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        click(cx, "git-select-new file.txt");
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
+            2
+        );
+        let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
+        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
+            2
+        );
+        menu_action(cx, "移出暂存区选中 (1)");
+        wait_git(cx, &app);
+        assert!(cx.update(|_, cx| {
+            app.read(cx)
+                .git
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .files
+                .iter()
+                .find(|file| file.path == "src/main.rs")
+                .unwrap()
+                .unstaged()
+        }));
+        mouse_row(
+            cx,
+            "git-change-file-new file.txt",
+            MouseButton::Right,
+            false,
+        );
+        menu_action(cx, "暂存选中文件 (2)");
+        wait_git(cx, &app);
+        cx.update(|_, cx| {
+            let a = app.read(cx);
+            assert_eq!(a.git.snapshot.as_ref().unwrap().staged_count(), 2);
+            assert_eq!(a.git.selected_files[&repo.0], checked);
+        });
+        // Right-clicking another row replaces the selection.
+        mouse_row(cx, "git-change-file-other.txt", MouseButton::Right, false);
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].clone()),
+            std::collections::HashSet::from(["other.txt".to_owned()])
+        );
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        click(cx, "git-change-file-src/main.rs");
+        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        click(cx, "git-delete-files");
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
+        assert!(cx.debug_bounds("git-delete-target-new file.txt").is_none());
+        assert!(repo.0.join("src/main.rs").exists());
+        menu_action(cx, "取消");
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(repo.0.join("src/main.rs").exists());
+        assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        let target = cx.update(|_, cx| app.read(cx).git.snapshot.as_ref().unwrap().target.clone());
+        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        click(cx, "git-delete-files");
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
+        assert!(cx.debug_bounds("git-delete-target-new file.txt").is_some());
+        assert!(cx.debug_bounds("git-delete-target-other.txt").is_none());
+        assert!(repo.0.join("src/main.rs").exists());
+        assert!(repo.0.join("new file.txt").exists());
+        assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+        menu_action(cx, "删除文件");
+        wait_git(cx, &app);
+        assert!(!repo.0.join("src/main.rs").exists());
+        assert!(!repo.0.join("new file.txt").exists());
+        assert!(repo.0.join("other.txt").exists());
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.snapshot.as_ref().unwrap().target.clone()),
+            target
+        );
+    }
+
+    #[gpui_kit::test]
     fn commit_panel_refreshes_on_open_and_every_ten_minutes(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
         let (app, cx) = commit_panel(cx, &repo);
+        // Loading replaces cached rows as well as the initial empty state.
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.git.probe = Some(git::GitProbe::test_pending(repo.0.clone()));
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-status-skeleton").is_some());
+        assert!(cx.debug_bounds("git-change-file-src/main.rs").is_none());
+        let snapshot = cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.git.probe = None;
+                let snapshot = a.git.snapshot.take();
+                cx.notify();
+                snapshot
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-status-skeleton").is_some());
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.git.snapshot = snapshot;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-status-skeleton").is_none());
         cx.update(|_, cx| {
             app.update(cx, |a, cx| {
                 assert!(a.git.snapshot.is_some());

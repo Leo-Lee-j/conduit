@@ -362,6 +362,33 @@ pub(super) fn terminal_selection_colors(theme: &Theme, palette: Palette) -> (u32
     (readable(palette.text, &[background]), background)
 }
 
+/// File selection needs a solid fill that stays distinct from ordinary hover.
+pub(super) fn git_row_selected_palette() -> Palette {
+    let mut palette = palette();
+    let tint = blend(palette.focus, palette.sidebar_bg, 0.65);
+    let background = (0..=20)
+        .map(|step| blend(palette.text, tint, step as f32 / 20.))
+        .find(|background| {
+            contrast(*background, palette.sidebar_bg) >= 2.2
+                && contrast(*background, palette.surface_hover) >= 1.6
+        })
+        .unwrap_or(palette.text);
+    palette.highlight_bg = background;
+    for color in [
+        &mut palette.text,
+        &mut palette.muted,
+        &mut palette.faint,
+        &mut palette.activity_running,
+        &mut palette.highlight_text,
+        &mut palette.git_added_text,
+        &mut palette.git_modified_text,
+        &mut palette.git_deleted_text,
+    ] {
+        *color = readable(*color, &[background]);
+    }
+    palette
+}
+
 fn contrast(a: u32, b: u32) -> f32 {
     let luminance = |color: u32| {
         let channel = |shift: u32| {
