@@ -175,7 +175,13 @@ impl WorkspaceSearch {
                 .workspaces
                 .iter()
                 .filter(|w| scope.as_ref().is_none_or(|scope| scope == &w.path))
-                .cloned()
+                .map(|workspace| {
+                    let mut snapshot = workspace.clone();
+                    snapshot
+                        .sessions
+                        .retain(|s| app.session_in_mode_history(s.id));
+                    snapshot
+                })
                 .collect::<Vec<_>>()
         }) else {
             return;
@@ -268,13 +274,14 @@ impl WorkspaceSearch {
                 }
                 let _ = this.app.update(cx, |app, _| {
                     sessions.retain(|hit| {
-                        app.session(hit.session).is_some_and(|session| {
-                            !session.is_subagent
-                                && versions.get(&hit.session).map_or(
-                                    session.title == hit.title || session.title.is_empty(),
-                                    |version| version.matches(session),
-                                )
-                        })
+                        app.session_in_mode_history(hit.session)
+                            && app.session(hit.session).is_some_and(|session| {
+                                !session.is_subagent
+                                    && versions.get(&hit.session).map_or(
+                                        session.title == hit.title || session.title.is_empty(),
+                                        |version| version.matches(session),
+                                    )
+                            })
                     });
                     files.retain(|item| match item {
                         ResultItem::File { key, .. } => {

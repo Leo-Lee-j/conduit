@@ -9,6 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [使用指南](usage.md) | 配置、对话、快捷键、文件、Git、终端与更新 |
+| [Design 模式](design-mode.md) | 原型预览、设计快照和 Coding 交接 |
 | [项目工具](project-tools.md) | 任务与 worktree、模板与交接、PR/CI、用量、自动任务、检查点及产物 |
 | [运行配置](run-configurations.md) | 项目探测、命令、参数、启动、停止和终端输出 |
 | [设置与 AI 工作流](settings.md) | CLI、模型服务、Skills、MCP 和保存边界 |

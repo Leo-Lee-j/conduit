@@ -130,6 +130,7 @@ impl WorkspaceRows {
 #[derive(PartialEq, Eq)]
 pub(super) struct Inputs {
     workspaces: Vec<(PathBuf, usize)>,
+    design_sessions: HashSet<u64>,
     expanded: HashSet<usize>,
     collapsed: HashSet<PathBuf>,
     expanded_projects: HashSet<PathBuf>,
@@ -176,6 +177,13 @@ impl Inputs {
         };
         Self {
             keyboard_row: app.sidebar.keyboard_row.clone(),
+            design_sessions: app
+                .store
+                .design
+                .projects
+                .iter()
+                .flat_map(|p| p.conversations())
+                .collect(),
             workspaces: app
                 .store
                 .workspaces
@@ -218,6 +226,7 @@ impl Inputs {
     }
     fn same_rows(&self, other: &Self) -> bool {
         self.workspaces == other.workspaces
+            && self.design_sessions == other.design_sessions
             && self.expanded == other.expanded
             && self.collapsed == other.collapsed
             && self.expanded_projects == other.expanded_projects
@@ -519,8 +528,11 @@ impl SidebarState {
                             && !inputs.auto_expanded.contains(*path)
                             && !group
                                 .summaries
-                                .values()
-                                .filter(|s| !s.is_subagent)
+                                .iter()
+                                .filter(|(id, s)| {
+                                    !s.is_subagent && !inputs.design_sessions.contains(*id)
+                                })
+                                .map(|(_, s)| s)
                                 .any(|s| {
                                     s.running
                                         || (s.activity > 0
@@ -552,7 +564,14 @@ impl SidebarState {
                         return std::cmp::Reverse((pinned, false, 0));
                     }
                     let summaries = &self.groups[&workspace.path].summaries;
-                    let visible = || summaries.values().filter(|s| !s.is_subagent);
+                    let visible = || {
+                        summaries
+                            .iter()
+                            .filter(|(id, s)| {
+                                !s.is_subagent && !inputs.design_sessions.contains(*id)
+                            })
+                            .map(|(_, s)| s)
+                    };
                     let running = visible().any(|s| s.running);
                     let activity = visible().map(|s| s.activity).max().unwrap_or(0);
                     std::cmp::Reverse((false, running, activity))
@@ -578,7 +597,8 @@ impl SidebarState {
                     .iter()
                     .copied()
                     .filter(|id| {
-                        !group.summaries[id].is_subagent
+                        !inputs.design_sessions.contains(id)
+                            && !group.summaries[id].is_subagent
                             && (inputs.show_archived || !group.summaries[id].archived)
                             && (inputs.query.is_empty()
                                 || (search.result_query == inputs.query
@@ -593,10 +613,7 @@ impl SidebarState {
                 rows.push(Row::Workspace {
                     path: path.clone(),
                     count: total,
-                    last: filtered
-                        .first()
-                        .copied()
-                        .or_else(|| workspace.visible_sessions().next().map(|s| s.id)),
+                    last: filtered.first().copied(),
                 });
                 if inputs.collapsed.contains(path) || self.auto_collapsed.contains(path) {
                     continue;
@@ -639,7 +656,9 @@ impl SidebarState {
                 .chain(inputs.runs.iter().map(|id| (id, true)))
             {
                 if let Some((index, row)) = control.locate(&store.workspaces, id) {
-                    if store.workspaces[index].sessions[row].is_subagent {
+                    if inputs.design_sessions.contains(&id)
+                        || store.workspaces[index].sessions[row].is_subagent
+                    {
                         continue;
                     }
                     let entry = attention
@@ -931,7 +950,7 @@ mod tests {
                     ],
                     ..Default::default()
                 };
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = false;
                 app.startup = None;
                 app.store.ui.auto_sort_workspaces = false;
@@ -1045,7 +1064,7 @@ mod tests {
                     ],
                     ..Default::default()
                 };
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = false;
                 app.startup = None;
                 app.selected_workspace = None;

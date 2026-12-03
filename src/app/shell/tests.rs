@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
+mod chat_layout;
 mod split;
 mod sticky;
 
@@ -59,7 +60,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<ConduitApp>, &mut VisualTestConte
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.writable = false;
             app.startup = None;
             app.selected_workspace = Some(0);

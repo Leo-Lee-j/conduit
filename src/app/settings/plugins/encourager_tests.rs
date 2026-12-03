@@ -64,7 +64,7 @@ fn sample_store(configured: bool) -> Store {
 fn create_app(window: &mut Window, cx: &mut App, configured: bool) -> Entity<ConduitApp> {
     cx.new(|cx| {
         let mut app =
-            ConduitApp::with_store(window, cx, Ok(sample_store(configured)), false, false);
+            ConduitApp::coding_fixture(window, cx, Ok(sample_store(configured)), false, false);
         // with_store imports cc-switch; keep this fixture independent of local accounts.
         app.store.providers = sample_store(configured).providers;
         app.ccs = Default::default();

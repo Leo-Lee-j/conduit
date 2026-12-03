@@ -19,8 +19,13 @@ fn enabling_desktop_pet_during_host_update_does_not_reenter_host(cx: &mut TestAp
     let output = app_slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app =
-                crate::app::ConduitApp::with_store(window, cx, Ok(pet_store(false)), false, false);
+            let mut app = crate::app::ConduitApp::coding_fixture(
+                window,
+                cx,
+                Ok(pet_store(false)),
+                false,
+                false,
+            );
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
             app
         });
@@ -47,8 +52,13 @@ fn restoring_desktop_pet_during_host_update_does_not_reenter_host(cx: &mut TestA
     let output = app_slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app =
-                crate::app::ConduitApp::with_store(window, cx, Ok(pet_store(true)), false, false);
+            let mut app = crate::app::ConduitApp::coding_fixture(
+                window,
+                cx,
+                Ok(pet_store(true)),
+                false,
+                false,
+            );
             app.writable = false;
             app
         });
@@ -215,7 +225,7 @@ fn error_retry_keeps_partial_output_when_context_validation_fails(cx: &mut TestA
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
             app.retry_error(2, window, cx);
@@ -270,7 +280,7 @@ fn error_retry_clears_cards_before_repeated_failures_and_preserves_output(cx: &m
                 },
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.store.ui.auto_rename = false;
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
@@ -364,7 +374,7 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = super::ConduitApp::with_store(
+            let mut app = super::ConduitApp::coding_fixture(
                 window,
                 cx,
                 Ok(crate::store::Store::default()),
@@ -561,7 +571,7 @@ fn opencode_session_permissions_respect_defaults_and_composer_selection(cx: &mut
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.selected_session = None;
             app.new_session_provider = Provider::OpenCode;
             app.set_session_permission(PermissionLevel::FullAccess, window, cx);
@@ -622,7 +632,7 @@ fn model_picker_switches_engine_and_applies_the_full_route_to_a_new_session(
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.new_session_provider = Provider::Claude;
             app.store.providers = vec![ModelProvider {
                 id: "codex-fixture".into(),
@@ -749,7 +759,7 @@ fn opencode_model_picker_uses_session_catalog_and_saves_native_effort(cx: &mut T
                 {"id":"effort","options":[{"value":"minimal","name":"Minimal"},{"value":"max","name":"Max"},{"value":"default","name":"Default"}]}
             ]);
             let store = Store { workspaces:vec![Workspace {path:std::env::temp_dir().join("conduit-opencode-picker-ui"),sessions:vec![session]}], ..Default::default() };
-            let mut app = super::ConduitApp::with_store(window,cx,Ok(store),false,false);
+            let mut app = super::ConduitApp::coding_fixture(window,cx,Ok(store),false,false);
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
             app.new_session_provider = Provider::OpenCode;
@@ -900,6 +910,7 @@ fn concurrent_sessions_isolate_events_approvals_cancellation_and_history(cx: &mu
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app = super::ConduitApp::new(window, cx, false, false);
+            app.design_ui.mode = super::design_mode::WorkMode::Coding;
             app.store = Store {
                 workspaces: vec![
                     Workspace {
@@ -1217,6 +1228,7 @@ fn platform_file_drop_becomes_a_reference_in_the_composer(cx: &mut TestAppContex
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app = super::ConduitApp::new(window, cx, false, false);
+            app.design_ui.mode = super::design_mode::WorkMode::Coding;
             app.store = Store {
                 workspaces: vec![Workspace {
                     path: workspace.clone(),
@@ -1312,6 +1324,7 @@ fn attaching_a_file_outside_the_workspace_uses_an_absolute_mention(cx: &mut Test
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app = super::ConduitApp::new(window, cx, false, false);
+            app.design_ui.mode = super::design_mode::WorkMode::Coding;
             app.store = Store {
                 workspaces: vec![Workspace {
                     path: workspace.clone(),
@@ -1413,6 +1426,7 @@ fn composer_files_paste_drafts_removal_and_failed_send(cx: &mut TestAppContext) 
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app = super::ConduitApp::new(window, cx, false, false);
+            app.design_ui.mode = super::design_mode::WorkMode::Coding;
             app.store = Store {
                 workspaces: vec![Workspace {
                     path: root.clone(),
@@ -1634,7 +1648,8 @@ fn clipboard_images_are_collected_after_the_last_draft_or_history_reference(
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
-        let app = cx.new(|cx| super::ConduitApp::with_store(window, cx, Ok(store), false, false));
+        let app =
+            cx.new(|cx| super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false));
         *output.borrow_mut() = Some(app.clone());
         gpui_kit::component::Root::new(app, window, cx)
     });
@@ -1746,7 +1761,7 @@ fn commit_generation_recovers_from_transient_errors_and_preserves_edited_drafts(
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.writable = false;
             app.selected_workspace = Some(0);
             app.ensure_commit_draft(window, cx);
@@ -1854,7 +1869,7 @@ mod history_and_search {
                     }],
                     ..Default::default()
                 };
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = false;
                 app
             });
@@ -2091,7 +2106,7 @@ fn qoder_picker_persists_session_catalog_and_resets_effort_when_model_changes(
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window,cx,Ok(store),false,false);
+            let mut app = super::ConduitApp::coding_fixture(window,cx,Ok(store),false,false);
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
             app.new_session_provider = Provider::Qoder;
@@ -2186,7 +2201,7 @@ fn gemini_picker_switches_imported_services_and_preserves_native_context(cx: &mu
                 }],
                 ..Default::default()
             };
-            let mut app = super::ConduitApp::with_store(window,cx,Ok(store),false,false);
+            let mut app = super::ConduitApp::coding_fixture(window,cx,Ok(store),false,false);
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
             app.new_session_provider = Provider::Gemini;
@@ -2486,7 +2501,7 @@ fn restarted_history_restores_its_engine_provider_model_and_runtime_route(cx: &m
             let path = Store::path();
             store.save_to(&path).unwrap();
             let restored = Store::load_from(&path).unwrap();
-            let mut app = super::ConduitApp::with_store(window, cx, Ok(restored), false, false);
+            let mut app = super::ConduitApp::coding_fixture(window, cx, Ok(restored), false, false);
             app.startup = None;
             app.writable = false;
             assert_eq!(app.selected_session, Some(1));

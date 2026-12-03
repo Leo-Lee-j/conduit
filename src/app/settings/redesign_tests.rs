@@ -26,7 +26,7 @@ fn fixture(cx: &mut TestAppContext, store: Store) -> (Entity<ConduitApp>, &mut V
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.writable = false;
             // Browsing this fixture must not discover installed CLIs or services.

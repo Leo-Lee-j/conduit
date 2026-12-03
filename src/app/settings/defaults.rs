@@ -363,7 +363,7 @@ mod tests {
                         model: Some("configured-model".into()),
                     },
                 );
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.persistence = crate::persistence::Persistence::new(test_state);
                 app.writable = true;
                 let id = app.create_session(0, Provider::Codex, cx).unwrap();

@@ -331,15 +331,22 @@ impl ConduitApp {
         })
     }
     pub(super) fn session_is_visible(&self, id: u64) -> bool {
-        !self.settings_ui.open
-            && ((self.reference_chat() == Some(id) && self.reference_pane_visible())
-                || (self.selected_session == Some(id)
-                    && !self.viewing_subagent()
-                    && self.active_file.is_none()
-                    && self.active_diff.is_none()
-                    && self.main_pane_visible()
-                    && !self.content_overlay_open()
-                    && !self.branch_navigation_open()))
+        if self.settings_ui.open {
+            return false;
+        }
+        match self.design_ui.mode {
+            design_mode::WorkMode::Home => return false,
+            design_mode::WorkMode::Design => return self.design_chat_is_visible(id),
+            design_mode::WorkMode::Coding => {}
+        }
+        (self.reference_chat() == Some(id) && self.reference_pane_visible())
+            || (self.selected_session == Some(id)
+                && !self.viewing_subagent()
+                && self.active_file.is_none()
+                && self.active_diff.is_none()
+                && self.main_pane_visible()
+                && !self.content_overlay_open()
+                && !self.branch_navigation_open())
     }
     pub(super) fn session_is_notification_visible(&self, id: u64) -> bool {
         self.session_is_visible(id) && (!self.store.ui.system_notifications || self.window_active)
@@ -966,44 +973,29 @@ impl ConduitApp {
                     if self.settings_ui.open {
                         self.close_settings(window, cx);
                     }
-                    self.switch(index, Some(session), window, cx);
-                    true
+                    if self.design_ui.mode == design_mode::WorkMode::Coding {
+                        self.switch(index, Some(session), window, cx);
+                        true
+                    } else {
+                        self.open_activity_session(session, window, cx)
+                    }
                 } else {
                     false
                 }
             }
-            Some(Target::ArchivedSessions(path)) => {
-                if let Some(index) = self
-                    .store
-                    .workspaces
-                    .iter()
-                    .position(|workspace| workspace.path == path)
-                {
-                    window.close_all_dialogs(cx);
-                    if self.settings_ui.open {
-                        self.close_settings(window, cx);
-                    }
-                    self.show_archived = true;
-                    self.collapsed_workspaces.remove(&path);
-                    self.switch(index, None, window, cx);
-                    true
-                } else {
-                    false
+            Some(Target::ArchivedSessions(ref path) | Target::Workspace(ref path)) => {
+                window.close_all_dialogs(cx);
+                if self.settings_ui.open {
+                    self.close_settings(window, cx);
                 }
-            }
-            Some(Target::Workspace(path)) => {
-                if let Some(index) = self
-                    .store
-                    .workspaces
-                    .iter()
-                    .position(|workspace| workspace.path == path)
-                {
-                    window.close_all_dialogs(cx);
-                    if self.settings_ui.open {
-                        self.close_settings(window, cx);
+                if self.open_notification_workspace(path, window, cx) {
+                    if matches!(target, Some(Target::ArchivedSessions(_))) {
+                        self.show_archived = true;
+                        self.collapsed_workspaces.remove(path);
+                        self.refresh_sidebar();
+                    } else {
+                        self.show_git_navigation(cx);
                     }
-                    self.switch(index, None, window, cx);
-                    self.show_git_navigation(cx);
                     true
                 } else {
                     false

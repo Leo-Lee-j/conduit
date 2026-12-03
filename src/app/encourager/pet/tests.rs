@@ -13,7 +13,7 @@ fn fixture(
     let (_, host) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app =
-                super::ConduitApp::with_store(window, cx, Ok(pet_store(false)), false, false);
+                super::ConduitApp::coding_fixture(window, cx, Ok(pet_store(false)), false, false);
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
             app.store.providers.clear();
             app
@@ -57,7 +57,7 @@ fn desktop_pet_is_transparent_and_clicks_think_before_feedback(cx: &mut TestAppC
     let (_, host) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             let mut app =
-                super::ConduitApp::with_store(window, cx, Ok(pet_store(false)), false, false);
+                super::ConduitApp::coding_fixture(window, cx, Ok(pet_store(false)), false, false);
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
             app.store.providers.clear();
             app
@@ -428,7 +428,7 @@ fn desktop_pet_pixel_native_snapshots() {
                             store.ui.encourager.pet_position =
                                 Some(crate::store::EncouragerPetPosition { x: 400, y: 400 });
                             let mut app =
-                                ConduitApp::with_store(window, cx, Ok(store), false, false);
+                                ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                             app.persistence =
                                 crate::persistence::Persistence::with_writer(|_| Ok(()));
                             app.store.providers.clear();

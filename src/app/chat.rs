@@ -51,6 +51,56 @@ pub(super) const CHAT_CARD_INSET_X: f32 = 12.;
 pub(super) const CHAT_CARD_INSET_Y: f32 = 8.;
 pub(super) const CHAT_BLOCK_GAP: f32 = 12.;
 
+/// Presentation only. Both layouts use the same editor, runtime and transcript rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ChatLayout {
+    Coding,
+    Design,
+}
+
+impl ChatLayout {
+    pub(in crate::app) fn gutter(self) -> f32 {
+        match self {
+            Self::Coding => CHAT_CONTENT_GUTTER,
+            Self::Design => 12.,
+        }
+    }
+
+    pub(in crate::app) fn block_gap(self) -> f32 {
+        match self {
+            Self::Coding => CHAT_BLOCK_GAP,
+            Self::Design => 6.,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) struct MessageRow {
+    session_id: u64,
+    index: usize,
+    group: Option<rows::Group>,
+    last: bool,
+    layout: ChatLayout,
+}
+
+impl MessageRow {
+    pub(in crate::app) fn at(
+        session_id: u64,
+        rows: &rows::Rows,
+        row: usize,
+        layout: ChatLayout,
+    ) -> Self {
+        let index = rows.message(row);
+        Self {
+            session_id,
+            index,
+            group: rows.group(index),
+            last: row + 1 == rows.rows.len(),
+            layout,
+        }
+    }
+}
+
 const ACTIVITY_ROW_HEIGHT: f32 = 28.;
 const ACTIVITY_ROW_INSET: f32 = 0.;
 const ACTIVITY_MARKER_SIZE: f32 = 14.;
@@ -820,15 +870,18 @@ impl ConduitApp {
         .into_any_element()
     }
 
-    pub(super) fn render_collapsed_tool_group(
+    fn render_collapsed_tool_group(
         &self,
-        session_id: u64,
+        row: MessageRow,
         start: usize,
         end: usize,
         group_key: String,
         footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let MessageRow {
+            session_id, layout, ..
+        } = row;
         let motion_generation = self
             .tool_group_motion_generation
             .get(&(session_id, group_key.clone()))
@@ -836,8 +889,8 @@ impl ConduitApp {
             .filter(|(_, started)| started.elapsed() < Duration::from_millis(140));
         let row = div()
             .w_full()
-            .px(px(CHAT_CONTENT_GUTTER))
-            .pb(px(CHAT_BLOCK_GAP))
+            .px(px(layout.gutter()))
+            .pb(px(layout.block_gap()))
             .child(
                 v_flex()
                     .id(SharedString::from(format!(
@@ -1213,6 +1266,7 @@ impl ConduitApp {
     pub(super) fn render_message(
         &mut self,
         row: usize,
+        layout: ChatLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (
@@ -1225,10 +1279,7 @@ impl ConduitApp {
             || (div().into_any_element(), None),
             |session| {
                 self.render_session_message(
-                    session,
-                    index,
-                    self.chat_rows.group(index),
-                    row + 1 == self.chat_rows.rows.len(),
+                    MessageRow::at(session, &self.chat_rows, row, layout),
                     window,
                     cx,
                 )
@@ -1246,16 +1297,16 @@ impl ConduitApp {
 
     pub(in crate::app) fn render_session_message(
         &mut self,
-        session_id: u64,
-        index: usize,
-        group: Option<rows::Group>,
-        last_row: bool,
+        row: MessageRow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (
         AnyElement,
         Option<Entity<gpui_kit::base::text::TextViewState>>,
     ) {
+        let MessageRow {
+            session_id, index, ..
+        } = row;
         // Keep the Markdown state in the row's namespace even when it is only
         // measured as overdraw. Scroll layout can then wait for the parser
         // instead of treating a long reply's empty first frame as its height.
@@ -1285,23 +1336,28 @@ impl ConduitApp {
         });
         // Use the display row, not the last raw message: empty placeholders and
         // collapsed tool groups must not hide or duplicate the live footer.
-        let footer = last_row
+        let footer = row
+            .last
             .then(|| self.turn_activity_footer(session_id))
             .flatten();
-        let element =
-            self.render_message_content(session_id, index, group, markdown.as_ref(), footer, cx);
+        let element = self.render_message_content(row, markdown.as_ref(), footer, cx);
         (element, markdown)
     }
 
     fn render_message_content(
         &mut self,
-        session_id: u64,
-        index: usize,
-        group: Option<rows::Group>,
+        row: MessageRow,
         markdown: Option<&Entity<gpui_kit::base::text::TextViewState>>,
         footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let MessageRow {
+            session_id,
+            index,
+            group,
+            layout,
+            ..
+        } = row;
         let Some(session) = self
             .store
             .workspaces
@@ -1339,7 +1395,7 @@ impl ConduitApp {
                 return div().h(px(0.)).into_any_element();
             }
             return self.render_collapsed_tool_group(
-                session_id,
+                row,
                 start,
                 end,
                 session.messages[start].key.clone(),
@@ -2272,20 +2328,20 @@ impl ConduitApp {
             .as_ref()
             .is_some_and(|(id, key, _)| *id == session_id && key == &item.key);
         let compact_activity = is_compact_tool(item);
-        // One rhythm for the whole transcript: 12px between blocks, dense inside
+        // Follow the column spacing between blocks and keep rows dense inside
         // an expanded tool group. `activity_container` already contributes 2px.
         let row = div()
             .debug_selector(move || format!("message-row-{index}"))
             .w_full()
-            .px(px(CHAT_CONTENT_GUTTER))
+            .px(px(layout.gutter()))
             .when(compact_activity, |row| {
                 row.pb(if tool_group.is_some_and(|(_, end)| index + 1 < end) {
                     px(0.)
                 } else {
-                    px(10.)
+                    px(layout.block_gap() - 2.)
                 })
             })
-            .when(!compact_activity, |row| row.pb(px(CHAT_BLOCK_GAP)))
+            .when(!compact_activity, |row| row.pb(px(layout.block_gap())))
             .child(
                 v_flex()
                     .id(SharedString::from(format!(

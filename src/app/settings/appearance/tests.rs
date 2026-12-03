@@ -122,7 +122,7 @@ fn theme_selection_preserves_mode_fonts_drafts_and_restores_saved_choices(cx: &m
     let saved = cx.update(|_, cx| serde_json::to_vec(&app.read(cx).store).unwrap());
     cx.update(|window, cx| {
         let restored = cx.new(|cx| {
-            ConduitApp::with_store(
+            ConduitApp::coding_fixture(
                 window,
                 cx,
                 Ok(serde_json::from_slice(&saved).unwrap()),
@@ -137,7 +137,7 @@ fn theme_selection_preserves_mode_fonts_drafts_and_restores_saved_choices(cx: &m
         let mut store: Store = serde_json::from_slice(&saved).unwrap();
         store.ui.light_theme = "removed theme".into();
         store.ui.dark_theme = "Ayu Light".into();
-        let fallback = cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store), false, false));
+        let fallback = cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(store), false, false));
         assert_eq!(fallback.read(cx).store.ui.light_theme, "Conduit Light");
         assert_eq!(fallback.read(cx).store.ui.dark_theme, "Conduit Dark");
         assert_eq!(Theme::global(cx).theme_name().as_ref(), "Conduit Light");

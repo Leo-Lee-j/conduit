@@ -13,6 +13,8 @@ replaces the registry package through `[patch.crates-io]`.
   and a resize drops them so the next path batch creates them at the new size.
   At 2560x1392 the two textures take about 68 MiB of GPU memory, which an
   integrated GPU counts as process private memory. Rendered output is unchanged.
+- `src/directx_renderer.rs`: place the DirectComposition target below native child
+  windows so the Design canvas WebView2 is visible within the GPUI window.
 - `src/platform.rs`: Explorer reveal initializes and balances COM on the calling
   worker thread (while respecting an existing apartment), selects a single
   absolute shell item, frees its PIDL, and falls back to opening the parent even

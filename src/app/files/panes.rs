@@ -225,9 +225,10 @@ impl ConduitApp {
         else {
             return;
         };
-        if self
-            .session(id)
-            .is_none_or(|session| session.archived || session.is_subagent)
+        if !self.session_in_mode_history(id)
+            || self
+                .session(id)
+                .is_none_or(|session| session.archived || session.is_subagent)
             || self.pending_new_session(id)
         {
             return;
@@ -241,6 +242,7 @@ impl ConduitApp {
         if self.selected_session == Some(id) {
             let eligible = |other: u64| {
                 other != id
+                    && self.session_in_mode_history(other)
                     && self.document_pane(DocumentTab::Chat(other)) == Pane::Main
                     && !self.pending_new_session(other)
                     && self
@@ -296,6 +298,10 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.design_pending_session(id) || !self.session_in_mode_history(id) {
+            cx.notify();
+            return;
+        }
         if !self.open_tabs.contains(&DocumentTab::Chat(id)) {
             return;
         }

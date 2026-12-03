@@ -76,10 +76,8 @@ pub(super) fn highlighted_text(text: &str, query: &str, size: f32, color: u32) -
 
 impl ConduitApp {
     pub(super) fn open_recent_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sessions: Vec<_> = self
-            .store
-            .ui
-            .recent_sessions
+        let recent = self.mode_recent_sessions();
+        let sessions: Vec<_> = recent
             .iter()
             .filter_map(|id| {
                 self.store

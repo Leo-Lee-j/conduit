@@ -12,7 +12,8 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<ConduitApp>, &mut VisualTestConte
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(Store::default()), false, false);
+            let mut app =
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false);
             app.startup = None;
             app.writable = false;
             app.connection_settings.syncing = true;
@@ -74,7 +75,7 @@ fn settings_workspace_native_snapshots() {
                             {"id":"visual-secondary", "name":"测试环境", "engine":"Claude", "base_url":"https://staging.example.invalid/anthropic", "api_key_env":"DEMO_KEY", "models":["evaluation-model"]}
                         ])).unwrap();
                         let app = cx.new(|cx| {
-                            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                             app.startup = None;
                             app.writable = true;
                             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
@@ -726,6 +727,7 @@ fn settings_cli_updates_only_wait_for_the_target_engine(cx: &mut TestAppContext)
                     provider,
                     executable: std::env::current_exe().unwrap().join("missing-cli.exe"),
                     cwd: std::env::temp_dir(),
+                    additional_directories: Vec::new(),
                     prompt: "fixture".into(),
                     native_id: None,
                     model: None,

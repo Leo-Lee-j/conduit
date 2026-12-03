@@ -445,7 +445,7 @@ fn fixture(
                     },
                 ];
             }
-            ConduitApp::with_store(window, cx, Ok(store), false, false)
+            ConduitApp::coding_fixture(window, cx, Ok(store), false, false)
         });
         *output.borrow_mut() = Some(app.clone());
         Root::new(app, window, cx)

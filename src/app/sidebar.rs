@@ -638,7 +638,10 @@ impl ConduitApp {
                     }
                     cache::Row::Loading(_) => {
                         let workspace = &self.store.workspaces[index];
-                        let loaded = workspace.visible_sessions().count();
+                        let loaded = workspace
+                            .visible_sessions()
+                            .filter(|s| self.session_in_mode_history(s.id))
+                            .count();
                         h_flex()
                             .h(px(ROW_HEIGHT))
                             .flex_shrink_0()
@@ -1126,11 +1129,12 @@ impl ConduitApp {
             .into_any_element()
     }
 
-    fn sidebar_active_tasks(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn sidebar_active_tasks(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut tasks: Vec<_> = self
             .session_control
             .runs
             .iter()
+            .filter(|(id, _)| self.session_in_mode_history(**id))
             .filter_map(|(id, run)| {
                 self.session(*id)?;
                 Some((*id, run.turn_started, TaskState::new(run)))
@@ -1144,7 +1148,9 @@ impl ConduitApp {
             .session_control
             .unread_completed
             .iter()
-            .filter(|id| !self.session_control.runs.contains_key(*id))
+            .filter(|id| {
+                self.session_in_mode_history(**id) && !self.session_control.runs.contains_key(*id)
+            })
             .filter_map(|id| Some((*id, self.session(*id)?.last_activity_at())))
             .collect();
         unread.sort_unstable_by(|(a_id, a_activity), (b_id, b_activity)| {
@@ -1236,7 +1242,8 @@ impl ConduitApp {
                 single_line_title(&session.title)
             };
             let age = session_age_label(session.last_activity_at());
-            let active = self.selected_session == Some(id);
+            let active = self.design_ui.mode == design_mode::WorkMode::Coding
+                && self.selected_session == Some(id);
             list = list.child(
                 Button::new(("workspace-active-task", id))
                     .debug_selector(move || format!("workspace-active-task-{id}"))
@@ -1326,7 +1333,11 @@ impl ConduitApp {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.switch_sidebar_session(id, window, cx)
+                        if this.design_ui.mode == design_mode::WorkMode::Home {
+                            this.open_activity_session(id, window, cx);
+                        } else {
+                            this.switch_sidebar_session(id, window, cx);
+                        }
                     }))
                     .map(|button| {
                         div()

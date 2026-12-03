@@ -136,11 +136,12 @@ impl Wheel {
         &mut self,
         scroll: &ListState,
         app: &WeakEntity<ConduitApp>,
-        source: &TimelineSource,
+        rows: &TimelineRows,
         bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let source = &rows.source;
         if let Some(app) = app.upgrade() {
             self.sync(app.read(cx), source);
             // Top alignment resolves the final visible anchor during list layout.
@@ -161,7 +162,7 @@ impl Wheel {
         let mut top = pending.target;
         let mut waiting = false;
         while top.offset_in_item < px(0.) && top.item_ix > 0 {
-            let Some(height) = measure(app, source, top.item_ix - 1, bounds.size.width, window, cx)
+            let Some(height) = measure(app, rows, top.item_ix - 1, bounds.size.width, window, cx)
             else {
                 waiting = true;
                 break;
@@ -173,7 +174,7 @@ impl Wheel {
             top.offset_in_item = top.offset_in_item.max(px(0.));
         }
         while !waiting && top.item_ix < scroll.item_count() && top.offset_in_item > px(0.) {
-            let Some(height) = measure(app, source, top.item_ix, bounds.size.width, window, cx)
+            let Some(height) = measure(app, rows, top.item_ix, bounds.size.width, window, cx)
             else {
                 waiting = true;
                 break;
@@ -216,12 +217,13 @@ impl Wheel {
 
 fn measure(
     app: &WeakEntity<ConduitApp>,
-    source: &TimelineSource,
+    rows: &TimelineRows,
     index: usize,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Pixels> {
+    let source = &rows.source;
     let (mut element, markdown, text) = app
         .update(cx, |app, cx| {
             let text = source
@@ -232,7 +234,7 @@ fn measure(
                     matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning)
                         .then(|| chat::message_markdown(item, session.provider).into_owned())
                 });
-            let (element, markdown) = source.render(app, index, window, cx);
+            let (element, markdown) = rows.render(app, index, window, cx);
             (element, markdown, text)
         })
         .ok()?;

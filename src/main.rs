@@ -13,6 +13,7 @@ mod child;
 mod cli;
 mod cli_adapter;
 mod commands;
+mod design;
 mod domain;
 mod engines;
 mod environments;

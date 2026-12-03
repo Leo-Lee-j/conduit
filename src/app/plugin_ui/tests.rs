@@ -58,7 +58,7 @@ pub(super) fn fixture(
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.writable = true;
             app.selected_workspace = (!app.store.workspaces.is_empty()).then_some(0);

@@ -85,36 +85,29 @@ impl State {
     }
 }
 
-impl ConduitApp {
-    pub(super) fn sync_timeline(&self, cx: &mut Context<Self>) {
-        self.sync_chat_timeline(&self.timeline, &TimelineSource::Main, cx);
-    }
-
-    pub(in crate::app) fn sync_chat_timeline(
-        &self,
-        timeline: &Entity<ChatTimeline>,
-        source: &TimelineSource,
-        cx: &mut Context<Self>,
-    ) {
-        let state = State::capture(self, source);
-        // Keep the existing refresh behavior during live runs. Completed transcripts
-        // reuse their layout/paint until a render input changes. GPUI additionally
-        // invalidates cached views on bounds, inherited text style, and refresh.
-        let live = state.live;
-        timeline.update(cx, |timeline, cx| {
-            if live || timeline.render_state.as_ref() != Some(&state) {
-                if timeline.render_state.as_ref().is_some_and(|previous| {
+impl ChatTimeline {
+    pub(super) fn sync(&mut self, app: &ConduitApp, layout: ChatLayout, cx: &mut Context<Self>) {
+        let state = State::capture(app, &self.rows.source);
+        let layout_changed = self.rows.layout != layout;
+        if layout_changed || state.live || self.render_state.as_ref() != Some(&state) {
+            if layout_changed
+                || self.render_state.as_ref().is_some_and(|previous| {
                     previous.typography != state.typography
                         || previous.collapse_reasoning != state.collapse_reasoning
                         || previous.auto_collapse_question_history
                             != state.auto_collapse_question_history
                         || previous.full_width != state.full_width
-                }) {
-                    timeline.scroll.remeasure();
-                }
-                timeline.render_state = Some(state);
-                cx.notify();
+                })
+            {
+                self.scroll.remeasure();
             }
-        });
+            if layout_changed {
+                // Deferred wheel distances were measured with the previous row geometry.
+                *self.wheel.borrow_mut() = scroll::Wheel::default();
+            }
+            self.rows.layout = layout;
+            self.render_state = Some(state);
+            cx.notify();
+        }
     }
 }

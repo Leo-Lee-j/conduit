@@ -172,6 +172,17 @@ impl ConduitApp {
     }
 
     pub(super) fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.design_ui.mode == design_mode::WorkMode::Design
+            && self.composer_is_main()
+            && self
+                .store
+                .design
+                .selected_project
+                .and_then(|id| self.store.design.project(id))
+                .is_some_and(|project| project.design_session.is_none())
+        {
+            return;
+        }
         if self.composer_read_only() {
             return;
         }
@@ -392,7 +403,7 @@ impl ConduitApp {
             )
             .into());
         }
-        let cwd = self
+        let workspace = self
             .store
             .workspaces
             .get(index)
@@ -401,6 +412,7 @@ impl ConduitApp {
             ))?
             .path
             .clone();
+        let cwd = self.design_execution_directory(target, &workspace)?;
         if self
             .git_send_operation(&cwd)
             .is_some_and(|operation| !operation.incoming_fetch && !operation.automatic_stage)
@@ -612,11 +624,13 @@ impl ConduitApp {
             crate::commands::RequestIntent::Command(_) | crate::commands::RequestIntent::Fork(_)
         )
         .then(|| (provider, executable.clone()));
+        let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
             provider,
             executable,
             cwd,
+            additional_directories: Vec::new(),
             prompt,
             native_id,
             model: model.clone(),
@@ -804,6 +818,7 @@ impl ConduitApp {
     }
 
     pub(super) fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_design(window, cx);
         self.prune_composer_editors();
         self.poll_terminals(window, cx);
         self.poll_persistence(cx);

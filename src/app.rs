@@ -67,6 +67,7 @@ mod code_highlight;
 mod commands;
 mod components;
 mod composer;
+pub(crate) mod design_mode;
 mod dock;
 mod encourager;
 mod environments;
@@ -192,6 +193,7 @@ fn workspace_color_rgba(color: gpui_kit::Hsla) -> u32 {
 
 pub struct ConduitApp {
     store: Store,
+    design_ui: design_mode::DesignUi,
     background: background::BackgroundState,
     automation: automation::AutomationUi,
     workflow_panels: BTreeMap<PathBuf, Entity<workflow::WorkflowPanel>>,
@@ -340,6 +342,19 @@ pub struct ConduitApp {
 impl EventEmitter<crate::providers::ProviderCatalogChanged> for ConduitApp {}
 
 impl ConduitApp {
+    /// Existing chat/feature fixtures explicitly start in Coding. Startup and
+    /// lifecycle tests use `with_store` to exercise the production default.
+    #[cfg(all(test, feature = "ui-tests"))]
+    fn coding_fixture(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        loaded: Result<Store, String>,
+        start_in_settings: bool,
+        start_in_git: bool,
+    ) -> Self {
+        Self::with_start_route(window, cx, loaded, start_in_settings, start_in_git, true)
+    }
+
     #[cfg(any(test, feature = "ui-tests"))]
     #[allow(dead_code)] // exercised by the feature-gated UI tests; main loads the store once.
     pub fn new(
@@ -358,6 +373,24 @@ impl ConduitApp {
         loaded: std::result::Result<Store, String>,
         start_in_settings: bool,
         start_in_git: bool,
+    ) -> Self {
+        Self::with_start_route(
+            window,
+            cx,
+            loaded,
+            start_in_settings,
+            start_in_git,
+            start_in_settings || start_in_git,
+        )
+    }
+
+    fn with_start_route(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        loaded: Result<Store, String>,
+        start_in_settings: bool,
+        start_in_git: bool,
+        explicit_route: bool,
     ) -> Self {
         file_preview::init(cx);
         cx.bind_keys([
@@ -614,6 +647,15 @@ impl ConduitApp {
             .iter()
             .flat_map(|w| &w.sessions)
             .map(|s| s.id)
+            // Keep stale project bookmarks from claiming a newly allocated ID.
+            .chain(store.design.projects.iter().flat_map(|p| {
+                p.conversations().chain(
+                    p.implementation
+                        .iter()
+                        .chain(&p.implementation_history)
+                        .map(|b| b.coding_session),
+                )
+            }))
             .max()
             .unwrap_or(0)
             .saturating_add(1);
@@ -622,11 +664,14 @@ impl ConduitApp {
                 .sessions
                 .sort_by_key(|session| std::cmp::Reverse((session.last_activity_at(), session.id)));
         }
-        let selected_workspace = (!store.workspaces.is_empty()).then_some(0);
-        let selected_session = store
-            .workspaces
-            .first()
-            .and_then(|w| w.visible_sessions().find(|session| !session.archived))
+        let selected_workspace = (explicit_route && !store.workspaces.is_empty()).then_some(0);
+        let selected_session = selected_workspace
+            .and_then(|index| store.workspaces.get(index))
+            .and_then(|w| {
+                w.visible_sessions().find(|session| {
+                    !session.archived && store.design.conversation_owner(session.id).is_none()
+                })
+            })
             .map(|s| s.id);
         let pending_permission = store.ui.default_session_permission;
         // Opening history must restore its complete send target. The global
@@ -819,6 +864,7 @@ impl ConduitApp {
         let mut plugins = plugin_ui::PluginUi::new_with_encourager(store.ui.encourager.enabled);
         let _ = plugins.set_run_configs_enabled(store.ui.run_configs_enabled);
         let mut app = Self {
+            design_ui: Default::default(),
             background: background::BackgroundState::new(cx),
             automation: Default::default(),
             workflow_panels: BTreeMap::new(),
@@ -991,7 +1037,8 @@ impl ConduitApp {
         }
         app.refresh_installed_plugins(cx);
         app.sync_plugin_context();
-        app.restore_update_drafts(window, cx);
+        let recovered = app.restore_update_drafts(explicit_route, window, cx);
+        app.finish_mode_startup(explicit_route, recovered, window, cx);
         app.show_installed_changelog(window, cx);
         app.prune_update_cache(cx);
         if start_in_git {
@@ -1037,6 +1084,7 @@ impl ConduitApp {
             return false;
         }
         self.closing = true;
+        self.design_ui.close_preview();
         self.encourager.cancel_request();
         let pet_position_changed = self.close_encourager_pet_window(cx);
         #[cfg(feature = "remote")]

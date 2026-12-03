@@ -44,7 +44,7 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
                 ],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.persistence = crate::persistence::Persistence::new(state.clone());
             app.switch(0, Some(1), window, cx);
             app.input.update(cx, |input, cx| {

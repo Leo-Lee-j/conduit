@@ -6,7 +6,7 @@ use conduit::plugins::{builtins, ids::ViewId};
 use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
 use std::ops::Range;
 
-mod browser;
+pub(super) mod browser;
 mod image_preview;
 mod observations;
 mod panes;
@@ -493,6 +493,11 @@ impl ConduitApp {
             self.open_settings(window, cx);
             return;
         }
+        if let DocumentTab::Chat(id) = tab
+            && self.route_design_conversation(id, window, cx)
+        {
+            return;
+        }
         let overlay = matches!(tab, DocumentTab::Usage(_) | DocumentTab::PullRequest(_));
         let overlay_return = self.content_overlay_return();
         if overlay {
@@ -552,7 +557,9 @@ impl ConduitApp {
                     let session = self.store.workspaces[index]
                         .sessions
                         .iter()
-                        .find(|s| !s.archived && !s.is_subagent)
+                        .find(|s| {
+                            !s.archived && !s.is_subagent && self.session_in_mode_history(s.id)
+                        })
                         .map(|s| s.id);
                     self.switch_context(index, session, false, window, cx);
                     // Navigating a full-page document to another workspace
@@ -579,7 +586,9 @@ impl ConduitApp {
                     let session = self.store.workspaces[index]
                         .sessions
                         .iter()
-                        .find(|s| !s.archived && !s.is_subagent)
+                        .find(|s| {
+                            !s.archived && !s.is_subagent && self.session_in_mode_history(s.id)
+                        })
                         .map(|s| s.id);
                     self.switch_context(index, session, false, window, cx);
                     // Navigating a full-page document to another workspace
@@ -640,24 +649,7 @@ impl ConduitApp {
                 if let Some(index) = index
                     && self.selected_workspace != Some(index)
                 {
-                    let session = self
-                        .open_tabs
-                        .iter()
-                        .rev()
-                        .filter_map(|t| t.chat())
-                        .find(|id| {
-                            self.store.workspaces[index]
-                                .sessions
-                                .iter()
-                                .any(|s| s.id == *id && !s.archived && !s.is_subagent)
-                        })
-                        .or_else(|| {
-                            self.store.workspaces[index]
-                                .sessions
-                                .iter()
-                                .find(|s| !s.archived && !s.is_subagent)
-                                .map(|s| s.id)
-                        });
+                    let session = self.workspace_chat_for_navigation(index);
                     self.switch_context(index, session, false, window, cx);
                 }
                 self.active_file = Some(id);
@@ -684,24 +676,7 @@ impl ConduitApp {
                     return;
                 };
                 if self.selected_workspace != Some(index) {
-                    let session = self
-                        .open_tabs
-                        .iter()
-                        .rev()
-                        .filter_map(|t| t.chat())
-                        .find(|id| {
-                            self.store.workspaces[index]
-                                .sessions
-                                .iter()
-                                .any(|s| s.id == *id && !s.archived && !s.is_subagent)
-                        })
-                        .or_else(|| {
-                            self.store.workspaces[index]
-                                .sessions
-                                .iter()
-                                .find(|s| !s.archived && !s.is_subagent)
-                                .map(|s| s.id)
-                        });
+                    let session = self.workspace_chat_for_navigation(index);
                     self.switch_context(index, session, false, window, cx);
                 }
                 self.active_file = None;
@@ -845,7 +820,8 @@ impl ConduitApp {
             self.active_file = None;
             let sessions = &self.store.workspaces[workspace].sessions;
             let available = |id: &u64| {
-                !tabs.contains(&DocumentTab::Chat(*id))
+                self.session_in_mode_history(*id)
+                    && !tabs.contains(&DocumentTab::Chat(*id))
                     && self.document_pane(DocumentTab::Chat(*id)) == Pane::Main
                     && sessions
                         .iter()
@@ -880,13 +856,10 @@ impl ConduitApp {
         } else if closing_active && !closing_settings {
             self.active_diff = None;
             self.active_file = None;
-            if let Some(next) = self
-                .open_tabs
-                .iter()
-                .rev()
-                .copied()
-                .find(|tab| self.document_pane(*tab) == Pane::Main)
-            {
+            if let Some(next) = self.open_tabs.iter().rev().copied().find(|tab| {
+                self.document_pane(*tab) == Pane::Main
+                    && tab.chat().is_none_or(|id| self.session_in_mode_history(id))
+            }) {
                 self.select_document(next, window, cx);
             } else if let Some(workspace) = self.selected_workspace {
                 self.switch(workspace, None, window, cx);
@@ -898,11 +871,10 @@ impl ConduitApp {
                 .active_document()
                 .filter(|tab| self.open_tabs.contains(tab))
                 .or_else(|| {
-                    self.open_tabs
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|tab| self.document_pane(*tab) == Pane::Main)
+                    self.open_tabs.iter().rev().copied().find(|tab| {
+                        self.document_pane(*tab) == Pane::Main
+                            && tab.chat().is_none_or(|id| self.session_in_mode_history(id))
+                    })
                 });
             if let Some(active) = next {
                 self.select_document(active, window, cx);
@@ -2336,12 +2308,39 @@ impl ConduitApp {
         page.into_any_element()
     }
 
+    /// Prefer a workspace's open chat when navigating back to its documents.
+    fn workspace_chat_for_navigation(&self, index: usize) -> Option<u64> {
+        let workspace = self.store.workspaces.get(index)?;
+        let eligible =
+            |s: &SessionRecord| !s.archived && !s.is_subagent && self.session_in_mode_history(s.id);
+        self.open_tabs
+            .iter()
+            .rev()
+            .filter_map(|t| t.chat())
+            .find(|id| {
+                workspace
+                    .sessions
+                    .iter()
+                    .any(|s| s.id == *id && eligible(s))
+            })
+            .or_else(|| {
+                workspace
+                    .sessions
+                    .iter()
+                    .find(|s| eligible(s))
+                    .map(|s| s.id)
+            })
+    }
+
     fn document_tabs_for(&self, pane: Pane) -> Vec<DocumentTab> {
         let tabs: Vec<_> = self
             .open_tabs
             .iter()
             .copied()
-            .filter(|tab| self.document_pane(*tab) == pane)
+            .filter(|tab| {
+                self.document_pane(*tab) == pane
+                    && tab.chat().is_none_or(|id| self.session_in_mode_history(id))
+            })
             .collect();
         if !self.store.ui.group_tabs {
             return tabs;
@@ -2995,23 +2994,7 @@ impl ConduitApp {
                                 if let Some(i) =
                                     this.store.workspaces.iter().position(|w| w.path == path)
                                 {
-                                    let session = this
-                                        .open_tabs
-                                        .iter()
-                                        .rev()
-                                        .filter_map(|t| t.chat())
-                                        .find(|id| {
-                                            this.store.workspaces[i].sessions.iter().any(|s| {
-                                                s.id == *id && !s.archived && !s.is_subagent
-                                            })
-                                        })
-                                        .or_else(|| {
-                                            this.store.workspaces[i]
-                                                .sessions
-                                                .iter()
-                                                .find(|s| !s.archived && !s.is_subagent)
-                                                .map(|s| s.id)
-                                        });
+                                    let session = this.workspace_chat_for_navigation(i);
                                     let navigation = this.plugins.selected().clone();
                                     if let Some(id) = session {
                                         this.select_document(DocumentTab::Chat(id), window, cx);
@@ -3499,7 +3482,7 @@ mod tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.startup = None;
                 app.selected_workspace = Some(0);
                 app.selected_session = Some(1);
@@ -3614,7 +3597,7 @@ mod tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.startup = None;
                 app.selected_workspace = Some(0);
                 app.selected_session = Some(1);
@@ -3742,7 +3725,7 @@ mod tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = false;
                 app.startup = None;
                 app.selected_workspace = Some(0);
@@ -4061,7 +4044,8 @@ mod git_navigation_tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(repo.store()), false, false);
+                let mut app =
+                    ConduitApp::coding_fixture(window, cx, Ok(repo.store()), false, false);
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
                 app.writable = true;
                 app.startup = None;
@@ -4381,7 +4365,7 @@ mod git_navigation_tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = true;
                 app.startup = None;
                 app.selected_workspace = Some(0);
@@ -4559,7 +4543,7 @@ mod git_navigation_tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = false;
                 app.startup = None;
                 app.selected_workspace = Some(0);
@@ -4665,7 +4649,7 @@ mod git_navigation_tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.writable = true;
                 app.startup = None;
                 app.selected_workspace = Some(0);

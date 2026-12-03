@@ -73,7 +73,7 @@ fn fixture_with_frame_counter(
     let slot = output.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             if !packages.is_empty() {
                 app.install_development_packages(packages, cx).unwrap();
             }

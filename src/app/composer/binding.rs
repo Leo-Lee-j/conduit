@@ -436,12 +436,13 @@ impl ConduitApp {
     pub(in crate::app) fn render_composer_for(
         &mut self,
         binding: ComposerBinding,
+        layout: ChatLayout,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.prune_composer_editors();
         self.with_composer(binding, cx, |this, cx| {
-            this.render_bound_composer(window, cx)
+            this.render_bound_composer(layout, window, cx)
         })
         .unwrap_or_else(|| div().into_any_element())
     }

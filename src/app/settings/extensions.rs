@@ -1277,7 +1277,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 let mut app =
-                    ConduitApp::with_store(window, cx, Ok(Default::default()), false, false);
+                    ConduitApp::coding_fixture(window, cx, Ok(Default::default()), false, false);
                 app.startup = None;
                 app.writable = false;
                 app.connection_settings.syncing = true;

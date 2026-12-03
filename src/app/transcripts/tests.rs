@@ -28,7 +28,7 @@ fn fixture_with_store(
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.writable = false;
             app.persistence = crate::persistence::Persistence::new(disk.state.clone());
             app

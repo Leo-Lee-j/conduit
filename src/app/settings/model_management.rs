@@ -629,7 +629,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 let mut app =
-                    ConduitApp::with_store(window, cx, Ok(Store::default()), false, false);
+                    ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false);
                 app.persistence = crate::persistence::Persistence::new(state.clone());
                 app.connection_settings.syncing = true;
                 app.catalogs.clear();

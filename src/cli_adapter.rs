@@ -69,6 +69,8 @@ impl ToolPolicy {
 pub struct AdapterRequest {
     pub intent: crate::commands::RequestIntent,
     pub cwd: PathBuf,
+    /// Working copies explicitly selected in this session, never paths from model output.
+    pub additional_directories: Vec<PathBuf>,
     pub prompt: String,
     pub native_id: Option<String>,
     pub model: Option<String>,

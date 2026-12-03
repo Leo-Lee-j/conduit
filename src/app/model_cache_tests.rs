@@ -48,7 +48,7 @@ fn restart(cx: &mut TestAppContext, store: Store) -> (Entity<ConduitApp>, &mut V
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(restored), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(restored), false, false);
             app.startup = None;
             app.writable = false;
             // Opening settings also discovers OpenCode models; keep this fixture

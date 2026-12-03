@@ -20,7 +20,8 @@ fn inline_browser_and_background_switch_have_independent_lifetimes(cx: &mut Test
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(Store::default()), false, false);
+            let mut app =
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false);
             app.startup = None;
             app.settings_ui.page = SettingsRoute::Appearance.index();
             app.settings_ui.group = Some(BACKGROUND_GROUP);
@@ -111,7 +112,7 @@ fn language_switch_preserves_wallpaper_search_and_translates_retained_messages(
         let app = cx.new(|cx| {
             let mut store = Store::default();
             store.ui.language = i18n::Locale::default();
-            ConduitApp::with_store(window, cx, Ok(store), false, false)
+            ConduitApp::coding_fixture(window, cx, Ok(store), false, false)
         });
         app.update(cx, |app, cx| {
             app.open_background_browser(window, cx);
@@ -218,7 +219,7 @@ fn filter_edits_invalid_searches_and_history_keep_the_previous_results(cx: &mut 
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| {
         let app =
-            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false));
         app.update(cx, |app, cx| {
             app.open_background_browser(window, cx);
         });

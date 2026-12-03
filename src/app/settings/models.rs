@@ -1105,8 +1105,9 @@ mod tests {
         let _locale = crate::test_support::chinese();
         cx.update(gpui_kit::init);
         cx.add_window_view(|window, cx| {
-            let app =
-                cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            let app = cx.new(|cx| {
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false)
+            });
             let engine = app.read(cx).connection_settings.engine;
             let editor = cx.new(|cx| ProviderEditor::new(app.clone(), None, engine, window, cx));
             let provider_count = app.read(cx).store.providers.len();
@@ -1186,7 +1187,7 @@ mod tests {
             };
             store.providers.push(provider.clone());
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.startup = None;
                 app.persistence = crate::persistence::Persistence::with_writer(|_| {
                     Err("synthetic write failure".into())
@@ -1275,7 +1276,7 @@ mod tests {
                 .into_local(std::path::Path::new("missing-editor-ccs.db"))
                 .unwrap();
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(
+                let mut app = ConduitApp::coding_fixture(
                     window,
                     cx,
                     Ok(Store {
@@ -1361,8 +1362,9 @@ mod tests {
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let app =
-                cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            let app = cx.new(|cx| {
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false)
+            });
             let editor = cx.new(|cx| {
                 ProviderEditor::new(app.clone(), None, super::Provider::Codex, window, cx)
             });

@@ -19,6 +19,7 @@ pub(super) fn protocol(provider: Provider, request: AdapterRequest) -> Protocol 
     )
     .with_model(request.model)
     .with_permission(request.permission)
+    .with_additional_directories(request.additional_directories)
     .with_options(request.effort, request.route)
     .with_intent(request.intent)
     .with_tool_policy(request.tool_policy);

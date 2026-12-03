@@ -280,6 +280,7 @@ fn run(
         provider: Provider::OpenCode,
         executable,
         cwd: root.join("workspace"),
+        additional_directories: Vec::new(),
         prompt: prompt.into(),
         native_id: native,
         model: Some("conduit-test/mock".into()),
@@ -322,6 +323,7 @@ fn installed_opencode_commands_discover_resume_and_execute_locally() {
                 .unwrap()
                 .path,
             cwd: root.join("workspace"),
+            additional_directories: Vec::new(),
             prompt: text,
             native_id: native,
             model: Some("conduit-test/mock".into()),

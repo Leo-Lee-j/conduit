@@ -172,7 +172,7 @@ fn reference_close_reopen_rejects_old_callbacks_before_first_render(cx: &mut Tes
                 assert!(old.input != binding.input);
                 assert!(app.composer_binding_live(&binding));
                 assert!(app.with_composer(old.clone(), cx, |_, _| ()).is_none());
-                let _ = app.render_composer_for(old, window, cx);
+                let _ = app.render_composer_for(old, super::ChatLayout::Coding, window, cx);
                 assert!(app.composer_binding_live(&binding));
                 assert!(app.with_composer(binding.clone(), cx, |_, _| ()).is_some());
                 assert_eq!(app.composer_editors.len(), 1);

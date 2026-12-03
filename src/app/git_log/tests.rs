@@ -277,7 +277,7 @@ fn branch_update_runs_alongside_a_conversation_on_another_branch(cx: &mut TestAp
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.writable = true;
             app.selected_workspace = Some(0);
@@ -369,7 +369,7 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
@@ -512,7 +512,7 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
                 ],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.writable = false;
             app.selected_workspace = Some(0);

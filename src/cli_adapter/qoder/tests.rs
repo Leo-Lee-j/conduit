@@ -4,6 +4,7 @@ fn request() -> AdapterRequest {
     AdapterRequest {
         intent: Default::default(),
         cwd: PathBuf::from("C:/work"),
+        additional_directories: Vec::new(),
         prompt: "hello".into(),
         native_id: None,
         model: None,

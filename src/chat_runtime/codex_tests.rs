@@ -222,6 +222,7 @@ fn installed_codex_recovers_removed_model_without_duplicate_input() {
             provider: Provider::Codex,
             executable: executable.clone(),
             cwd: root.clone(),
+            additional_directories: Vec::new(),
             prompt: prompt.into(),
             native_id,
             model: Some(model.into()),

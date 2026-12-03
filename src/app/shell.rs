@@ -1,6 +1,8 @@
 //! Window layout, sidebar, conversation, composer, and toolbar.
 
 use super::*;
+use chat::ChatLayout;
+use timeline_source::TimelineRows;
 
 mod cache;
 mod chat_approval;
@@ -8,6 +10,7 @@ mod conversation;
 mod scroll;
 mod sticky;
 mod timeline_source;
+mod title_bar;
 pub(in crate::app) use timeline_source::TimelineSource;
 
 #[cfg(all(test, feature = "ui-tests"))]
@@ -32,30 +35,24 @@ pub(super) struct ChatTimeline {
     scroll: ListState,
     wheel: std::rc::Rc<std::cell::RefCell<scroll::Wheel>>,
     render_state: Option<cache::State>,
-    source: TimelineSource,
+    rows: TimelineRows,
 }
 
 impl ChatTimeline {
     pub(super) fn wheel_pending(&self, app: &ConduitApp) -> bool {
         self.wheel
             .borrow()
-            .is_pending(app, &self.source, &self.scroll)
+            .is_pending(app, &self.rows.source, &self.scroll)
     }
 
     pub(super) fn resume_follow(&self, app: &ConduitApp) -> bool {
         self.wheel
             .borrow()
-            .resume_follow(app, &self.source, &self.scroll)
+            .resume_follow(app, &self.rows.source, &self.scroll)
     }
 
     pub(super) fn new(app: WeakEntity<ConduitApp>, scroll: ListState) -> Self {
-        Self {
-            app,
-            scroll,
-            wheel: Default::default(),
-            render_state: None,
-            source: TimelineSource::Main,
-        }
+        Self::for_session(app, scroll, TimelineSource::Main)
     }
 
     pub(in crate::app) fn for_session(
@@ -64,8 +61,14 @@ impl ChatTimeline {
         source: TimelineSource,
     ) -> Self {
         Self {
-            source,
-            ..Self::new(app, scroll)
+            rows: TimelineRows {
+                source,
+                layout: ChatLayout::Coding,
+            },
+            app,
+            scroll,
+            wheel: Default::default(),
+            render_state: None,
         }
     }
 
@@ -82,11 +85,13 @@ impl ChatTimeline {
             return;
         }
         if let Some(app) = self.app.upgrade() {
-            self.wheel.borrow_mut().sync(app.read(cx), &self.source);
+            self.wheel
+                .borrow_mut()
+                .sync(app.read(cx), &self.rows.source);
         }
         let at_bottom = self.wheel.borrow_mut().apply(&self.scroll, origin, delta);
         let _ = self.app.update(cx, |app, cx| {
-            self.source.scrolled(&self.scroll, at_bottom, app, cx);
+            self.rows.source.scrolled(&self.scroll, at_bottom, app, cx);
         });
         cx.notify();
     }
@@ -96,8 +101,8 @@ impl Render for ChatTimeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(app) = self.app.upgrade() {
             let app = app.read(cx);
-            if self.source.following(app)
-                && !self.source.navigating(app)
+            if self.rows.source.following(app)
+                && !self.rows.source.navigating(app)
                 && !self.wheel_pending(app)
             {
                 self.scroll.scroll_to_end();
@@ -111,17 +116,20 @@ impl Render for ChatTimeline {
                 monitor.update(cx, |monitor, _| monitor.begin_message_frame());
             }
         }
-        let frame = sticky::Frame::default();
+        let frame = (self.rows.layout == ChatLayout::Coding).then(sticky::Frame::default);
         let row_frame = frame.clone();
         let layout_frame = frame.clone();
         let header_height = ui_text_size(32.).to_pixels(window.rem_size());
         let app = self.app.clone();
-        let source = self.source.clone();
+        let rows = self.rows.clone();
         let list = gpui_kit::list(self.scroll.clone(), move |index, window, cx| {
             let row = app
-                .update(cx, |app, cx| source.render(app, index, window, cx).0)
+                .update(cx, |app, cx| rows.render(app, index, window, cx).0)
                 .unwrap_or_else(|_| div().into_any_element());
-            row_frame.track(index, row)
+            match &row_frame {
+                Some(frame) => frame.track(index, row),
+                None => row,
+            }
         })
         .size_full();
         let origin = std::rc::Rc::new(std::cell::Cell::new(self.scroll.logical_scroll_top()));
@@ -130,12 +138,16 @@ impl Render for ChatTimeline {
         let layout_scroll = self.scroll.clone();
         let layout_app = self.app.clone();
         let wheel = self.wheel.clone();
-        let source = self.source.clone();
+        let rows = self.rows.clone();
         div()
             .relative()
             .size_full()
             // Keep the reading viewport stable when the prompt appears or changes.
-            .pt(header_height + px(5.))
+            .pt(if frame.is_some() {
+                header_height + px(5.)
+            } else {
+                px(self.rows.layout.gutter())
+            })
             .on_scroll_wheel(cx.listener(move |this, event, _, cx| {
                 this.handle_scroll(event, origin.get(), cx);
                 cx.stop_propagation();
@@ -143,11 +155,13 @@ impl Render for ChatTimeline {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        layout_frame.clear();
+                        if let Some(frame) = &layout_frame {
+                            frame.clear();
+                        }
                         wheel.borrow_mut().prepare(
                             &layout_scroll,
                             &layout_app,
-                            &source,
+                            &rows,
                             bounds,
                             window,
                             cx,
@@ -170,12 +184,14 @@ impl Render for ChatTimeline {
                 .inset_0(),
             )
             .child(list)
-            .child(frame.header(
-                self.app.clone(),
-                self.source.clone(),
-                self.scroll.clone(),
-                header_height,
-            ))
+            .when_some(frame, |view, frame| {
+                view.child(frame.header(
+                    self.app.clone(),
+                    self.rows.source.clone(),
+                    self.scroll.clone(),
+                    header_height,
+                ))
+            })
     }
 }
 
@@ -248,6 +264,9 @@ impl Render for ConduitApp {
         if self.startup.is_some() {
             return self.startup_page();
         }
+        if self.design_ui.mode != design_mode::WorkMode::Coding && !self.settings_ui.open {
+            return self.render_lifecycle(window, cx);
+        }
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
         let _host_render = chat::profiling::host_span("host_render");
         {
@@ -298,16 +317,8 @@ impl Render for ConduitApp {
             }
             state.animate.then_some(state.generation)
         });
-        let outline_session = self.selected_session.and_then(|id| {
-            self.store
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.sessions)
-                .find(|session| session.id == id)
-        });
-        self.outline.refresh(outline_session);
+        TimelineSource::Main.refresh_outline(self);
         self.sync_chat_rows();
-        self.sync_timeline(cx);
         if self.store.ui.performance_monitor {
             let timeline_visible = message_count > 0
                 && self.usage_ui.active.is_none()
@@ -428,13 +439,7 @@ impl Render for ConduitApp {
                 .child(self.session_tab_bar(cx))
                 .child(self.render_subagent_page(window, cx))
         } else {
-            let messages = self.render_chat_messages(
-                selected.as_ref(),
-                self.timeline.clone(),
-                TimelineSource::Main,
-                self.chat_focus.clone(),
-                cx,
-            );
+            let messages = self.render_chat_messages(ChatLayout::Coding, cx);
             let mut conversation = v_flex().flex_1().min_w_0().h_full();
             conversation = conversation.child(self.session_tab_bar(cx));
             conversation = conversation.child(messages);
@@ -444,7 +449,7 @@ impl Render for ConduitApp {
             let composer = {
                 #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
                 let _span = chat::profiling::host_span("composer_build");
-                self.render_composer(selected.as_ref(), window, cx)
+                self.render_composer(ChatLayout::Coding, window, cx)
             };
             #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
             let composer = chat::profiling::host_element(
@@ -461,110 +466,7 @@ impl Render for ConduitApp {
             toolbar,
             ["toolbar_layout", "toolbar_prepaint", "toolbar_paint"],
         );
-        let title_bar = TitleBar::new()
-            .bg(chrome_background(palette().canvas))
-            .border_color(rgb(palette().border))
-            .child(
-                h_flex().items_center().gap_2().child(app_icon(20.)).child(
-                    div()
-                        .text_size(ui_text_size(13.))
-                        .font_semibold()
-                        .text_color(rgb(palette().text))
-                        .child("Conduit"),
-                ),
-            );
-        let dark_mode = gpui_kit::component::Theme::global(cx).is_dark();
-        let theme_toggle_label = conduit::i18n::text_static(if dark_mode {
-            "shell.switch_to_light_theme"
-        } else {
-            "shell.switch_to_dark_theme"
-        });
-        let title_bar = title_bar.child(div().flex_1()).child(
-            h_flex()
-                .id("title-bar-actions")
-                .debug_selector(|| "title-bar-actions".into())
-                .items_center()
-                .gap_1()
-                .mr_1()
-                .flex_shrink_0()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.update_indicator(cx))
-                .child(
-                    Button::new("title-theme-toggle")
-                        .debug_selector(|| "title-theme-toggle".into())
-                        .accessibility_label(theme_toggle_label)
-                        .ghost()
-                        .small()
-                        .compact()
-                        .w(px(36.))
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .icon(if dark_mode {
-                            FullIconName::Sun
-                        } else {
-                            FullIconName::Moon
-                        })
-                        .tooltip(theme_toggle_label)
-                        .disabled(!self.writable || self.closing)
-                        .when(self.writable && !self.closing, |button| {
-                            button.cursor_pointer()
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if !this.writable || this.closing {
-                                return;
-                            }
-                            this.store.ui.appearance =
-                                if gpui_kit::component::Theme::global(cx).is_dark() {
-                                    AppearanceMode::Light
-                                } else {
-                                    AppearanceMode::Dark
-                                };
-                            this.persist();
-                            this.apply_appearance(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("title-settings")
-                        .debug_selector(|| "title-settings".into())
-                        .accessibility_label(conduit::i18n::text_static("files.settings"))
-                        .ghost()
-                        .small()
-                        .compact()
-                        .w(px(36.))
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .icon(IconName::Settings)
-                        .tooltip(conduit::i18n::format(
-                            "shell.settings",
-                            &[(
-                                "arg0",
-                                shortcuts::display("open_settings", &self.store.ui.shortcuts)
-                                    .to_string(),
-                            )],
-                        ))
-                        .cursor_pointer()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("title-about")
-                        .debug_selector(|| "title-about".into())
-                        .accessibility_label(conduit::i18n::text_static("settings.about"))
-                        .ghost()
-                        .small()
-                        .compact()
-                        .w(px(36.))
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .icon(IconName::Info)
-                        .tooltip(conduit::i18n::text_static("shell.about_conduit"))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_about_dialog(window, cx);
-                        })),
-                ),
-        );
+        let title_bar = self.render_workbench_title_bar(cx);
         let conversation = self.render_content_panes(conversation.into_any_element(), cx);
         let conversation = if self.usage_ui.active.is_some() || self.github_ui.active.is_some() {
             conversation

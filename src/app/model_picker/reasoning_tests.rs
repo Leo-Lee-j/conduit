@@ -15,7 +15,7 @@ fn model_picker_reasoning_scopes_native_metadata_and_resolves_service_aliases(
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(Default::default()), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(Default::default()), false, false);
             let native = models::reasoning::Capabilities::from_codex(&serde_json::json!({
                 "supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}],
                 "default_reasoning_level":"low"

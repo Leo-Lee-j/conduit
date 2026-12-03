@@ -52,6 +52,9 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn composer_save_pending(&self) -> bool {
+        if self.design_save_pending() {
+            return true;
+        }
         let target = self.composer_target();
         let matches = |composer: &SentComposer| target.as_ref() == Some(&composer.target);
         self.session_control.runs.values().any(|run| {
@@ -67,6 +70,9 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn pending_new_session(&self, id: u64) -> bool {
+        if self.design_pending_session(id) {
+            return true;
+        }
         self.session_control
             .runs
             .get(&id)

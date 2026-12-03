@@ -161,7 +161,16 @@ impl TimelineSource {
         }
         self.refresh_active(app, cx);
     }
+}
 
+/// Layout and source travel together for both painted and premeasured rows.
+#[derive(Clone)]
+pub(super) struct TimelineRows {
+    pub source: TimelineSource,
+    pub layout: chat::ChatLayout,
+}
+
+impl TimelineRows {
     pub(super) fn render(
         &self,
         app: &mut ConduitApp,
@@ -172,20 +181,14 @@ impl TimelineSource {
         AnyElement,
         Option<Entity<gpui_kit::base::text::TextViewState>>,
     ) {
-        match self {
-            Self::Main => app.render_message(row, window, cx),
-            Self::Session(state) => {
-                let (id, index, group, last_row) = {
+        match &self.source {
+            TimelineSource::Main => app.render_message(row, self.layout, window, cx),
+            TimelineSource::Session(state) => {
+                let row = {
                     let state = state.borrow();
-                    let index = state.rows.message(row);
-                    (
-                        state.session,
-                        index,
-                        state.rows.group(index),
-                        row + 1 == state.rows.rows.len(),
-                    )
+                    chat::MessageRow::at(state.session, &state.rows, row, self.layout)
                 };
-                app.render_session_message(id, index, group, last_row, window, cx)
+                app.render_session_message(row, window, cx)
             }
         }
     }

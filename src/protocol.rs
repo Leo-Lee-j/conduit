@@ -223,6 +223,7 @@ pub struct Protocol {
     codex_ready: bool,
     acp: opencode::State,
     cwd: String,
+    additional_directories: Vec<std::path::PathBuf>,
     prompt: String,
     native_id: Option<String>,
     model: Option<String>,
@@ -313,6 +314,7 @@ impl Protocol {
             codex_ready: false,
             acp: Default::default(),
             cwd,
+            additional_directories: Vec::new(),
             prompt,
             native_id,
             model: None,
@@ -367,6 +369,10 @@ impl Protocol {
     pub fn with_tool_policy(mut self, tool_policy: ToolPolicy) -> Self {
         self.tool_policy = tool_policy;
         self.permission = tool_policy.permission(self.permission);
+        self
+    }
+    pub fn with_additional_directories(mut self, directories: Vec<std::path::PathBuf>) -> Self {
+        self.additional_directories = directories;
         self
     }
     pub fn with_options(
@@ -482,6 +488,19 @@ impl Protocol {
                 };
                 if local && let Some(path) = path.to_str() {
                     roots.push(path.to_string());
+                }
+            }
+        }
+        if !self.text_only
+            && self.tool_policy == ToolPolicy::Chat
+            && self.permission == PermissionLevel::WorkspaceWrite
+        {
+            for directory in &self.additional_directories {
+                if directory.is_absolute() {
+                    let path = crate::workspace_files::display_path(directory);
+                    if !roots.contains(&path) {
+                        roots.push(path);
+                    }
                 }
             }
         }
@@ -601,6 +620,19 @@ impl Protocol {
                 .map(String::from)
                 .into();
                 args.push(self.claude_permission_mode().into());
+                if !self.text_only
+                    && self.tool_policy == ToolPolicy::Chat
+                    && self.permission != PermissionLevel::ReadOnly
+                {
+                    for directory in &self.additional_directories {
+                        if directory.is_absolute() {
+                            args.extend([
+                                "--add-dir".into(),
+                                crate::workspace_files::display_path(directory),
+                            ]);
+                        }
+                    }
+                }
                 if self.permission == PermissionLevel::FullAccess && !self.text_only {
                     args.push("--dangerously-skip-permissions".into());
                 }
@@ -1887,6 +1919,77 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&fixture).unwrap();
+    }
+
+    #[test]
+    fn design_artboard_directories_reach_new_and_resumed_cli_permissions() {
+        let directory = std::env::temp_dir().join("conduit-selected-artboard");
+        let directory_text = crate::workspace_files::display_path(&directory);
+        for provider in [Provider::Codex, Provider::Claude] {
+            for native_id in [None, Some("check".to_owned())] {
+                for permission in [PermissionLevel::WorkspaceWrite, PermissionLevel::ReadOnly] {
+                    for restricted in [false, true] {
+                        let mut protocol = Protocol::new(
+                            provider,
+                            "C:/workspace".into(),
+                            "edit".into(),
+                            native_id.clone(),
+                        )
+                        .with_permission(permission)
+                        .with_additional_directories(vec![
+                            directory.clone(),
+                            "relative/path".into(),
+                        ]);
+                        if restricted {
+                            protocol = protocol.with_tool_policy(ToolPolicy::Automation);
+                        }
+                        let granted = permission == PermissionLevel::WorkspaceWrite && !restricted;
+                        if provider == Provider::Claude {
+                            assert_eq!(
+                                protocol
+                                    .args()
+                                    .windows(2)
+                                    .any(|pair| pair == ["--add-dir", directory_text.as_str()]),
+                                granted
+                            );
+                            assert!(!protocol.args().iter().any(|arg| arg == "relative/path"));
+                            assert!(
+                                !protocol
+                                    .text_only()
+                                    .args()
+                                    .iter()
+                                    .any(|arg| arg == "--add-dir")
+                            );
+                        } else {
+                            let start = protocol.accept(json!({"id":1,"result":{}}));
+                            let config = &start.writes[1]["params"]["config"];
+                            let roots = &config["sandbox_workspace_write.writable_roots"];
+                            assert_eq!(
+                                roots
+                                    .as_array()
+                                    .is_some_and(|roots| roots.contains(&json!(directory_text))),
+                                granted
+                            );
+                            let turn =
+                                protocol.accept(json!({"id":2,"result":{"thread":{"id":"check"}}}));
+                            let sandbox = &turn.writes[0]["params"]["sandboxPolicy"];
+                            assert_eq!(
+                                sandbox["writableRoots"]
+                                    .as_array()
+                                    .is_some_and(|roots| roots.contains(&json!(directory_text))),
+                                granted
+                            );
+                            assert!(
+                                !protocol
+                                    .args()
+                                    .iter()
+                                    .any(|arg| arg.contains("relative/path"))
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -427,7 +427,7 @@ mod tests {
             .messages
             .push(crate::transcript::tests::message("reply", "stream", 0));
         let (app, cx) = cx.add_window_view(|window, cx| {
-            let mut app = ConduitApp::with_store(
+            let mut app = ConduitApp::coding_fixture(
                 window,
                 cx,
                 Ok(Store {

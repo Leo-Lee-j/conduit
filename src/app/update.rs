@@ -619,7 +619,12 @@ impl ConduitApp {
         Ok(())
     }
 
-    pub(super) fn restore_update_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_update_drafts(
+        &mut self,
+        restore_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<super::design_mode::NavigationTarget> {
         let mut snapshots = ["draft-recovery.json", "update-recovery.json"];
         snapshots.sort_by_cached_key(|filename| {
             std::fs::metadata(Store::path().with_file_name(filename))
@@ -628,18 +633,25 @@ impl ConduitApp {
         });
         // A failed restart can leave both snapshots behind. The latest complete
         // snapshot wins, including removals of attachments and commit drafts.
+        let mut target = None;
         for filename in snapshots {
-            self.restore_drafts(filename, window, cx);
+            let path = Store::path().with_file_name(filename);
+            if path.exists() && self.writable {
+                target = self.restore_drafts(&path, restore_selection, window, cx);
+            }
         }
+        target
     }
 
-    fn restore_drafts(&mut self, filename: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let path = Store::path().with_file_name(filename);
-        if !path.exists() || !self.writable {
-            return;
-        }
-        let result = (|| -> anyhow::Result<()> {
-            let recovery: Recovery = serde_json::from_slice(&std::fs::read(&path)?)?;
+    fn restore_drafts(
+        &mut self,
+        path: &Path,
+        restore_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<super::design_mode::NavigationTarget> {
+        let result = (|| -> anyhow::Result<_> {
+            let recovery: Recovery = serde_json::from_slice(&std::fs::read(path)?)?;
             anyhow::ensure!(
                 recovery.schema == 1,
                 conduit::i18n::text("update.unknown_draft_recovery_format")
@@ -703,12 +715,19 @@ impl ConduitApp {
                     },
                 );
             }
-            if let Some(workspace) = recovery.workspace.and_then(|path| {
-                self.store
-                    .workspaces
-                    .iter()
-                    .position(|w| normalize(w.path.clone()) == normalize(path.clone()))
-            }) {
+            let target = recovery
+                .workspace
+                .map(|workspace| super::design_mode::NavigationTarget {
+                    workspace,
+                    session: recovery.session,
+                });
+            if restore_selection
+                && let Some(workspace) = target.as_ref().and_then(|target| {
+                    self.store.workspaces.iter().position(|w| {
+                        normalize(w.path.clone()) == normalize(target.workspace.clone())
+                    })
+                })
+            {
                 let session = recovery.session.filter(|id| {
                     self.store.workspaces[workspace]
                         .sessions
@@ -726,10 +745,10 @@ impl ConduitApp {
                 window,
                 cx,
             );
-            std::fs::remove_file(&path)?;
-            Ok(())
+            std::fs::remove_file(path)?;
+            Ok(target)
         })();
-        if let Err(error) = result {
+        result.unwrap_or_else(|error| {
             self.notify_feedback(
                 NoticeSource::Persistence,
                 NoticeLevel::Error,
@@ -740,7 +759,8 @@ impl ConduitApp {
                 None,
                 cx,
             );
-        }
+            None
+        })
     }
 
     pub(super) fn update_content(&self, view: Entity<Self>) -> AnyElement {
@@ -1144,17 +1164,23 @@ impl ConduitApp {
         Button::new("title-update")
             .debug_selector(|| "title-update".into())
             .accessibility_label(format!("{label} · {}", self.update_indicator_label()))
-            .label(label)
+            .icon(FullIconName::CircleArrowUp)
             .small()
+            .compact()
             .ghost()
+            .w(px(36.))
             .h(px(28.))
             .flex_shrink_0()
             .tooltip(format!(
-                "{}\n{}",
+                "{label} · {}\n{}\n{}",
+                self.update_indicator_label(),
                 self.update_status(),
                 self.last_update_check_text()
             ))
-            .on_click(cx.listener(|app, _, window, cx| app.open_about_dialog(window, cx)))
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.hide_design_preview_for_dialog();
+                app.open_about_dialog(window, cx);
+            }))
             .into_any_element()
     }
 }
@@ -1623,7 +1649,8 @@ mod tests {
             ..Default::default()
         };
         cx.add_window_view(|window, cx| {
-            let original = cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store), false, false));
+            let original =
+                cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(store), false, false));
             original.update(cx, |app, cx| {
                 app.switch(0, Some(1), window, cx);
                 app.drafts.insert(2, "另一会话的草稿".into());
@@ -1679,7 +1706,7 @@ mod tests {
                 }
             });
             let restored = cx.new(|cx| {
-                ConduitApp::with_store(
+                ConduitApp::coding_fixture(
                     window,
                     cx,
                     Store::load().map_err(|e| e.to_string()),
@@ -1765,7 +1792,7 @@ mod tests {
             }
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                    app.restore_update_drafts(window, cx);
+                    let _ = app.restore_update_drafts(true, window, cx);
                     assert_eq!(app.input.read(cx).value().as_str(), "最新草稿");
                     assert!(
                         app.composer_files
@@ -1877,8 +1904,9 @@ mod tests {
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let app =
-                cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            let app = cx.new(|cx| {
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false)
+            });
             *output.borrow_mut() = Some(app.clone());
             gpui_kit::component::Root::new(app, window, cx)
         });

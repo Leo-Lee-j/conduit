@@ -95,7 +95,8 @@ impl ConduitApp {
 
         let mut deleted = 0;
         for id in candidates {
-            let protected = self.session_has_unsent_content(id, cx)
+            let protected = self.store.design.conversation_owner(id).is_some()
+                || self.session_has_unsent_content(id, cx)
                 || self.child_draft_pending(id, cx)
                 || self.queued_messages.contains_key(&id)
                 || self.session_control.runs.contains_key(&id)
@@ -168,8 +169,10 @@ impl ConduitApp {
             return;
         }
         if self.selected_session.is_some_and(|id| {
-            self.session(id)
-                .is_some_and(|session| !session.archived && !session.is_subagent)
+            self.session_in_mode_history(id)
+                && self
+                    .session(id)
+                    .is_some_and(|session| !session.archived && !session.is_subagent)
         }) {
             self.push_tab(self.selected_session.unwrap());
             self.session_control
@@ -181,6 +184,7 @@ impl ConduitApp {
             if let Some(session) = workspace.sessions.iter().find(|s| {
                 !s.archived
                     && !s.is_subagent
+                    && self.session_in_mode_history(s.id)
                     && self.document_pane(DocumentTab::Chat(s.id)) == super::files::Pane::Main
             }) {
                 self.selected_workspace = Some(index);
@@ -604,6 +608,10 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.design_ui.mode == design_mode::WorkMode::Design {
+            self.new_design_conversation(index, window, cx);
+            return;
+        }
         let explicit = self.selected_workspace == Some(index)
             && (self
                 .pending_model_selection
@@ -1048,6 +1056,16 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) {
         let session = session.filter(|id| self.session(*id).is_none_or(|s| !s.is_subagent));
+        if session.is_some_and(|id| self.design_pending_session(id)) {
+            cx.notify();
+            return;
+        }
+        if activate_chat
+            && let Some(id) = session
+            && self.route_design_conversation(id, window, cx)
+        {
+            return;
+        }
         if activate_chat
             && let Some(id) = session
             && self.document_pane(DocumentTab::Chat(id)) == super::files::Pane::Reference
@@ -1086,9 +1104,13 @@ impl ConduitApp {
         self.active_diff = None;
         self.selected_workspace = Some(workspace);
         self.selected_session = session;
+        self.design_session_navigated();
         self.ensure_selected_transcript(cx);
         self.trim_transcripts();
-        if activate_chat && let Some(id) = session {
+        if activate_chat
+            && let Some(id) = session
+            && self.store.design.conversation_owner(id).is_none()
+        {
             self.store.ui.recent_sessions.retain(|recent| *recent != id);
             self.store.ui.recent_sessions.insert(0, id);
             self.store.ui.recent_sessions.truncate(10);
@@ -1116,7 +1138,11 @@ impl ConduitApp {
             .update(cx, |input, cx| input.set_value(draft, window, cx));
         // The recalled-prompt rank belongs to the conversation we just left.
         self.prompt_history = None;
-        if activate_chat && session.is_some() {
+        if activate_chat
+            && session.is_some()
+            && (self.design_ui.mode != design_mode::WorkMode::Design
+                || self.design_ui.chat_pane_visible())
+        {
             self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.timeline_session = None;
@@ -1177,7 +1203,11 @@ impl ConduitApp {
                                 let session = this.store.workspaces[index]
                                     .sessions
                                     .iter()
-                                    .find(|session| !session.archived && !session.is_subagent)
+                                    .find(|session| {
+                                        !session.archived
+                                            && !session.is_subagent
+                                            && this.session_in_mode_history(session.id)
+                                    })
                                     .map(|session| session.id);
                                 this.switch(index, session, window, cx);
                                 this.persist();
@@ -1720,7 +1750,11 @@ impl ConduitApp {
             && let Some(session) = self.store.workspaces[index]
                 .sessions
                 .iter()
-                .find(|session| !session.archived && !session.is_subagent)
+                .find(|session| {
+                    !session.archived
+                        && !session.is_subagent
+                        && self.session_in_mode_history(session.id)
+                })
                 .map(|session| session.id)
         {
             self.switch(index, Some(session), window, cx);
@@ -1787,7 +1821,9 @@ impl ConduitApp {
             .get(index)?
             .visible_sessions()
             .filter(|session| {
-                !session.archived && engine.is_none_or(|engine| session.provider == engine)
+                !session.archived
+                    && self.session_in_mode_history(session.id)
+                    && engine.is_none_or(|engine| session.provider == engine)
             })
             .max_by_key(|session| (session.last_activity_at(), session.id))
             .map(ComposerSelection::from_session)

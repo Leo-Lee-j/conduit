@@ -6,7 +6,7 @@ fn readonly_background_changes_preserve_preferences(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| {
         let app =
-            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false));
         app.update(cx, |app, cx| {
             app.writable = false;
             let before = app.store.ui.background.clone();
@@ -34,7 +34,7 @@ fn disabling_background_cancels_pending_apply_and_releases_pixels(cx: &mut TestA
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| {
         let app =
-            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false));
         app.update(cx, |app, cx| {
             let cancel = Arc::new(AtomicBool::new(false));
             app.background.operation = Some(cancel.clone());
@@ -66,7 +66,7 @@ fn failed_cancelled_and_stale_downloads_keep_the_previous_background(cx: &mut Te
     cx.update(gpui_kit::init);
     cx.add_window_view(|window, cx| {
         let app =
-            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false));
         app.update(cx, |app, cx| {
             let previous = rendered(image::RgbaImage::new(4, 4));
             app.background.layer.update(cx, |layer, cx| {

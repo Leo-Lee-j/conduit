@@ -488,8 +488,9 @@ mod tests {
         let _locale = crate::test_support::chinese();
         cx.update(gpui_kit::init);
         cx.add_window_view(|window, cx| {
-            let app = cx
-                .new(|cx| ConduitApp::with_store(window, cx, Ok(Default::default()), false, false));
+            let app = cx.new(|cx| {
+                ConduitApp::coding_fixture(window, cx, Ok(Default::default()), false, false)
+            });
             let item = Item {
                 id: "mcp:io.example/test".into(),
                 name: "io.example/test".into(),

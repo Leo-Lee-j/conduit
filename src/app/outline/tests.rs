@@ -59,7 +59,7 @@ fn fixture(
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.writable = false;
             app.startup = None;
             app.selected_workspace = Some(0);

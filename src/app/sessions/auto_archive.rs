@@ -178,7 +178,8 @@ impl ConduitApp {
     }
 
     fn auto_archive_protected(&self, id: u64, cx: &Context<Self>) -> bool {
-        self.session_busy(id)
+        self.store.design.conversation_owner(id).is_some()
+            || self.session_busy(id)
             || self.session_has_unsent_content(id, cx)
             || self.child_draft_pending(id, cx)
             || self.queued_messages.contains_key(&id)

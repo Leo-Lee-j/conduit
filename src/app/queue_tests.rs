@@ -46,7 +46,7 @@ pub(in crate::app) fn fixture<'a>(
                 },
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.store.ui.auto_rename = false;
             app.selected_workspace = Some(0);
             app.selected_session = Some(1);
@@ -492,7 +492,7 @@ fn queue_message_reopen_restores_paused_and_never_auto_sends(cx: &mut TestAppCon
             settle_saves(this, window, cx);
             let loaded = Store::load().unwrap();
             let restored =
-                cx.new(|cx| ConduitApp::with_store(window, cx, Ok(loaded), false, false));
+                cx.new(|cx| ConduitApp::coding_fixture(window, cx, Ok(loaded), false, false));
             restored.update(cx, |restored, cx| {
                 assert_eq!(restored.queued_messages[&1].text, "survive restart");
                 assert!(restored.queued_messages[&1].paused.is_some());

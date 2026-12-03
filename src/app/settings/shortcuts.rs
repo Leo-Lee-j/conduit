@@ -617,7 +617,7 @@ mod tests {
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.startup = None;
                 app.connection_settings.syncing = true;
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));

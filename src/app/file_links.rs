@@ -348,7 +348,17 @@ impl ConduitApp {
         else {
             return;
         };
-        match resolve_link(&workspace.path, href) {
+        let root = self
+            .store
+            .design
+            .conversation_owner(session)
+            .and_then(|project| {
+                project
+                    .working_directory(Store::path().parent().unwrap())
+                    .ok()
+            })
+            .unwrap_or_else(|| workspace.path.clone());
+        match resolve_link(&root, href) {
             Ok(LinkTarget::File(key, position)) => {
                 self.open_chat_preview(key, position, None, window, cx)
             }

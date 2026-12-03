@@ -390,7 +390,7 @@ fn preset_sessions_preserve_the_source_draft_and_never_reuse_native_context(
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
             app.switch(0, Some(1), window, cx);
             app.input.update(cx, |input, cx| {

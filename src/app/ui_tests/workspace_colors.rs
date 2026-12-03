@@ -31,7 +31,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<ConduitApp>, &mut VisualTestConte
                 ],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
             app.open_tabs = vec![DocumentTab::Chat(1), DocumentTab::Chat(2)];

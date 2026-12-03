@@ -60,6 +60,10 @@ pub enum NamingMode {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiSettings {
+    #[serde(default)]
+    pub remember_work_mode: bool,
+    #[serde(default)]
+    pub last_work_mode: crate::app::design_mode::WorkMode,
     /// Installed data plugins stay enabled unless explicitly disabled.
     #[serde(default)]
     pub plugins: conduit::plugin_packages::Preferences,
@@ -309,6 +313,8 @@ impl UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
+            remember_work_mode: false,
+            last_work_mode: Default::default(),
             plugins: Default::default(),
             encourager: Default::default(),
             run_configs_enabled: false,
@@ -545,6 +551,8 @@ pub struct QueuedMessage {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default)]
+    pub design: crate::design::DesignState,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub child_bindings: std::collections::HashMap<u64, crate::subagents::ChildBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -790,6 +798,7 @@ impl Store {
                 scheduler: Default::default(),
                 usage_ledger: Default::default(),
                 workflow: Default::default(),
+                design: Default::default(),
                 reviews: Default::default(),
                 queued_messages: Default::default(),
                 cli: Default::default(),
@@ -816,6 +825,7 @@ impl Store {
             ));
         }
         let legacy = state.version == 1;
+        state.design.validate().map_err(anyhow::Error::msg)?;
         let mut paths = HashSet::new();
         let mut usage_path_aliases = HashMap::new();
         let mut sessions = HashSet::new();
@@ -924,6 +934,7 @@ impl Store {
         Ok(state)
     }
     pub(crate) fn save_to(&self, path: &Path) -> Result<()> {
+        self.design.validate().map_err(anyhow::Error::msg)?;
         fs::create_dir_all(path.parent().unwrap())?;
         crate::transcript::register_manifest(path);
         let mut manifest = self.clone();
@@ -1486,6 +1497,7 @@ mod tests {
         ));
         let path = directory.join("state.json");
         let mut store = Store {
+            design: Default::default(),
             child_bindings: Default::default(),
             child_commands: Default::default(),
             version: 2,

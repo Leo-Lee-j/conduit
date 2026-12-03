@@ -389,7 +389,7 @@ mod tests {
                     }],
                     ..Default::default()
                 };
-                let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+                let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.automation = AutomationUi {
                     recovered: true,
                     ..Default::default()

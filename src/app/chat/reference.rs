@@ -57,13 +57,10 @@ impl Render for ReferenceChatView {
         }
         self.source.refresh(app.read(cx));
         let messages = app.update(cx, |app, cx| {
-            app.sync_chat_timeline(&self.timeline, &self.source, cx);
-            let selected = app.session(self.session).map(SessionSummary::from);
-            app.render_chat_messages(
-                selected.as_ref(),
+            app.render_chat_messages_for(
                 self.timeline.clone(),
-                self.source.clone(),
                 self.chat_focus.clone(),
+                ChatLayout::Coding,
                 cx,
             )
         });
@@ -72,7 +69,7 @@ impl Render for ReferenceChatView {
         });
         let composer = app.update(cx, |app, cx| {
             app.composer_binding_for_session(self.session, self.input.clone())
-                .map(|binding| app.render_composer_for(binding, window, cx))
+                .map(|binding| app.render_composer_for(binding, ChatLayout::Coding, window, cx))
         });
         v_flex()
             .id("reference-chat-view")

@@ -40,7 +40,7 @@ fn conflict_review_preserves_drafts_and_refuses_stale_save(cx: &mut TestAppConte
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.selected_workspace = Some(0);
             app.writable = true;
@@ -188,7 +188,7 @@ fn disk_edits_are_preserved_and_must_be_reviewed_before_saving(cx: &mut TestAppC
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.selected_workspace = Some(0);
             app.writable = true;
@@ -302,7 +302,7 @@ fn switching_files_keeps_drafts_and_saving_opens_the_next_conflict(cx: &mut Test
                 }],
                 ..Default::default()
             };
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.selected_workspace = Some(0);
             app.writable = true;

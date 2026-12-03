@@ -103,8 +103,16 @@ impl ConduitApp {
             .map(|(_, identity)| identity)
             .hash(&mut hash);
         let engine = provider.descriptor();
+        let execution_workspace = target
+            .and_then(|id| self.store.design.conversation_owner(id))
+            .and_then(|project| {
+                project
+                    .working_directory(Store::path().parent().unwrap())
+                    .ok()
+            })
+            .unwrap_or_else(|| workspace.path.clone());
         Some(CommandContext {
-            workspace: workspace.path.clone(),
+            workspace: execution_workspace,
             session: target,
             native_id: session.and_then(|s| s.native_id.clone()),
             source: engine.commands.map_or(engine.id, |source| source.id).into(),

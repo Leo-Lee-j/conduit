@@ -61,6 +61,7 @@ fn fixture(cancel: bool, gate: Receiver<()>) -> ChatRuntime {
     let adapter = (Provider::Gemini.descriptor().adapter)(AdapterRequest {
         intent: Default::default(),
         cwd: cwd.clone(),
+        additional_directories: Vec::new(),
         prompt: "fixture prompt".into(),
         native_id: Some("gemini-original".into()),
         model: None,

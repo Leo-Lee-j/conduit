@@ -5,7 +5,7 @@ use windows_sys::Win32::UI::Shell::{
     ASSOCF_IS_PROTOCOL, ASSOCF_VERIFY, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
 };
 
-pub(super) fn is_html(path: &Path) -> bool {
+pub(in crate::app) fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -46,7 +46,7 @@ fn default_browser() -> Result<OsString> {
     Ok(OsString::from_wide(&executable[..end]))
 }
 
-pub(super) fn open(path: &Path) -> Result<()> {
+pub(in crate::app) fn prepare(path: &Path) -> Result<std::process::Command> {
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
@@ -61,12 +61,17 @@ pub(super) fn open(path: &Path) -> Result<()> {
     );
     let url = url::Url::from_file_path(&path)
         .map_err(|_| anyhow::anyhow!(conduit::i18n::text_static("artifact.invalid")))?;
-    Command::new(default_browser()?)
+    let mut command = Command::new(default_browser()?);
+    command
         .arg(url.as_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
+}
+
+pub(super) fn open(path: &Path) -> Result<()> {
+    prepare(path)?.spawn()?;
     Ok(())
 }

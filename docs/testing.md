@@ -38,6 +38,8 @@ git diff --check
 | 核心行为 | 定向检查范围 |
 | --- | --- |
 | 发送前保存、失败回滚、草稿与附件、队列恢复 | `app::runtime::saves::tests`、`app::queue::tests`、`persistence::` |
+| 首页、Design 工作台与版本交接 | `cargo test --locked --features ui-tests --bin conduit design -- --test-threads=1` 覆盖启动恢复、审批与未读导航、按工作区选择项目、窄窗面板切换、更换作品目录、仅修改需求时的工作副本比较、版本差异、当前及历史版本的设计说明、50 条验收项的交接滚动，以及按所选版本新建独立 Coding 草稿 |
+| 设计目录快照、二进制资源、路径边界、来源变化、不可变实现基线 | `design::` 覆盖快照和版本差异。浏览器进程的按需启动、初始化中关闭和退出释放另做原生预验 |
 | 聊天命令补全、空结果与普通输入、目录刷新、参数限制、通用命令分屏归属与附件保留、Skill/MCP 小窗搜索和扫描生命周期 | `commands::`、`app::commands::tests`、`app::commands::extensions::tests`、`app::composer::tests`、`app::runtime::saves::tests`、`protocol::codex_commands::`、`protocol::opencode::commands::` |
 | 子代理键盘展开、历史、任务复制与草稿保护 | `app::subagents::`、`app::ui_tests::subagent_panel_tracks_concurrent_tasks_and_disconnects_without_false_success` |
 | 数据持久化、迁移、正文完整性、过期加载隔离 | `store::`、`transcript::`、`app::transcripts::tests` |
@@ -68,12 +70,21 @@ cargo test --locked --lib update:: -- --test-threads=1
 
 ## Windows 人工验收
 
+Design 工作副本预览使用 `cargo test --locked --features ui-tests --bin conduit app::design_mode::preview::` 检查保存与原子替换。`artboard` 测试过滤器覆盖多文件导入、对话目标与选中方案确认，以及会话执行时自动打开预览、窄窗和弹窗隐藏时延迟打开、手动关闭、失败重试和选择 HTML 时的竞态。GPUI 测试验证启动请求与状态，真实 WebView 仍需窗口验收。用 Node 22+ 运行 `node --test scripts/tests/design-preview-live.test.mjs scripts/tests/design-boards.test.mjs` 可验证 Chromium 里的多板选择、平移缩放、逐板刷新、变化定位和点选反馈。画布回归同时检查聚焦时的响应式宽度、手动缩放后的中心保持，以及真实子页面在切板、切工具、切设备、Esc 和刷新后的点选取消。测试会查找本机 Edge 或 Chrome，也可通过 `CHROMIUM_PATH` 指定浏览器。
+
+在 Windows 桌面验收时，进入含多个画板的 Design 项目，确认无需点击“打开预览”便显示页面，再保存其中一个 HTML。截取整个可见窗口，检查左栏对话与右侧画板同时可见，且光标标出刚改动的元素。点击「点选反馈」并选择页面元素后，直接键入中文修改要求，确认内容追加在元素信息后、原草稿保留且没有自动发送；窄窗应自动切回对话。普通浏览画板后再次点击对话输入框，也应能正常键入。`design_annotation` 测试过滤器覆盖草稿、光标、焦点、窄窗回切及不可编辑会话保护；原生 WebView 与输入法焦点仍需桌面验收。打开「设计说明」检查画布让出弹窗，关闭后检查画板和选中项恢复。手动关闭预览后等待几个刷新周期，确认保持关闭且可重新打开。WebView 自身的截图无法检出桌面窗口遮挡。
+
+Design 受管理工作目录回归同样包含在 `design` 测试过滤器中：检查不同工作区/项目隔离、会话共享目录、原工作区仍用于 Coding、实际离线 CLI 的执行目录、资源复制与原文件保留、旧项目迁移、首次 HTML 自动发现和不安全路径拒绝。全窗验收另需在新项目发送设计要求，确认首次输出自动显示，并检查输出位于应用数据目录中。
+
+Design 下拉列表回归使用 `cargo test --locked --features ui-tests --bin conduit design -- --test-threads=1`。覆盖单行标题与 ID 搜索、复制原生 ID 且不切会话、待生成 ID 的禁用状态、键盘选择、新建对话、归档草稿保留、删除确认与取消、运行中及只读保护、空项目重新进入、对话栏新建项目入口、工作副本与快照切换，以及 Esc、外部点击和模式切换时的关闭。画板截帧测试覆盖 PNG 解码、错误拒绝及关闭后迟到回调隔离。原生验收另需检查菜单展开时保留当前画面而非白板、菜单可操作，关闭或移除下拉入口后恢复实时画板；静帧和逻辑测试不能代替原生窗口的层级验证。
+
 [smoke.ps1](../scripts/smoke.ps1)提供窗口启动冒烟，[ui-acceptance.ps1](../scripts/ui-acceptance.ps1)提供自动预验。运行前阅读脚本参数和环境要求。隐藏进程仍在运行、一次截图或 GPUI 模拟输入均不能替代完整人工验收。
 
 | 场景 | 验收重点 |
 | --- | --- |
 | 输入与 IME | 微软拼音和另一常用输入法；候选确认不误发送，换行、`@`、双 Shift、Esc 与粘贴互不抢占 |
 | 会话并发 | 多工作区/多引擎持续输出，切换保留草稿和阅读位置，停止只影响目标任务，审批不会串会话 |
+| Design 与 Coding | 首页和 Coding 不创建预览；恢复 Design 后手动打开，初始化中切走也不重新出现；单实例预览、设备切换、点选反馈只填草稿、完整版本确认、交接保存后切换且不自动发送、旧 Coding 基线保持不变；关闭后确认所属浏览器进程最终退出 |
 | 工作区长列表 | 100 条会话展开后从中间精简；标题吸顶与跨组替换、标题上的滚轮、置顶保留、当前聊天与草稿不变；标题右侧浅底列表图标和底部“精简列表”均可点击，鼠标精简无边框，键盘圆角焦点不改变行尺寸与位置 |
 | 队列与恢复 | 排队、撤回编辑、保存失败、取消、普通退出及更新后恢复正文与附件，不重复发送 |
 | 阅读与文件 | 长回复、代码、Mermaid、文本选择复制、冷正文加载/重试、精确/模糊查找和独立滚动；Markdown 悬浮大纲的层级、折叠、重复标题跳转、窄视口和内容刷新 |

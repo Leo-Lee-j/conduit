@@ -27,8 +27,9 @@ mod tests {
         let _locale = crate::test_support::chinese();
         cx.update(gpui_kit::init);
         cx.add_window_view(|window, cx| {
-            let app =
-                cx.new(|cx| ConduitApp::with_store(window, cx, Ok(Store::default()), false, false));
+            let app = cx.new(|cx| {
+                ConduitApp::coding_fixture(window, cx, Ok(Store::default()), false, false)
+            });
             let editor = cx.new(|cx| super::ConfigEditor {
                 app: app.clone(),
                 path: Store::path().with_file_name("hfe-config.json"),

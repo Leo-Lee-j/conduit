@@ -46,7 +46,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<ConduitApp>, &mut VisualTestConte
     let output = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let app = cx.new(|cx| {
-            let mut app = ConduitApp::with_store(window, cx, Ok(store), false, false);
+            let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
             app.startup = None;
             app.writable = true;
             app.connection_settings.engine = Provider::Codex;

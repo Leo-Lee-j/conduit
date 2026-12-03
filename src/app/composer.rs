@@ -1,6 +1,7 @@
 //! Composer attachments and file selection.
 
 use super::*;
+use chat::ChatLayout;
 
 mod binding;
 pub(in crate::app) use binding::{ComposerBinding, EditorState};
@@ -634,14 +635,19 @@ impl ConduitApp {
 
     pub(super) fn render_composer(
         &mut self,
-        _selected: Option<&SessionSummary>,
+        layout: ChatLayout,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_composer_for(self.composer_binding(), window, cx)
+        self.render_composer_for(self.composer_binding(), layout, window, cx)
     }
 
-    fn render_bound_composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bound_composer(
+        &mut self,
+        layout: ChatLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let session_id = self.composer_session().unwrap_or_default();
         let has_session = self.composer_session().is_some();
         let input = self.composer_input();
@@ -683,8 +689,10 @@ impl ConduitApp {
         // workspace at all. Keeping the same shell in all three states keeps
         // the chat area from changing size when the session state changes.
         let composer_enabled = can_edit && has_workspace;
+        let coding = layout == ChatLayout::Coding;
         let subagents = self
             .composer_session()
+            .filter(|_| coding)
             .and_then(|id| self.subagent_panel(id, cx));
         let composer_files = self.render_composer_files(composer_enabled, cx);
         let has_files = composer_files.is_some();
@@ -868,27 +876,29 @@ impl ConduitApp {
                         }
                         .into()
                     })
-                    .child(
-                        Button::new("chat-new-session")
-                            .ghost()
-                            .small()
-                            .compact()
-                            .h(px(28.))
-                            .icon(IconName::Plus)
-                            .tooltip(conduit::i18n::format(
-                                "composer.new_session_in_this_workspace",
-                                &[("arg0", self.composer_provider().label().to_string())],
-                            ))
-                            .accessibility_label(conduit::i18n::text_static(
-                                "composer.new_session_in_this_workspace_ba056f",
-                            ))
-                            .disabled(!composer_enabled)
-                            .when(composer_enabled, |button| button.cursor_pointer())
-                            .on_click(self.composer_listener(cx, |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.new_composer_session(window, cx);
-                            })),
-                    )
+                    .when(coding, |row| {
+                        row.child(
+                            Button::new("chat-new-session")
+                                .ghost()
+                                .small()
+                                .compact()
+                                .h(px(28.))
+                                .icon(IconName::Plus)
+                                .tooltip(conduit::i18n::format(
+                                    "composer.new_session_in_this_workspace",
+                                    &[("arg0", self.composer_provider().label().to_string())],
+                                ))
+                                .accessibility_label(conduit::i18n::text_static(
+                                    "composer.new_session_in_this_workspace_ba056f",
+                                ))
+                                .disabled(!composer_enabled)
+                                .when(composer_enabled, |button| button.cursor_pointer())
+                                .on_click(self.composer_listener(cx, |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.new_composer_session(window, cx);
+                                })),
+                        )
+                    })
                     .when(has_session, |row| {
                         row.child(self.permission_picker(app_entity.clone()))
                     })
@@ -988,11 +998,11 @@ impl ConduitApp {
             .and_then(|id| self.branch_status(id, cx));
         let turn_stats = self
             .composer_session()
-            .filter(|_| branch_status.is_none())
+            .filter(|_| coding && branch_status.is_none())
             .and_then(|id| self.turn_stats_tags(id, cx));
         let has_status_row = branch_status.is_some() || turn_stats.is_some();
         // Status, queued prompts, and the composer share the transcript column.
-        let status_row = div().w_full().px(px(chat::CHAT_CONTENT_GUTTER)).child(
+        let status_row = div().w_full().px(px(layout.gutter())).child(
             h_flex()
                 .id("turn-status-row")
                 .debug_selector(|| "turn-status-row".into())
@@ -1010,8 +1020,8 @@ impl ConduitApp {
                 .when_some(turn_stats, |row, tags| row.child(tags)),
         );
         let area = div()
-            .pt(px(chat::CHAT_BLOCK_GAP))
-            .pb(px(chat::CHAT_BLOCK_GAP))
+            .pt(px(layout.block_gap()))
+            .pb(px(layout.block_gap()))
             .child(
                 v_flex()
                     .w_full()
@@ -1023,11 +1033,12 @@ impl ConduitApp {
                             column.child(
                                 div()
                                     .w_full()
-                                    .px(px(chat::CHAT_CONTENT_GUTTER))
+                                    .px(px(layout.gutter()))
                                     .pb_2()
                                     .when(!self.store.ui.full_width_content, |row| {
-                                        row.max_w(px(chat::CHAT_CONTENT_MAX_WIDTH
-                                            + 2. * chat::CHAT_CONTENT_GUTTER))
+                                        row.max_w(px(
+                                            chat::CHAT_CONTENT_MAX_WIDTH + 2. * layout.gutter()
+                                        ))
                                     })
                                     .child(bubble),
                             )
@@ -1037,12 +1048,10 @@ impl ConduitApp {
                         div()
                             .relative()
                             .w_full()
-                            .px(px(chat::CHAT_CONTENT_GUTTER))
+                            .px(px(layout.gutter()))
                             .when(!self.store.ui.full_width_content, |card| {
-                                card.max_w(px(
-                                    chat::CHAT_CONTENT_MAX_WIDTH + 2. * chat::CHAT_CONTENT_GUTTER
-                                ))
-                                .mx_auto()
+                                card.max_w(px(chat::CHAT_CONTENT_MAX_WIDTH + 2. * layout.gutter()))
+                                    .mx_auto()
                             })
                             .child(composer)
                             .when(mentions_open, |area| {

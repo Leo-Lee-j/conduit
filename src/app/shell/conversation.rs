@@ -4,14 +4,31 @@ use super::*;
 impl ConduitApp {
     pub(in crate::app) fn render_chat_messages(
         &mut self,
-        selected: Option<&SessionSummary>,
-        timeline: Entity<ChatTimeline>,
-        source: TimelineSource,
-        focus: FocusHandle,
+        layout: ChatLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        source.refresh_outline(self);
+        self.render_chat_messages_for(self.timeline.clone(), self.chat_focus.clone(), layout, cx)
+    }
+
+    pub(in crate::app) fn render_chat_messages_for(
+        &mut self,
+        timeline: Entity<ChatTimeline>,
+        focus: FocusHandle,
+        layout: ChatLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let source = timeline.read(cx).rows.source.clone();
+        let coding = layout == ChatLayout::Coding;
+        if coding {
+            source.refresh_outline(self);
+        }
+        timeline.update(cx, |timeline, cx| timeline.sync(self, layout, cx));
+        let selected = source
+            .id(self)
+            .and_then(|id| self.session(id))
+            .map(SessionSummary::from);
         let workspace = selected
+            .as_ref()
             .and_then(|s| self.session_control.locate(&self.store.workspaces, s.id))
             .map(|(w, _)| w)
             .or(self.selected_workspace);
@@ -26,8 +43,8 @@ impl ConduitApp {
             .min_h_0()
             .overflow_y_scroll()
             .min_w_0()
-            .px_2()
-            .py_1()
+            .when(coding, |messages| messages.px_2().py_1())
+            .when(!coding, |messages| messages.py(px(layout.gutter())))
             .gap_5();
         if let Some(session) = selected {
             let unloaded = self
@@ -80,7 +97,7 @@ impl ConduitApp {
             {
                 // CLI commands can report activity before producing a transcript item.
                 messages = messages.child(
-                    div().w_full().px(px(chat::CHAT_CONTENT_GUTTER)).child(
+                    div().w_full().px(px(layout.gutter())).child(
                         div()
                             .w_full()
                             .when(!self.store.ui.full_width_content, |row| {
@@ -89,7 +106,7 @@ impl ConduitApp {
                             .child(footer),
                     ),
                 );
-            } else if session.message_count == 0 {
+            } else if session.message_count == 0 && coding {
                 messages = messages.child(
                     v_flex()
                         .flex_1()
@@ -131,10 +148,13 @@ impl ConduitApp {
                                 )),
                         ),
                 );
+            } else if session.message_count == 0 {
+                messages = messages.child(design_empty_hint());
             }
             if !unloaded && session.message_count > 0 {
                 messages = div()
                     .id("messages")
+                    .debug_selector(|| "chat-transcript".into())
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -161,11 +181,13 @@ impl ConduitApp {
                             div()
                                 .absolute()
                                 .bottom(px(12.))
-                                .right(px(24.))
+                                .right(px(layout.gutter()))
                                 .child(self.timeline_latest_button(source.clone(), cx)),
                         )
                     });
             }
+        } else if !coding {
+            messages = messages.child(design_empty_hint());
         } else if has_workspace {
             messages = messages.child(
                 v_flex()
@@ -217,7 +239,7 @@ impl ConduitApp {
         // Both columns use the same rail, outside the scrolling transcript and
         // balanced on the other side so it stays aligned with the composer.
         let mut message_area = h_flex().flex_1().min_h_0().min_w_0().items_stretch();
-        if source.with_outline(self, |outline| !outline.entries.is_empty()) {
+        if coding && source.with_outline(self, |outline| !outline.entries.is_empty()) {
             message_area = message_area.child(
                 h_flex()
                     .w_full()
@@ -266,4 +288,14 @@ impl ConduitApp {
                     .text_color(rgb(palette().muted)),
             )
     }
+}
+
+fn design_empty_hint() -> Div {
+    v_flex()
+        .flex_1()
+        .justify_end()
+        .pb(px(ChatLayout::Design.block_gap()))
+        .text_size(ui_text_size(13.))
+        .text_color(rgb(palette().muted))
+        .child(conduit::i18n::text_static("design.conversation_hint"))
 }
