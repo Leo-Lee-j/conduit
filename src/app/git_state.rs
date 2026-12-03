@@ -37,6 +37,10 @@ pub(super) struct GitUi {
     pub(super) selected_files: HashMap<PathBuf, HashSet<String>>,
     /// Row selection for file operations, independent of commit checkboxes.
     pub(super) highlighted_files: HashMap<PathBuf, HashSet<String>>,
+    pub(super) stash_active: bool,
+    pub(super) stash_probe: Option<git::StashProbe>,
+    pub(super) stashes: Option<Vec<git::StashEntry>>,
+    pub(super) stash_error: Option<String>,
 }
 impl Default for GitUi {
     fn default() -> Self {
@@ -68,6 +72,10 @@ impl Default for GitUi {
             group_by_status: false,
             selected_files: HashMap::new(),
             highlighted_files: HashMap::new(),
+            stash_active: false,
+            stash_probe: None,
+            stashes: None,
+            stash_error: None,
         }
     }
 }
@@ -83,26 +91,25 @@ pub(super) struct IncomingFetch {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum GitChangeGroup {
     Conflicts,
-    Changes,
+    Unstaged,
+    Staged,
     Untracked,
-    Added,
-    Modified,
-    Deleted,
 }
 
 impl GitChangeGroup {
-    pub(super) const ALL: [Self; 3] = [Self::Conflicts, Self::Changes, Self::Untracked];
-    pub(super) const STATUS: [Self; 4] =
-        [Self::Conflicts, Self::Added, Self::Modified, Self::Deleted];
+    pub(super) const ALL: [Self; 4] = [
+        Self::Conflicts,
+        Self::Unstaged,
+        Self::Staged,
+        Self::Untracked,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Conflicts => conduit::i18n::text_static("git_conflicts.title"),
-            Self::Changes => "Changes",
+            Self::Unstaged => conduit::i18n::text_static("git.unstaged"),
+            Self::Staged => conduit::i18n::text_static("git_ui.staged"),
             Self::Untracked => "Unversioned Files",
-            Self::Added => conduit::i18n::text_static("git_state.added"),
-            Self::Modified => conduit::i18n::text_static("git_state.modified"),
-            Self::Deleted => conduit::i18n::text_static("git_state.deleted"),
         }
     }
 
@@ -112,11 +119,9 @@ impl GitChangeGroup {
         }
         match self {
             Self::Conflicts => false,
-            Self::Changes => !file.untracked(),
+            Self::Unstaged => file.unstaged(),
+            Self::Staged => file.staged(),
             Self::Untracked => file.untracked(),
-            Self::Added => file.kind() == git::ChangeKind::Added,
-            Self::Modified => file.kind() == git::ChangeKind::Modified,
-            Self::Deleted => file.kind() == git::ChangeKind::Deleted,
         }
     }
 }

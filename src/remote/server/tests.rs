@@ -497,3 +497,50 @@ fn local_and_lan_hosts_never_persist_access() {
     assert!(!path.exists());
     host.revoke().unwrap();
 }
+
+#[test]
+fn event_stream_pushes_only_the_open_chats_generated_reply() {
+    use std::io::{BufRead, BufReader};
+    let fixture = Fixture::new();
+    let (cookie, _) = fixture.pair();
+    let live = |text: &str| LiveMessage {
+        id: "reply".into(),
+        text: text.into(),
+        truncated: false,
+    };
+    fixture.host.publish_live(HashMap::from([
+        (7, live("first")),
+        (8, live("another session")),
+    ]));
+    let response = fixture
+        .agent
+        .get(fixture.api("/events?session=7"))
+        .header("Cookie", &cookie)
+        .call()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut lines = BufReader::new(response.into_body().into_reader()).lines();
+    let mut next_live = || -> Value {
+        let mut live_event = false;
+        loop {
+            let line = lines.next().unwrap().unwrap();
+            if line == "event: live" {
+                live_event = true;
+            } else if live_event && let Some(data) = line.strip_prefix("data: ") {
+                return serde_json::from_str(data).unwrap();
+            }
+        }
+    };
+    let first = next_live();
+    assert_eq!(first["session_id"], "7");
+    assert_eq!(first["id"], "reply");
+    assert_eq!(first["text_preview"], "first");
+    // Republishing identical text must not wake the stream; the next event is the new text.
+    fixture
+        .host
+        .publish_live(HashMap::from([(7, live("first"))]));
+    fixture
+        .host
+        .publish_live(HashMap::from([(7, live("first, then more"))]));
+    assert_eq!(next_live()["text_preview"], "first, then more");
+}

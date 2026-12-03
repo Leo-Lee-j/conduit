@@ -40,6 +40,7 @@ pub(in crate::app) struct Row {
 pub(in crate::app) struct Rows {
     session: Option<u64>,
     provider: Option<Provider>,
+    visibility: super::Visibility,
     entries: Vec<Entry>,
     expansion: HashMap<String, bool>,
     pub rows: Vec<Row>,
@@ -85,6 +86,7 @@ impl Rows {
         &mut self,
         session: Option<&SessionRecord>,
         expansion: &HashMap<(u64, String), bool>,
+        visibility: super::Visibility,
     ) -> Option<Vec<Row>> {
         let id = session.map(|session| session.id);
         let provider = session.map(|session| session.provider);
@@ -99,6 +101,8 @@ impl Rows {
                 ..Default::default()
             };
         }
+        let visibility_changed = self.visibility != visibility;
+        self.visibility = visibility;
         let Some(session) = session else {
             return previous;
         };
@@ -107,8 +111,9 @@ impl Rows {
             .filter(|((owner, _), _)| *owner == session.id)
             .map(|((_, key), expanded)| (key.clone(), *expanded))
             .collect();
-        let mut rebuild =
-            self.entries.len() != session.messages.len() || self.expansion != expansion;
+        let mut rebuild = visibility_changed
+            || self.entries.len() != session.messages.len()
+            || self.expansion != expansion;
         if rebuild {
             self.invalidate();
         }
@@ -118,7 +123,8 @@ impl Rows {
             let recovered_error =
                 item.kind == ItemKind::Error && crate::failure::recovered(&session.messages, index);
             if self.entries.get(index).is_some_and(|entry| {
-                entry.identity.ptr_eq(&identity)
+                !visibility_changed
+                    && entry.identity.ptr_eq(&identity)
                     && (item.kind != ItemKind::Error || entry.shape.empty == recovered_error)
             }) {
                 continue;
@@ -128,13 +134,16 @@ impl Rows {
             {
                 self.classifications += 1;
             }
+            let visible = visibility.includes(item, session.provider)
+                && !(item.kind == ItemKind::Notice
+                    && item.key.starts_with("session-notice:codex:mcp:"))
+                && !recovered_error;
             let shape = Shape {
-                empty: !super::should_render_message_item(item, session.provider)
-                    || (item.kind == ItemKind::Notice
-                        && item.key.starts_with("session-notice:codex:mcp:"))
-                    || recovered_error,
-                activity: is_groupable_activity(item),
-                edit: item.kind == ItemKind::Tool
+                empty: !visible,
+                activity: visible && visibility.tools && is_groupable_activity(item),
+                edit: visible
+                    && visibility.tools
+                    && item.kind == ItemKind::Tool
                     && is_tool_edit(item)
                     && item.approval.as_ref().is_none_or(|approval| {
                         approval.status == crate::message_status::ApprovalStatus::Allowed
@@ -297,7 +306,11 @@ impl ConduitApp {
             .selected_session
             .and_then(|id| self.session_control.locate(&self.store.workspaces, id))
             .map(|(w, s)| &self.store.workspaces[w].sessions[s]);
-        let old = self.chat_rows.refresh(session, &self.tool_group_expansion);
+        let old = self.chat_rows.refresh(
+            session,
+            &self.tool_group_expansion,
+            super::Visibility::from(&self.store.ui),
+        );
         let rows = &self.chat_rows.rows;
         if self.timeline_session != self.selected_session {
             self.scroll.reset(rows.len());
@@ -399,7 +412,7 @@ mod tests {
             .unwrap(),
         );
         let mut rows = super::Rows::default();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows.len(), 1);
         let group = rows.group(16).unwrap();
         assert!(group.edits);
@@ -408,24 +421,24 @@ mod tests {
 
         let classifications = rows.classifications;
         let revision = rows.revision.get();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.classifications, classifications);
         assert_eq!(rows.revision.get(), revision);
 
         let mut next = edit(16, "Write");
         next.status = "running".into();
         session.messages.push(next);
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.group(17).unwrap().count, 17);
         assert!(rows.group(0).unwrap().running);
         session.messages[17].status = "completed".into();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert!(!rows.group(0).unwrap().running);
 
         let saved = serde_json::to_string(&session).unwrap();
         session = serde_json::from_str(&saved).unwrap();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.group(17).unwrap().count, 17);
         assert_eq!(session.messages.len(), 18);
@@ -452,7 +465,7 @@ mod tests {
                 edit(3, "MultiEdit"),
             ];
             let mut rows = super::Rows::default();
-            rows.refresh(Some(&session), &Default::default());
+            rows.refresh(Some(&session), &Default::default(), Default::default());
             assert_eq!(rows.rows.len(), 3, "{kind}");
             assert_eq!(rows.group(0).unwrap().end, 2);
             assert_eq!(rows.group(4).unwrap().start, 3);
@@ -471,13 +484,13 @@ mod tests {
         ] {
             session.messages[1].approval.as_mut().unwrap().status = status;
             let mut rows = super::Rows::default();
-            rows.refresh(Some(&session), &Default::default());
+            rows.refresh(Some(&session), &Default::default(), Default::default());
             assert_eq!(rows.rows.len(), 3);
             assert!(rows.group(1).is_none());
         }
         session.messages[1].approval.as_mut().unwrap().status = ApprovalStatus::Allowed;
         let mut rows = super::Rows::default();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.group(0).unwrap().count, 3);
     }
@@ -490,7 +503,7 @@ mod tests {
             {"key":"error", "kind":"Error", "text":"Connection interrupted", "detail":"original diagnostic"}
         ])).unwrap();
         let mut rows = super::Rows::default();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
             vec![0, 1]
@@ -502,7 +515,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
             vec![0, 2]
@@ -526,7 +539,7 @@ mod tests {
             if restored {
                 session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
             }
-            rows.refresh(Some(&session), &Default::default());
+            rows.refresh(Some(&session), &Default::default(), Default::default());
             assert_eq!(
                 rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
                 vec![0, 3, 4, 5]
@@ -549,25 +562,100 @@ mod tests {
         let mut rows = super::Rows::default();
         for provider in Provider::ALL {
             session.provider = provider;
-            rows.refresh(Some(&session), &Default::default());
+            rows.refresh(Some(&session), &Default::default(), Default::default());
             let visible: Vec<_> = rows.rows.iter().map(|row| row.message).collect();
             assert_eq!(visible, vec![0, 1, 2, 4]);
         }
         session.provider = Provider::Codex;
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         session.messages[0].reasoning_summary = Some(false);
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows[0].message, 0);
         session.messages[0].text.clear();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(rows.rows[0].message, 1);
         let saved = serde_json::to_string(&session.messages).unwrap();
         session.messages = serde_json::from_str(&saved).unwrap();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
             vec![1, 2, 4]
         );
+    }
+
+    #[test]
+    fn chat_visibility_preserves_history_and_required_interaction() {
+        use crate::app::{Provider, chat::Visibility};
+        let mut session = crate::app::tests::session();
+        session.messages = serde_json::from_value(serde_json::json!([
+            {"key":"user", "kind":"User", "text":"Task"},
+            {"key":"read", "kind":"Tool", "text":"Read", "status":"completed"},
+            {"key":"summary", "kind":"Reasoning", "text":"Summary", "reasoning_summary":true},
+            {"key":"edit", "kind":"Tool", "text":"Edit", "status":"completed"},
+            {"key":"write", "kind":"Tool", "text":"Write", "status":"completed"},
+            {"key":"body", "kind":"Reasoning", "text":"Published thinking", "reasoning_summary":false},
+            {"key":"reply", "kind":"Assistant", "text":"Answer"},
+            {"key":"approval", "kind":"Tool", "text":"Edit", "approval":{"request":"pending", "status":"等待中"}},
+            {"key":"failed", "kind":"Tool", "text":"Read", "status":"failed"},
+            {"key":"question", "kind":"Tool", "text":"AskUserQuestion", "approval":{
+                "request":"question", "status":"已回答", "questions":[{
+                    "id":"q", "header":"Choice", "question":"Which?", "options":[],
+                    "multiple":false, "secret":false, "selected":[], "answers":["A"]
+                }]
+            }}
+        ])).unwrap();
+        let original = serde_json::to_value(&session.messages).unwrap();
+        let cases: &[(bool, bool, &[usize])] = &[
+            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9]),
+            (false, true, &[0, 2, 5, 6, 7, 8, 9]),
+            (true, false, &[0, 1, 3, 6, 7, 8, 9]),
+            (false, false, &[0, 6, 7, 8, 9]),
+            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9]),
+        ];
+        let mut rows = super::Rows::default();
+        for provider in Provider::ALL {
+            session.provider = provider;
+            for &(tools, reasoning, expected) in cases {
+                rows.refresh(
+                    Some(&session),
+                    &Default::default(),
+                    Visibility { tools, reasoning },
+                );
+                assert_eq!(
+                    rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
+                    expected,
+                    "{provider:?}: tools={tools}, reasoning={reasoning}",
+                );
+                assert_eq!(serde_json::to_value(&session.messages).unwrap(), original);
+                if !tools {
+                    for index in [7, 8, 9] {
+                        assert!(
+                            rows.group(index).is_none(),
+                            "required records stay separate"
+                        );
+                    }
+                }
+            }
+        }
+        let hidden = Visibility {
+            tools: false,
+            reasoning: false,
+        };
+        rows.refresh(Some(&session), &Default::default(), hidden);
+        session.messages[2].text.push_str(" streamed update");
+        session.messages.push(edit(10, "Write"));
+        rows.refresh(Some(&session), &Default::default(), hidden);
+        assert_eq!(
+            rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
+            [0, 6, 7, 8, 9],
+            "new and updated hidden records must not create rows",
+        );
+        let saved = serde_json::to_string(&session.messages).unwrap();
+        session.messages = serde_json::from_str(&saved).unwrap();
+        rows.refresh(Some(&session), &Default::default(), Default::default());
+        assert!(rows.rows.iter().any(|row| row.message == 2));
+        assert!(rows.rows.iter().any(|row| row.message == 10));
+        assert_eq!(serde_json::to_string(&session.messages).unwrap(), saved);
     }
 
     #[test]
@@ -584,17 +672,17 @@ mod tests {
         let mut rows = super::Rows::default();
         let visible =
             |rows: &super::Rows| rows.rows.iter().map(|row| row.message).collect::<Vec<_>>();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(visible(&rows), [2, 3]);
         session.messages[0]
             .text
             .push_str("Inspect files**\n\n**Check tests**");
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(visible(&rows), [2, 3]);
 
         let revision = rows.mapping_revision;
         session.messages[0].text.push_str("\n\nRead.");
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(visible(&rows), [0, 2, 3]);
         assert_ne!(rows.mapping_revision, revision);
 
@@ -602,11 +690,11 @@ mod tests {
         // visible row should survive either that snapshot or a history reload.
         session.messages[0].text = "**Inspect files**\n\n**Check tests**".into();
         session.messages[0].status = "completed".into();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(visible(&rows), [2, 3]);
         let saved = serde_json::to_string(&session.messages).unwrap();
         session.messages = serde_json::from_str(&saved).unwrap();
-        rows.refresh(Some(&session), &Default::default());
+        rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(visible(&rows), [2, 3]);
         assert_eq!(
             session.messages.len(),

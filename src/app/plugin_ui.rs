@@ -544,6 +544,13 @@ impl ConduitApp {
         matches!(&item.action, ActivityAction::OpenView(id) if id == self.plugins.selected())
     }
     fn activity_button(&self, item: &ActivityItem, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.activity_selected(item);
+        let icon = Icon::new(activity_icon(&item.icon).unwrap_or(FullIconName::CirclePile));
+        let icon = if selected {
+            icon.text_color(rgb(palette().activity_running))
+        } else {
+            icon
+        };
         let adapter = match &item.action {
             ActivityAction::OpenView(id) => self.plugins.adapter(id),
             _ => None,
@@ -575,8 +582,8 @@ impl ConduitApp {
             .w(px(RAIL_BUTTON_SIZE))
             .h(px(RAIL_BUTTON_SIZE))
             .flex_shrink_0()
-            .icon(activity_icon(&item.icon).unwrap_or(FullIconName::CirclePile))
-            .selected(self.activity_selected(item))
+            .icon(icon)
+            .selected(selected)
             .tooltip(tooltip)
             .accessibility_label(contribution_title(item.id.as_str(), &item.title))
             .disabled(request.is_none())
@@ -763,6 +770,12 @@ impl ConduitApp {
                 })
                 .collect();
             let selected = hidden.iter().any(|(_, _, selected)| *selected);
+            let icon = Icon::new(IconName::Ellipsis);
+            let icon = if selected {
+                icon.text_color(rgb(palette().activity_running))
+            } else {
+                icon
+            };
             let app = cx.entity();
             rail = rail.child(
                 navigation_button_row().child(
@@ -774,7 +787,7 @@ impl ConduitApp {
                         .w(px(RAIL_BUTTON_SIZE))
                         .h(px(RAIL_BUTTON_SIZE))
                         .flex_shrink_0()
-                        .icon(IconName::Ellipsis)
+                        .icon(icon)
                         .selected(selected)
                         .tooltip(conduit::i18n::text_static("plugin_ui.more_features"))
                         .accessibility_label(conduit::i18n::text_static("plugin_ui.more_features"))

@@ -36,6 +36,7 @@ struct Serving {
     host: Host,
     revision: u64,
     last_publish: Instant,
+    last_live: Instant,
 }
 
 impl RemoteUi {
@@ -198,6 +199,35 @@ fn shortened(text: &str, length: usize) -> (&str, bool) {
     (&text[..text.floor_char_boundary(length)], true)
 }
 
+/// The same failure card the desktop shows: classified title, one-line cause,
+/// guidance, and bounded raw details. Engine diagnostics are engine output,
+/// like assistant replies; Conduit-held credentials never enter them.
+fn remote_error(messages: &[ChatItem], index: usize) -> Value {
+    let item = &messages[index];
+    let raw = if item.detail.trim().is_empty() {
+        item.text.as_str()
+    } else {
+        item.detail.as_str()
+    };
+    let recovered = crate::failure::recovered(messages, index);
+    let (title, guidance) = if recovered {
+        (
+            conduit::i18n::text_static("chat.the_engine_encountered_a_problem_then_resumed"),
+            conduit::i18n::text_static("failure.recovered_guidance"),
+        )
+    } else {
+        (
+            crate::failure::failure_title(raw),
+            crate::failure::failure_guidance(raw),
+        )
+    };
+    let summary = crate::failure::failure_summary(raw);
+    let (detail, detail_truncated) = shortened(raw.trim(), 8 * 1024);
+    let detail = (!detail.is_empty() && detail != summary.trim()).then_some(detail);
+    json!({"title": title, "summary": summary, "guidance": guidance, "recovered": recovered,
+        "detail": detail, "detail_truncated": detail.is_some() && detail_truncated})
+}
+
 fn remote_dialog_title() -> Div {
     h_flex()
         .gap_2()
@@ -324,6 +354,7 @@ impl ConduitApp {
             host: host.clone(),
             revision: self.session_control.global_revision,
             last_publish: Instant::now(),
+            last_live: Instant::now(),
         });
         cx.spawn(async move |this, cx| {
             while let Ok(request) = requests.recv().await {
@@ -513,7 +544,11 @@ impl ConduitApp {
                     } else {
                         shortened(&item.text, 32 * 1024)
                     };
-                    items.push(json!({"id": item.key, "kind": kind, "text_preview": preview, "content_truncated": truncated, "created_at": item.created_at}));
+                    let mut entry = json!({"id": item.key, "kind": kind, "text_preview": preview, "content_truncated": truncated, "created_at": item.created_at});
+                    if item.kind == ItemKind::Error {
+                        entry["error"] = remote_error(&session.messages, cursor);
+                    }
+                    items.push(entry);
                 }
                 items.reverse();
                 Ok(
@@ -596,6 +631,30 @@ impl ConduitApp {
             "channels": choices.into_iter().map(|choice| json!({"id": choice.channel, "name": choice.label,
                 "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
         )
+    }
+
+    /// The trailing assistant reply of each running session, bounded like history previews.
+    fn remote_live_messages(&self) -> std::collections::HashMap<u64, remote::LiveMessage> {
+        self.session_control
+            .runs
+            .keys()
+            .filter_map(|&id| {
+                let session = self.remote_target(id).ok()?;
+                let item = session
+                    .messages
+                    .last()
+                    .filter(|item| item.kind == ItemKind::Assistant)?;
+                let (text, truncated) = shortened(&item.text, 32 * 1024);
+                Some((
+                    id,
+                    remote::LiveMessage {
+                        id: item.key.clone(),
+                        text: text.to_owned(),
+                        truncated,
+                    },
+                ))
+            })
+            .collect()
     }
 
     fn remote_target(&self, id: u64) -> Result<&SessionRecord, Fault> {
@@ -1121,6 +1180,20 @@ impl ConduitApp {
             };
             pending.host.complete(&pending.operation, reply);
         }
+        // Push the replies being generated about ten times a second; the open chat
+        // updates its last message in place instead of refetching history.
+        if self
+            .remote
+            .server
+            .as_ref()
+            .is_some_and(|server| server.last_live.elapsed() >= Duration::from_millis(100))
+        {
+            let live = self.remote_live_messages();
+            if let Some(server) = &mut self.remote.server {
+                server.last_live = Instant::now();
+                server.host.publish_live(live);
+            }
+        }
         if let Some(server) = &mut self.remote.server {
             let revision = self.session_control.global_revision;
             // Coalesce token updates and publish after the desktop merges runtime events.
@@ -1418,6 +1491,44 @@ fn stale() -> Fault {
 #[cfg(all(test, feature = "ui-tests"))]
 #[path = "remote/coverage.rs"]
 mod coverage;
+
+#[cfg(test)]
+mod error_payload_tests {
+    use super::remote_error;
+    use crate::app::apply_event;
+    use crate::{domain::ItemKind, protocol::Event};
+
+    #[test]
+    fn remote_errors_carry_the_desktop_failure_card_with_bounded_details() {
+        let _locale = crate::test_support::chinese();
+        let mut session = crate::app::tests::session();
+        let raw = format!(
+            "API Error: 429 rate limit exceeded\n{}",
+            "x".repeat(20 * 1024)
+        );
+        apply_event(&mut session, "turn-0", Event::Failure(raw.into()));
+        let index = session
+            .messages
+            .iter()
+            .position(|item| item.kind == ItemKind::Error)
+            .unwrap();
+        let item = &session.messages[index];
+        let source = if item.detail.trim().is_empty() {
+            &item.text
+        } else {
+            &item.detail
+        };
+        let error = remote_error(&session.messages, index);
+        assert_eq!(error["recovered"], false);
+        assert_eq!(error["title"], crate::failure::failure_title(source));
+        assert_eq!(error["summary"], crate::failure::failure_summary(source));
+        assert_eq!(error["guidance"], crate::failure::failure_guidance(source));
+        let detail = error["detail"].as_str().unwrap();
+        assert!(detail.starts_with("API Error: 429"));
+        assert!(detail.len() <= 8 * 1024);
+        assert_eq!(error["detail_truncated"], true);
+    }
+}
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {

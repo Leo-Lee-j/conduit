@@ -210,6 +210,16 @@ impl ConduitApp {
         disabled: bool,
         view: Entity<Self>,
     ) -> SettingGroup {
+        let show_tools = switch_field(
+            view.clone(),
+            |app| app.store.ui.show_tool_calls,
+            ConduitApp::set_tool_calls_visible,
+        );
+        let show_reasoning = switch_field(
+            view.clone(),
+            |app| app.store.ui.show_reasoning,
+            ConduitApp::set_reasoning_visible,
+        );
         let collapse_reasoning = switch_field(
             view.clone(),
             |app| app.store.ui.collapse_reasoning,
@@ -225,10 +235,26 @@ impl ConduitApp {
         ))
         .items(vec![
             SettingItem::new(
+                conduit::i18n::text_static("settings.general.show_tool_calls"),
+                show_tools,
+            )
+            .description(conduit::i18n::text_static(
+                "settings.general.show_tool_calls_description",
+            ))
+            .disabled(disabled),
+            SettingItem::new(
+                conduit::i18n::text_static("settings.general.show_reasoning"),
+                show_reasoning,
+            )
+            .description(conduit::i18n::text_static(
+                "settings.general.show_reasoning_description",
+            ))
+            .disabled(disabled),
+            SettingItem::new(
                 conduit::i18n::text_static("settings.general.collapse_reasoning"),
                 collapse_reasoning,
             )
-            .disabled(disabled),
+            .disabled(disabled || !self.store.ui.show_reasoning),
             SettingItem::new(
                 conduit::i18n::text_static("settings.general.auto_collapse_question_history"),
                 collapse_questions,

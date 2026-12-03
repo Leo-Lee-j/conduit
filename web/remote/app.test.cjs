@@ -501,3 +501,48 @@ test("creating from an open session drawer selects the new session without losin
   assert.equal(f.run("model.browserOpen"), false);
   assert.equal(f.run("stored('conduit-draft-1')"), "keep");
 });
+
+test("engine errors show the desktop failure card with collapsible bounded details", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.latest = [{id:'e', kind:'error', text_preview:'generic', error:{title:'服务限流或额度不足', summary:'API Error: 429', guidance:'稍后重试', detail:'API Error: 429\\nretry-after: 30', detail_truncated:true}}]; renderMessages('ready');`);
+  const article = f.get("messages").children[0];
+  assert.equal(article.children[0].textContent, "服务限流或额度不足");
+  assert.equal(article.children[1].textContent, "API Error: 429");
+  assert.equal(article.children[2].textContent, "稍后重试");
+  assert.deepEqual(article.querySelectorAll("pre").map(pre => pre.textContent), ["API Error: 429\nretry-after: 30"]);
+  assert.match(article.querySelectorAll("details")[0].children.at(-1).textContent, /电脑查看/);
+  f.run(`model.latest = [{id:'old', kind:'error', text_preview:'generic'}]; renderMessages('ready');`);
+  const legacy = f.get("messages").children[0];
+  assert.equal(legacy.children[0].textContent, "运行错误");
+  assert.match(legacy.children[1].textContent, /电脑查看详情/);
+});
+
+test("menu badge counts running sessions other than the open one", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.workspaces = [{id:'epoch', name:'A', running_count:2}, {id:'b', name:'B', running_count:1}];
+    model.session = {id:'1', workspace_id:'epoch', state:'running', run_id:'r'}; model.sessionFresh = true; renderWorkspaces();`);
+  assert.equal(f.get("menu-badge").textContent, "2");
+  assert.equal(f.get("menu-badge").hidden, false);
+  f.run(`model.session.state = 'idle'; renderWorkspaces();`);
+  assert.equal(f.get("menu-badge").textContent, "3");
+  f.run(`model.workspaces = [{id:'epoch', name:'A', running_count:1}]; model.session.state = 'running'; renderWorkspaces();`);
+  assert.equal(f.get("menu-badge").hidden, true);
+  f.run(`model.workspaces[0].running_count = 4; online(false);`);
+  assert.equal(f.get("menu-badge").hidden, true);
+});
+
+test("live events update only the growing last message", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.session = {id: '5'}; model.history = [{id: 'u1', kind: 'user', text_preview: '提问'}];
+    model.latest = [{id: 'reply', kind: 'assistant', text_preview: '回复开始'}]; renderMessages('ready');`);
+  assert.equal(f.get("messages").children[1].dataset.id, "reply");
+  f.set("event", { data: JSON.stringify({ session_id: '5', id: 'reply', kind: 'assistant', text_preview: '回复开始，然后又多了很多字' }) });
+  f.run(`liveMessage(event)`);
+  assert.equal(f.json("model.latest[0].text_preview"), "回复开始，然后又多了很多字");
+  assert.equal(f.get("messages").children[1].dataset.id, "reply");
+  // Other sessions don't interfere.
+  f.set("event", { data: JSON.stringify({session_id: '999', id: 'other', kind: 'assistant', text_preview: 'different session'}) });
+  f.run(`liveMessage(event)`);
+  assert.equal(f.json("model.latest[0].text_preview"), "回复开始，然后又多了很多字");
+});
+

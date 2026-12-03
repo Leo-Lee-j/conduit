@@ -957,7 +957,7 @@ fn contiguous_tool_groups_keep_reasoning_independently_visible() {
     s.messages
         .push(activity("reply", ItemKind::Assistant, "done", ""));
     let mut rows = super::chat::rows::Rows::default();
-    rows.refresh(Some(&s), &Default::default());
+    rows.refresh(Some(&s), &Default::default(), Default::default());
     assert_eq!(
         rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
         vec![0, 2, 3, 4]

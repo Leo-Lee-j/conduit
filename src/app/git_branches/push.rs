@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::skeleton::Skeleton;
 
 pub(super) struct PushReview {
     workspace: PathBuf,
@@ -120,6 +121,53 @@ impl PushReview {
         })
         .detach();
     }
+
+    fn open_file(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(details) = &self.details else {
+            return;
+        };
+        let Some(file) = details.files.get(index).cloned() else {
+            return;
+        };
+        let request = git::CommitDiffRequest {
+            oid: details.oid.clone(),
+            parent: details.parent.clone(),
+        };
+        let viewer = cx
+            .new(|cx| GitDiffDialog::new_commit(self.workspace.clone(), file, request, window, cx));
+        window.open_dialog(cx, move |dialog, window, _| {
+            let viewport = window.viewport_size();
+            let width = (f32::from(viewport.width) - 48.).clamp(320., 1360.);
+            let height = (f32::from(viewport.height) - 72.).clamp(240., 880.);
+            let viewer = viewer.clone();
+            dialog
+                .w(px(width))
+                .p_0()
+                .gap_0()
+                .close_button(false)
+                .content(move |content, _, _| {
+                    content.child(div().w_full().h(px(height)).child(viewer.clone()))
+                })
+        });
+    }
+}
+
+fn skeleton(id: &'static str) -> impl IntoElement {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .gap_3()
+        .children([0.75, 0.55, 0.85, 0.65, 0.45].map(|width| {
+            Skeleton::new()
+                .w(relative(width))
+                .h(px(12.))
+                .flex_shrink_0()
+                .rounded_sm()
+        }))
 }
 
 impl Render for PushReview {
@@ -131,13 +179,6 @@ impl Render for PushReview {
             .w_full()
             .gap_2()
             .min_w_0();
-        if self.loading {
-            return body.child(
-                div()
-                    .h(px(height))
-                    .child(conduit::i18n::text_static("git_log.loading_commits")),
-            );
-        }
         if let Some(error) = &self.error {
             body = body.child(
                 div()
@@ -145,32 +186,47 @@ impl Render for PushReview {
                     .child(error.clone()),
             );
         }
-        let Some(preview) = &self.preview else {
-            return body;
-        };
-        body = body.child(div().text_color(rgb(palette().muted)).child(
-            conduit::i18n::text_static(if preview.target_known {
-                "git_push.local_snapshot"
-            } else {
-                "git_push.unknown_target"
-            }),
-        ));
+        body = body.child(
+            div()
+                .min_h(px(20.))
+                .line_height(px(20.))
+                .text_color(rgb(palette().muted))
+                .when_some(self.preview.as_ref(), |hint, preview| {
+                    hint.child(conduit::i18n::text_static(if preview.target_known {
+                        "git_push.local_snapshot"
+                    } else {
+                        "git_push.unknown_target"
+                    }))
+                }),
+        );
         let mut commits = v_flex()
             .id("push-commits")
             .debug_selector(|| "push-commits".into())
             .w(relative(0.44))
             .h_full()
             .min_w_0()
+            .min_h_0()
             .overflow_y_scroll()
             .gap_1()
             .p_2()
             .border_1()
             .border_color(rgb(palette().border))
             .rounded_md();
-        if preview.commits.is_empty() {
+        if self.loading {
+            commits = commits.child(skeleton("push-commits-skeleton"));
+        } else if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.commits.is_empty())
+        {
             commits = commits.child(conduit::i18n::text_static("git_push.up_to_date"));
         }
-        for (index, (oid, subject)) in preview.commits.iter().enumerate() {
+        for (index, (oid, subject)) in self
+            .preview
+            .iter()
+            .flat_map(|preview| &preview.commits)
+            .enumerate()
+        {
             let selected = self.selected.as_ref() == Some(oid);
             let oid = oid.clone();
             commits = commits.child(
@@ -195,49 +251,72 @@ impl Render for PushReview {
                     .on_click(cx.listener(move |this, _, _, cx| this.select(oid.clone(), cx))),
             );
         }
-        if preview.has_more {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.has_more)
+        {
             commits = commits.child(conduit::i18n::text_static("git_push.more_commits"));
         }
-        let mut details = v_flex().flex_1().min_w_0().h_full().gap_2();
+        let mut files = v_flex()
+            .id("push-files")
+            .debug_selector(|| "push-files".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .border_1()
+            .border_color(rgb(palette().border))
+            .rounded_md();
+        let mut message = div()
+            .id("push-message")
+            .debug_selector(|| "push-message".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .border_1()
+            .border_color(rgb(palette().border))
+            .rounded_md();
         if let Some(commit) = &self.details {
-            let files = v_flex()
-                .id("push-files")
-                .debug_selector(|| "push-files".into())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_2()
-                .border_1()
-                .border_color(rgb(palette().border))
-                .rounded_md()
+            files = files
                 .child(conduit::i18n::format(
                     "git_push.file_count",
                     &[("count", commit.files.len().to_string())],
                 ))
-                .children(commit.files.iter().map(|file| {
+                .children(commit.files.iter().enumerate().map(|(index, file)| {
                     div()
+                        .id(("push-file", index))
+                        .debug_selector(move || format!("push-file-{index}"))
                         .flex_shrink_0()
                         .min_w_0()
                         .truncate()
+                        .cursor_pointer()
+                        .hover(|row| row.bg(rgb(palette().surface_hover)))
                         .text_color(rgb(git_change_color(file.kind())))
                         .child(format!("{}  {}", file.index, file.path))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_))
+                            {
+                                this.open_file(index, window, cx);
+                            }
+                        }))
                 }));
-            details = details.child(files).child(
-                div()
-                    .id("push-message")
-                    .debug_selector(|| "push-message".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .border_1()
-                    .border_color(rgb(palette().border))
-                    .rounded_md()
-                    .child(commit.message.clone()),
-            );
-        } else if !preview.commits.is_empty() && self.error.is_none() {
-            details = details.child(conduit::i18n::text_static("git_log.loading_commits"));
+            message = message.child(commit.message.clone());
+        } else if self.loading || (self.selected.is_some() && self.error.is_none()) {
+            files = files.child(skeleton("push-files-skeleton"));
+            message = message.child(skeleton("push-message-skeleton"));
         }
+        let details = v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .gap_2()
+            .child(files)
+            .child(message);
         body.child(
             h_flex()
                 .w_full()

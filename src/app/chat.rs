@@ -39,7 +39,9 @@ pub(in crate::app) mod profiling;
 mod reference;
 pub(super) mod rows;
 mod turn_diff;
+mod visibility;
 pub(in crate::app) use reference::ReferenceChatView;
+pub(in crate::app) use visibility::Visibility;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod reasoning_tests;
@@ -1312,7 +1314,7 @@ impl ConduitApp {
         // instead of treating a long reply's empty first frame as its height.
         let markdown = self.session(session_id).and_then(|session| {
             let item = session.messages.get(index)?;
-            (should_render_message_item(item, session.provider)
+            (Visibility::from(&self.store.ui).includes(item, session.provider)
                 && (item.kind == ItemKind::Assistant
                     || (item.kind == ItemKind::Reasoning
                         && self.reasoning_expanded(session.id, item)
@@ -1376,7 +1378,7 @@ impl ConduitApp {
                 .h(px(0.))
                 .into_any_element();
         }
-        if !should_render_message_item(item, session.provider) {
+        if !Visibility::from(&self.store.ui).includes(item, session.provider) {
             return div()
                 .debug_selector(move || format!("empty-message-{index}"))
                 .h(px(0.))

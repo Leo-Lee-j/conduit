@@ -357,6 +357,12 @@ impl ConduitApp {
         let unstage_workspace = workspace.clone();
         let discard_app = app.clone();
         let discard_workspace = workspace.clone();
+        let stash_app = app.clone();
+        let stash_workspace = workspace.clone();
+        let stash_files = files.clone();
+        let can_stash = self.can_stash_files()
+            && !files.is_empty()
+            && files.iter().all(|file| !file.conflicted());
         menu.item(
             PopupMenuItem::new(if multiple {
                 conduit::i18n::format(
@@ -394,6 +400,18 @@ impl ConduitApp {
                     }
                 });
             }),
+        )
+        .item(
+            PopupMenuItem::new(conduit::i18n::text_static("git.stash.action"))
+                .icon(FullIconName::Archive)
+                .disabled(!can_stash)
+                .on_click(move |_, _, cx| {
+                    stash_app.update(cx, |this, cx| {
+                        if this.selected_workspace_path().as_ref() == Some(&stash_workspace) {
+                            this.stash_git_files(stash_files.clone(), cx);
+                        }
+                    });
+                }),
         )
         .separator()
         .item(
@@ -799,11 +817,7 @@ impl ConduitApp {
         let selected_for_unstage = selected_staged.clone();
         let clean = snapshot.is_clean();
         let can_stage = self.can_stage_files();
-        let active_groups = if self.git.group_by_status {
-            GitChangeGroup::STATUS.to_vec()
-        } else {
-            GitChangeGroup::ALL.to_vec()
-        };
+        let active_groups = GitChangeGroup::ALL.to_vec();
         let collapsed = active_groups
             .iter()
             .all(|kind| self.git.collapsed_groups.contains(kind));
@@ -918,8 +932,8 @@ impl ConduitApp {
                     )
                     .separator();
                 for (status, key) in [
-                    (false, "git_ui.group_by_version_control_status"),
-                    (true, "git_ui.group_by_added_modified_deleted"),
+                    (false, "git.stash.sort_by_path"),
+                    (true, "git.stash.sort_by_kind"),
                 ] {
                     let app = view.clone();
                     let workspace = path.clone();
@@ -2237,6 +2251,9 @@ impl ConduitApp {
         self.git.probe = None;
         self.git.auto_stage_after_refresh = false;
         self.git.snapshot = None;
+        self.git.stash_probe = None;
+        self.git.stashes = None;
+        self.git.stash_error = None;
         self.clear_tree_git_status();
         self.git.error = None;
         self.refresh_branches();
@@ -2440,13 +2457,17 @@ impl ConduitApp {
         self.git.error = None;
         let cached_tags = self.git.local_tags.get(&path).cloned();
         self.git.probe = Some(GitProbe::start(path, cached_tags));
-        self.git.auto_stage_after_refresh = true;
+        self.git.auto_stage_after_refresh = !self.git.stash_active;
+        if self.git.stash_active {
+            self.refresh_git_stashes();
+        }
         cx.notify();
     }
 
     /// Collect a finished Git probe; stale snapshots for another workspace are
     /// dropped so switching sessions cannot show the previous directory's diff.
     pub(super) fn poll_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_git_stashes(cx);
         let update = self
             .git
             .probe
@@ -2484,7 +2505,7 @@ impl ConduitApp {
                         snapshot
                             .files
                             .iter()
-                            .filter(|file| GitChangeGroup::Changes.contains(file))
+                            .filter(|file| !file.untracked() && !file.conflicted())
                             .map(|file| file.path.clone())
                             .collect()
                     });
@@ -2682,18 +2703,21 @@ impl ConduitApp {
             );
         } else {
             let mut groups = v_flex().w_full().flex_shrink_0().gap(px(2.));
-            for kind in if self.git.group_by_status {
-                GitChangeGroup::STATUS.to_vec()
-            } else {
-                GitChangeGroup::ALL.to_vec()
-            } {
-                let files: Vec<_> = snapshot
+            for kind in GitChangeGroup::ALL {
+                let mut files: Vec<_> = snapshot
                     .files
                     .iter()
                     .filter(|file| kind.contains(file))
                     .collect();
                 if files.is_empty() {
                     continue;
+                }
+                if self.git.group_by_status {
+                    files.sort_by_key(|file| match file.kind() {
+                        git::ChangeKind::Added => 0,
+                        git::ChangeKind::Modified => 1,
+                        git::ChangeKind::Deleted => 2,
+                    });
                 }
                 let collapsed = self.git.collapsed_groups.contains(&kind);
                 let toggle_kind = kind;
@@ -2863,12 +2887,15 @@ impl ConduitApp {
                             .unwrap_or_default();
                         rows = rows.child(
                             h_flex()
-                                .id(SharedString::from(format!("git-file-{}", file.path)))
+                                .id(SharedString::from(format!(
+                                    "git-file-{kind:?}-{}",
+                                    file.path
+                                )))
                                 .role(Role::Button)
                                 .aria_selected(highlighted)
                                 .debug_selector({
                                     let path = file.path.clone();
-                                    move || format!("git-change-file-{path}")
+                                    move || format!("git-change-file-{kind:?}-{path}")
                                 })
                                 .aria_label(conduit::i18n::format(
                                     "git_ui.double_click_to_open_a_diff_tab",
@@ -2925,6 +2952,18 @@ impl ConduitApp {
                                             == Some(&workspace)
                                         {
                                             this.open_git_diff(target, window, cx);
+                                            let scope = match kind {
+                                                GitChangeGroup::Staged => {
+                                                    git::FileDiffScope::Staged
+                                                }
+                                                GitChangeGroup::Unstaged => {
+                                                    git::FileDiffScope::Unstaged
+                                                }
+                                                _ => git::FileDiffScope::All,
+                                            };
+                                            if kind != GitChangeGroup::Conflicts {
+                                                this.set_active_diff_scope(scope, window, cx);
+                                            }
                                         }
                                     });
                                 })
@@ -2940,12 +2979,12 @@ impl ConduitApp {
                                 })
                                 .child(
                                     Checkbox::new(SharedString::from(format!(
-                                        "git-select-{}",
+                                        "git-select-{kind:?}-{}",
                                         file.path
                                     )))
                                     .debug_selector({
                                         let path = file.path.clone();
-                                        move || format!("git-select-{path}")
+                                        move || format!("git-select-{kind:?}-{path}")
                                     })
                                     .checked(checked)
                                     .disabled(
@@ -3023,6 +3062,8 @@ impl ConduitApp {
                                         }))
                                         .child(if file.untracked() {
                                             "?".to_string()
+                                        } else if kind == GitChangeGroup::Staged {
+                                            file.index.to_string()
                                         } else if file.worktree != ' ' {
                                             file.worktree.to_string()
                                         } else {
@@ -3034,12 +3075,12 @@ impl ConduitApp {
                                         div()
                                             .flex_shrink_0()
                                             .text_size(ui_text_size(10.))
-                                            .text_color(rgb(if file.fully_staged() {
+                                            .text_color(rgb(if kind == GitChangeGroup::Staged {
                                                 row_palette.highlight_text
                                             } else {
                                                 row_palette.muted
                                             }))
-                                            .child(if file.fully_staged() {
+                                            .child(if kind == GitChangeGroup::Staged {
                                                 conduit::i18n::text_static("git_ui.staged")
                                             } else {
                                                 conduit::i18n::text_static("git.unstaged")

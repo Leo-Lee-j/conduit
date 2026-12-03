@@ -80,9 +80,14 @@ impl TimelineSource {
         let mut state = state.borrow_mut();
         let top = state.scroll.logical_scroll_top();
         let anchor = state.rows.rows.get(top.item_ix).map(|row| row.key.clone());
+        let anchor_message = state.rows.message(top.item_ix);
         let session = app.session(state.session);
         let revision = state.rows.revision.get();
-        let old = state.rows.refresh(session, &app.tool_group_expansion);
+        let old = state.rows.refresh(
+            session,
+            &app.tool_group_expansion,
+            chat::Visibility::from(&app.store.ui),
+        );
         if let Some(old) = old
             && old != state.rows.rows
         {
@@ -99,7 +104,10 @@ impl TimelineSource {
                 .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
             if !state.at_bottom
                 && let Some(anchor) = anchor
-                && let Some(row) = rows.iter().position(|row| row.key == anchor)
+                && let Some(row) = rows
+                    .iter()
+                    .position(|row| row.key == anchor)
+                    .or_else(|| state.rows.row(anchor_message))
             {
                 state.scroll.scroll_to(ListOffset {
                     item_ix: row,

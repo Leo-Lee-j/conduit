@@ -112,7 +112,15 @@ impl SettingsContent {
             .min_w_0()
             .w_full()
             .when_some(self.toolbar, |content, toolbar| {
-                content.child(div().w_full().min_w_0().flex_shrink_0().child(toolbar))
+                content.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(settings_group_border())
+                        .child(toolbar),
+                )
             })
             .child(div().w_full().min_w_0().flex_1().min_h_0().child(self.body))
     }
@@ -151,7 +159,7 @@ fn settings_scroll_area(id: &'static str) -> Stateful<Div> {
 fn settings_group_style() -> StyleRefinement {
     StyleRefinement::default()
         .min_w_0()
-        .rounded(px(4.))
+        .rounded(px(8.))
         .border_1()
         .border_color(settings_group_border())
         .p_3()
@@ -204,7 +212,18 @@ pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
         .variant(GroupBoxVariant::Normal)
         .title(title)
         .gap_2()
-        .content_style(&settings_group_style().gap_1())
+        .text_size(ui_text_size(14.))
+        .font_semibold()
+        .content_style(
+            &settings_group_style()
+                .rounded_none()
+                .border_0()
+                .border_t_1()
+                .px_0()
+                .py_2()
+                .gap_2()
+                .font_normal(),
+        )
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.

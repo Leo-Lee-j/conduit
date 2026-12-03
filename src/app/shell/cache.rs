@@ -10,6 +10,7 @@ pub(super) struct State {
     typography: ChatTypography,
     palette: theme::Palette,
     full_width: bool,
+    visibility: chat::Visibility,
     collapse_reasoning: bool,
     auto_collapse_question_history: bool,
     monitor: bool,
@@ -61,6 +62,7 @@ impl State {
             typography: app.chat_typography(),
             palette: palette(),
             full_width: app.store.ui.full_width_content,
+            visibility: chat::Visibility::from(&app.store.ui),
             collapse_reasoning: app.store.ui.collapse_reasoning,
             auto_collapse_question_history: app.store.ui.auto_collapse_question_history,
             monitor: app.store.ui.performance_monitor,
@@ -93,6 +95,7 @@ impl ChatTimeline {
             if layout_changed
                 || self.render_state.as_ref().is_some_and(|previous| {
                     previous.typography != state.typography
+                        || previous.visibility != state.visibility
                         || previous.collapse_reasoning != state.collapse_reasoning
                         || previous.auto_collapse_question_history
                             != state.auto_collapse_question_history

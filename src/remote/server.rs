@@ -49,9 +49,27 @@ struct Shared {
     identity: Mutex<Identity>,
     requests: async_channel::Sender<Request>,
     revision: watch::Sender<u64>,
+    /// Replies being generated, by session. Each entry is a bounded full
+    /// replacement, so a reconnecting page never has to stitch deltas.
+    live: watch::Sender<HashMap<u64, Live>>,
+    live_version: std::sync::atomic::AtomicU64,
     shutdown: watch::Sender<bool>,
     api_slots: Arc<Semaphore>,
     event_slots: Arc<Semaphore>,
+}
+
+/// The assistant reply a running session is currently generating.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveMessage {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
+}
+
+#[derive(Clone)]
+struct Live {
+    version: u64,
+    message: LiveMessage,
 }
 
 struct Identity {
@@ -158,6 +176,7 @@ impl Host {
             .build()?;
         let (requests, receiver) = async_channel::bounded(32);
         let (revision, _) = watch::channel(0);
+        let (live, _) = watch::channel(HashMap::new());
         let (shutdown, _) = watch::channel(false);
         let host = Self(Arc::new(Shared {
             authority: origin.split_once("://").unwrap().1.into(),
@@ -179,6 +198,8 @@ impl Host {
             }),
             requests,
             revision,
+            live,
+            live_version: std::sync::atomic::AtomicU64::new(0),
             shutdown,
             api_slots: Arc::new(Semaphore::new(32)),
             event_slots: Arc::new(Semaphore::new(4)),
@@ -270,6 +291,29 @@ impl Host {
         self.0
             .revision
             .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Replace the set of replies being generated; only changed sessions wake subscribers.
+    pub(crate) fn publish_live(&self, current: HashMap<u64, LiveMessage>) {
+        let shared = &self.0;
+        shared.live.send_if_modified(|live| {
+            let before = live.len();
+            live.retain(|id, _| current.contains_key(id));
+            let mut changed = live.len() != before;
+            for (id, message) in current {
+                if live.get(&id).is_some_and(|entry| entry.message == message) {
+                    continue;
+                }
+                // A process-wide counter keeps versions unique if a session restarts streaming.
+                let version = shared
+                    .live_version
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
+                live.insert(id, Live { version, message });
+                changed = true;
+            }
+            changed
+        });
     }
 
     pub(crate) fn authorized(&self, device: &str) -> bool {
@@ -1106,7 +1150,73 @@ async fn operation(
     ))
 }
 
-async fn events(State(host): State<Host>, headers: HeaderMap) -> Result<impl IntoResponse, Fault> {
+#[derive(Deserialize)]
+struct EventFilter {
+    /// The open chat; only its generated reply is pushed as `live` events.
+    session: Option<String>,
+}
+
+struct EventState {
+    host: Host,
+    device: Arc<str>,
+    changes: watch::Receiver<u64>,
+    live: watch::Receiver<HashMap<u64, Live>>,
+    session: Option<u64>,
+    sent_revision: Option<u64>,
+    sent_live: u64,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl EventState {
+    async fn next(mut self) -> Option<(Result<Event, std::convert::Infallible>, Self)> {
+        loop {
+            if !self.host.authorized(&self.device) {
+                return None;
+            }
+            let revision = *self.changes.borrow_and_update();
+            if self.sent_revision != Some(revision) {
+                self.sent_revision = Some(revision);
+                let event = Event::default()
+                    .event("refresh")
+                    .id(revision.to_string())
+                    .data(self.host.epoch());
+                return Some((Ok(event), self));
+            }
+            let entry = self
+                .session
+                .and_then(|id| self.live.borrow_and_update().get(&id).cloned());
+            if let Some(entry) = entry.filter(|entry| entry.version != self.sent_live) {
+                self.sent_live = entry.version;
+                let data = json!({
+                    "session_id": self.session.unwrap_or_default().to_string(),
+                    "id": entry.message.id,
+                    "kind": "assistant",
+                    "text_preview": entry.message.text,
+                    "content_truncated": entry.message.truncated,
+                });
+                let event = Event::default().event("live").data(data.to_string());
+                return Some((Ok(event), self));
+            }
+            let wait = futures_util::future::select(
+                Box::pin(self.changes.changed()),
+                Box::pin(self.live.changed()),
+            );
+            // A quiet stream still sends a periodic refresh so the page notices a stalled desktop.
+            if tokio::time::timeout(Duration::from_secs(12), wait)
+                .await
+                .is_err()
+            {
+                self.sent_revision = None;
+            }
+        }
+    }
+}
+
+async fn events(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Query(filter): Query<EventFilter>,
+) -> Result<impl IntoResponse, Fault> {
     let device = auth(&host, &headers)?;
     let permit = host
         .0
@@ -1114,27 +1224,17 @@ async fn events(State(host): State<Host>, headers: HeaderMap) -> Result<impl Int
         .clone()
         .try_acquire_owned()
         .map_err(|_| limit())?;
-    let changes = host.0.revision.subscribe();
-    let stream = futures_util::stream::unfold(
-        (host, device, changes, permit, true),
-        |(host, device, mut changes, permit, initial)| async move {
-            if !initial {
-                let _ = tokio::time::timeout(Duration::from_secs(12), changes.changed()).await;
-            }
-            if !host.authorized(&device.id) {
-                return None;
-            }
-            let revision = *changes.borrow_and_update();
-            let event = Event::default()
-                .event("refresh")
-                .id(revision.to_string())
-                .data(host.epoch());
-            Some((
-                Ok::<_, std::convert::Infallible>(event),
-                (host, device, changes, permit, false),
-            ))
-        },
-    );
+    let state = EventState {
+        changes: host.0.revision.subscribe(),
+        live: host.0.live.subscribe(),
+        session: filter.session.and_then(|id| id.parse().ok()),
+        sent_revision: None,
+        sent_live: 0,
+        device: device.id,
+        host,
+        _permit: permit,
+    };
+    let stream = futures_util::stream::unfold(state, EventState::next);
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 

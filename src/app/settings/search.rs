@@ -144,8 +144,8 @@ const ENTRIES: &[(usize, usize, &str, &str, &str)] = &[
         10,
         2,
         "聊天显示偏好",
-        "设置思考过程和已完成问答的默认折叠方式",
-        "思考 推理 reasoning thinking question answer history 折叠 显示 collapse display",
+        "显示或隐藏工具调用记录、思考信息，设置思考过程和问答记录的默认折叠方式",
+        "工具 调用 记录 卡片 思考 摘要 推理 tool calls reasoning thinking question answer history 折叠 显示 隐藏 collapse display show hide show_tool_calls show_reasoning",
     ),
     (
         10,

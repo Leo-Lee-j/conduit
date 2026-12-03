@@ -219,6 +219,8 @@ fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
         }
         (10, 2) => {
             for key in [
+                "settings.general.show_tool_calls",
+                "settings.general.show_reasoning",
                 "settings.general.collapse_reasoning",
                 "settings.general.auto_collapse_question_history",
             ] {
@@ -378,6 +380,8 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
         ("自动将活跃工作空间排到前面", 0, 2),
         ("自动折叠非活跃工作空间", 0, 2),
         ("默认会话权限", 10, 1),
+        ("工具调用", 10, 2),
+        ("show_tool_calls", 10, 2),
         ("思考", 10, 2),
         ("问答", 10, 2),
         ("自动命名", 10, 3),

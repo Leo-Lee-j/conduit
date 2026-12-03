@@ -3019,6 +3019,7 @@ impl ConduitApp {
             .test_support()
             .debug_selector(|| "git-navigation".into());
         let requests_active = self.github_ui.sidebar_active;
+        let stash_active = self.git.stash_active && !requests_active;
         let request_content = requests_active.then(|| self.request_sidebar(cx));
         let request_sidebar = self
             .selected_workspace_path()
@@ -3030,17 +3031,32 @@ impl ConduitApp {
             .small()
             .underline()
             .flex_shrink_0()
-            .selected_index(usize::from(requests_active))
+            .selected_index(if requests_active {
+                2
+            } else {
+                usize::from(stash_active)
+            })
             .child(
                 Tab::new()
                     .label(conduit::i18n::text_static("files.commit"))
                     .debug_selector(|| "git-commit-tab".into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.github_ui.sidebar_active {
+                        if this.github_ui.sidebar_active || this.git.stash_active {
                             this.github_ui.sidebar_active = false;
+                            this.git.stash_active = false;
                             this.activate_git_navigation(cx);
                         }
                         cx.notify();
+                    })),
+            )
+            .child(
+                Tab::new()
+                    .label("Stash")
+                    .debug_selector(|| "git-stash-tab".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.github_ui.sidebar_active = false;
+                        this.git.stash_active = true;
+                        this.refresh_git(cx);
                     })),
             )
             .child(
@@ -3049,6 +3065,7 @@ impl ConduitApp {
                     .debug_selector(|| "context-pr".into())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.github_ui.sidebar_active = true;
+                        this.git.stash_active = false;
                         cx.notify();
                     })),
             );
@@ -3062,7 +3079,7 @@ impl ConduitApp {
                     .border_color(rgb(palette().border))
                     .child(tabs)
                     .child(div().flex_1())
-                    .when(!requests_active, |header| {
+                    .when(!requests_active && !stash_active, |header| {
                         header.child(
                             self.review_inbox_button(cx, None)
                                 .debug_selector(|| "context-review".into()),
@@ -3122,7 +3139,7 @@ impl ConduitApp {
                         ))
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_git(cx))),
                 );
-                if let Some(snapshot) = &self.git.snapshot {
+                if !stash_active && let Some(snapshot) = &self.git.snapshot {
                     context = context.child(self.git_staging_actions(snapshot, app.clone()));
                 }
             }
@@ -3138,6 +3155,9 @@ impl ConduitApp {
         }
         if let Some(content) = request_content {
             return pane.child(content).into_any_element();
+        }
+        if stash_active {
+            return pane.child(self.git_stash_panel(cx)).into_any_element();
         }
         pane.child(
             v_flex()
@@ -3215,6 +3235,22 @@ impl ConduitApp {
             self.open_tabs.retain(|t| *t != DocumentTab::Diff(old));
         }
         self.select_document(DocumentTab::Diff(id), window, cx);
+    }
+
+    pub(super) fn set_active_diff_scope(
+        &mut self,
+        scope: git::FileDiffScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self.active_diff.and_then(|id| self.files.diffs.get(&id)) {
+            document.view.update(cx, |view, cx| {
+                if view.scope != scope {
+                    view.scope = scope;
+                    view.reload(window, cx);
+                }
+            });
+        }
     }
 
     /// Refresh only matching HEAD/worktree diffs; branch comparison dialogs keep their own lifecycle.
@@ -4020,6 +4056,7 @@ mod git_navigation_tests {
                     a.poll_branches(cx);
                     a.poll_git(window, cx);
                     a.git.probe.is_none()
+                        && a.git.stash_probe.is_none()
                         && a.git.operation.is_none()
                         && a.git.branch_probe.is_none()
                 })
@@ -4094,27 +4131,47 @@ mod git_navigation_tests {
         let (app, cx) = commit_panel(cx, &repo);
         click(cx, "git-group-Untracked");
         let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
-        click(cx, "git-change-file-src/main.rs");
-        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        click(cx, "git-change-file-Staged-src/main.rs");
+        mouse_row(
+            cx,
+            "git-change-file-Untracked-new file.txt",
+            MouseButton::Left,
+            true,
+        );
         cx.update(|_, cx| {
             let a = app.read(cx);
             assert_eq!(a.git.selected_files[&repo.0], checked);
             assert_eq!(a.git.highlighted_files[&repo.0].len(), 2);
         });
         // Ctrl-click toggles rows; checkbox clicks only change commit inclusion.
-        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        mouse_row(
+            cx,
+            "git-change-file-Untracked-new file.txt",
+            MouseButton::Left,
+            true,
+        );
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
             1
         );
-        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
-        click(cx, "git-select-new file.txt");
+        mouse_row(
+            cx,
+            "git-change-file-Untracked-new file.txt",
+            MouseButton::Left,
+            true,
+        );
+        click(cx, "git-select-Untracked-new file.txt");
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
             2
         );
         let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
-        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        mouse_row(
+            cx,
+            "git-change-file-Staged-src/main.rs",
+            MouseButton::Right,
+            false,
+        );
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].len()),
             2
@@ -4135,7 +4192,7 @@ mod git_navigation_tests {
         }));
         mouse_row(
             cx,
-            "git-change-file-new file.txt",
+            "git-change-file-Untracked-new file.txt",
             MouseButton::Right,
             false,
         );
@@ -4147,15 +4204,25 @@ mod git_navigation_tests {
             assert_eq!(a.git.selected_files[&repo.0], checked);
         });
         // Right-clicking another row replaces the selection.
-        mouse_row(cx, "git-change-file-other.txt", MouseButton::Right, false);
+        mouse_row(
+            cx,
+            "git-change-file-Untracked-other.txt",
+            MouseButton::Right,
+            false,
+        );
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.highlighted_files[&repo.0].clone()),
             std::collections::HashSet::from(["other.txt".to_owned()])
         );
         cx.simulate_keystrokes("escape");
         draw(cx);
-        click(cx, "git-change-file-src/main.rs");
-        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        click(cx, "git-change-file-Staged-src/main.rs");
+        mouse_row(
+            cx,
+            "git-change-file-Staged-src/main.rs",
+            MouseButton::Right,
+            false,
+        );
         click(cx, "git-delete-files");
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
@@ -4165,9 +4232,19 @@ mod git_navigation_tests {
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(repo.0.join("src/main.rs").exists());
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
-        mouse_row(cx, "git-change-file-new file.txt", MouseButton::Left, true);
+        mouse_row(
+            cx,
+            "git-change-file-Staged-new file.txt",
+            MouseButton::Left,
+            true,
+        );
         let target = cx.update(|_, cx| app.read(cx).git.snapshot.as_ref().unwrap().target.clone());
-        mouse_row(cx, "git-change-file-src/main.rs", MouseButton::Right, false);
+        mouse_row(
+            cx,
+            "git-change-file-Staged-src/main.rs",
+            MouseButton::Right,
+            false,
+        );
         click(cx, "git-delete-files");
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
@@ -4188,6 +4265,146 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
+    fn stash_menu_list_pop_preserves_files_and_commit_draft(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        let (app, cx) = commit_panel(cx, &repo);
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.git.drafts[&repo.0]
+                    .input
+                    .update(cx, |input, cx| input.set_value("draft stays", window, cx));
+            })
+        });
+        click(cx, "git-group-Untracked");
+        click(cx, "git-change-file-Staged-src/main.rs");
+        let row = cx
+            .debug_bounds("git-change-file-Untracked-new file.txt")
+            .unwrap()
+            .center();
+        let modifiers = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(row, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(row, MouseButton::Left, modifiers);
+        draw(cx);
+        let row = cx
+            .debug_bounds("git-change-file-Staged-src/main.rs")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::default());
+        draw(cx);
+        let action =
+            cx.update(|window, _| window.find_by_label("Stash 选中文件").bounds().center());
+        cx.simulate_mouse_down(action, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(action, MouseButton::Left, Modifiers::default());
+        wait_git(cx, &app);
+        assert!(!repo.0.join("new file.txt").exists());
+        assert!(
+            std::fs::read_to_string(repo.0.join("src/main.rs"))
+                .unwrap()
+                .contains("before")
+        );
+        click(cx, "git-stash-tab");
+        wait_git(cx, &app);
+        assert!(cx.debug_bounds("git-stash-panel").is_some());
+        assert!(cx.debug_bounds("git-commit-section").is_none());
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.stashes.as_ref().unwrap().len()),
+            1
+        );
+        click(cx, "git-stash-pop-stash@{0}");
+        wait_git(cx, &app);
+        assert!(repo.0.join("new file.txt").exists());
+        assert!(
+            std::fs::read_to_string(repo.0.join("src/main.rs"))
+                .unwrap()
+                .contains("after")
+        );
+        assert!(cx.update(|_, cx| app.read(cx).git.stashes.as_ref().unwrap().is_empty()));
+        click(cx, "git-commit-tab");
+        wait_git(cx, &app);
+        assert!(cx.debug_bounds("git-commit-section").is_some());
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.drafts[&repo.0].input.read(cx).value()),
+            "draft stays"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn commit_groups_show_both_sides_of_partial_staging_and_open_matching_diff(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        let (app, cx) = commit_panel(cx, &repo);
+        std::fs::write(
+            repo.0.join("src/main.rs"),
+            "fn main() { println!(\"latest\"); }\n",
+        )
+        .unwrap();
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.refresh_git(cx);
+                a.git.auto_stage_after_refresh = false;
+            })
+        });
+        wait_git(cx, &app);
+        for selector in [
+            "git-change-file-Staged-src/main.rs",
+            "git-change-file-Unstaged-src/main.rs",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some());
+        }
+        click(cx, "git-group-Unstaged");
+        assert!(
+            cx.debug_bounds("git-change-file-Unstaged-src/main.rs")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("git-change-file-Staged-src/main.rs")
+                .is_some()
+        );
+        click(cx, "git-group-Unstaged");
+        for (selector, scope) in [
+            (
+                "git-change-file-Staged-src/main.rs",
+                git::FileDiffScope::Staged,
+            ),
+            (
+                "git-change-file-Unstaged-src/main.rs",
+                git::FileDiffScope::Unstaged,
+            ),
+        ] {
+            let point = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_event(gpui_kit::MouseDownEvent {
+                position: point,
+                button: MouseButton::Left,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui_kit::MouseUpEvent {
+                position: point,
+                button: MouseButton::Left,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+            });
+            draw(cx);
+            cx.update(|_, cx| {
+                let a = app.read(cx);
+                assert_eq!(
+                    a.files.diffs[&a.active_diff.unwrap()].view.read(cx).scope,
+                    scope
+                );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn commit_panel_refreshes_on_open_and_every_ten_minutes(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
@@ -4201,7 +4418,10 @@ mod git_navigation_tests {
         });
         draw(cx);
         assert!(cx.debug_bounds("git-status-skeleton").is_some());
-        assert!(cx.debug_bounds("git-change-file-src/main.rs").is_none());
+        assert!(
+            cx.debug_bounds("git-change-file-Staged-src/main.rs")
+                .is_none()
+        );
         let snapshot = cx.update(|_, cx| {
             app.update(cx, |a, cx| {
                 a.git.probe = None;
@@ -4491,7 +4711,7 @@ mod git_navigation_tests {
         });
         // The actual context menu must lead to a confirmation before any edit.
         let row = cx
-            .debug_bounds("git-change-file-src/main.rs")
+            .debug_bounds("git-change-file-Staged-src/main.rs")
             .unwrap()
             .center();
         cx.simulate_mouse_move(row, None, Modifiers::default());
@@ -4676,14 +4896,14 @@ mod git_navigation_tests {
             })
         });
         draw(cx);
-        click(cx, "git-select-group-Changes");
+        click(cx, "git-select-group-Staged");
         cx.update(|_, cx| app.update(cx, |a, cx| a.refresh_git(cx)));
         wait_git(cx, &app);
         assert!(cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].is_empty()));
         click(cx, "git-commit");
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
         assert!(cx.debug_bounds("git-stage-all").is_none());
-        click(cx, "git-select-src/main.rs");
+        click(cx, "git-select-Staged-src/main.rs");
         click(cx, "git-commit");
         wait_git(cx, &app);
         cx.update(|window, cx| {

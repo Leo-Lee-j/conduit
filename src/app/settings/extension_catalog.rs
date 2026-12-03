@@ -31,7 +31,7 @@ pub(super) fn resource_list() -> Div {
         .flex_shrink_0()
         .border_1()
         .border_color(settings_group_border())
-        .rounded(px(4.))
+        .rounded(px(8.))
         .overflow_hidden()
 }
 

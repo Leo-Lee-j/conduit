@@ -53,6 +53,12 @@ pub(in crate::app) struct Navigation {
 }
 
 impl Navigation {
+    pub(in crate::app) fn remeasure_messages(&self) {
+        for page in self.pages.values() {
+            page.messages.remeasure_items(0..page.count);
+        }
+    }
+
     pub(in crate::app) fn show_root(&mut self, root: u64) {
         self.routes.remove(&root);
     }
@@ -781,7 +787,7 @@ impl ConduitApp {
         let Some(item) = session.messages.get(index).cloned() else {
             return div().into_any_element();
         };
-        if !super::super::chat::should_render_message_item(&item, provider) {
+        if !super::super::chat::Visibility::from(&self.store.ui).includes(&item, provider) {
             return div().h(px(0.)).into_any_element();
         }
         if item.kind == ItemKind::Reasoning {

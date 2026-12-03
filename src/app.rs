@@ -83,6 +83,7 @@ mod git_conflicts;
 mod git_diff;
 mod git_log;
 mod git_review;
+mod git_stash;
 mod git_state;
 mod git_ui;
 mod github;

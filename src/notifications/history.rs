@@ -225,8 +225,12 @@ mod tests {
     fn path(name: &str) -> PathBuf {
         std::env::temp_dir()
             .join(format!(
-                "conduit-notifications-{}-{name}",
-                std::process::id()
+                "conduit-notifications-{}-{name}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
             ))
             .join("notifications.json")
     }

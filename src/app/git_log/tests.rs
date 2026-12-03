@@ -1,4 +1,5 @@
 use super::{ConduitApp, Store, Workspace, git, git_branches};
+use gpui_kit::InputEvent as _;
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext, Entity, Modifiers, MouseButton, point, px, size};
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -185,10 +186,23 @@ fn branch_push_review_requires_confirmation_and_cancel_keeps_remote_unchanged(
                 );
             });
         });
+        // Before the preview timer runs, keep both detail regions in place.
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("push-files").is_some());
+        assert!(cx.debug_bounds("push-message").is_some());
+        assert!(cx.debug_bounds("push-files-skeleton").is_some());
+        assert!(cx.debug_bounds("push-message-skeleton").is_some());
+        let files = cx.debug_bounds("push-files").unwrap();
+        let message = cx.debug_bounds("push-message").unwrap();
+        assert!(files.size.height > px(20.) && message.size.height > px(20.));
+        assert!(files.bottom() <= message.top());
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             draw(cx);
-            if cx.debug_bounds("push-files").is_some() {
+            if cx.debug_bounds("push-file-0").is_some() {
                 break;
             }
             assert!(
@@ -199,6 +213,10 @@ fn branch_push_review_requires_confirmation_and_cancel_keeps_remote_unchanged(
         }
         assert!(cx.debug_bounds("push-commit-0").is_some());
         assert!(cx.debug_bounds("push-message").is_some());
+        assert!(cx.debug_bounds("push-files-skeleton").is_none());
+        assert!(cx.debug_bounds("push-message-skeleton").is_none());
+        assert_eq!(cx.debug_bounds("push-files").unwrap(), files);
+        assert_eq!(cx.debug_bounds("push-message").unwrap(), message);
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
         assert_eq!(
             repo.git(&["--git-dir", remote.to_str().unwrap(), "rev-parse", "main"]),
@@ -206,6 +224,41 @@ fn branch_push_review_requires_confirmation_and_cancel_keeps_remote_unchanged(
         );
     };
     open(cx);
+    click(cx, "push-file-0");
+    assert!(cx.debug_bounds("git-diff-dialog").is_none());
+    let position = cx.debug_bounds("push-file-0").unwrap().center();
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui_kit::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("git-diff-dialog").is_some());
+    assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("git-diff-dialog").is_none());
+    assert!(cx.debug_bounds("branch-form").is_some());
+    assert!(cx.debug_bounds("push-file-0").is_some());
     click(cx, "branch-form-cancel");
     assert!(cx.debug_bounds("branch-form").is_none());
     open(cx);

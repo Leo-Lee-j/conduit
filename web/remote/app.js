@@ -37,8 +37,16 @@ function stored(key, value) {
 let noticeVersion = 0;
 function notice(text = "", duration = 0) {
   const version = ++noticeVersion;
-  $("notice").textContent = text;
-  $("notice").hidden = !text;
+  const element = $("notice");
+  element.textContent = text;
+  element.hidden = !text;
+  // Timed notices confirm success; persistent ones need attention.
+  element.dataset.tone = duration ? "info" : "warn";
+  // Re-entering the top layer keeps the notice above an open drawer or sheet.
+  try {
+    if (element.matches?.(":popover-open")) element.hidePopover();
+    if (text) element.showPopover?.();
+  } catch { /* Browsers without popovers fall back to the fixed-position layout. */ }
   if (duration) setTimeout(() => { if (version === noticeVersion) notice(); }, duration);
 }
 
@@ -64,6 +72,8 @@ function online(value) {
   const instance = model.system?.desktop_profile === "development" ? "开发版" : "桌面端";
   $("connection").textContent = value ? `${instance}已连接` : "电脑未连接";
   $("connection").title = model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "";
+  $("instance").textContent = model.system?.desktop_pid
+    ? [model.system.desktop_version && `v${model.system.desktop_version}`, `PID ${model.system.desktop_pid}`].filter(Boolean).join(" · ") : "";
   renderSessionStatus();
   renderWorkspaces();
   if (!value && (!model.session || model.browserOpen)) renderSessions();
@@ -112,7 +122,8 @@ function syncApprovalControls() {
 function show() {
   $("pairing").hidden = !!model.auth;
   $("pair-form").hidden = !pairSecret;
-  $("workspace-bar").hidden = !model.auth;
+  // Chat and the drawer switch workspaces from the drawer; only the inline list shows the bar.
+  $("workspace-bar").hidden = !model.auth || !!model.session || model.browserOpen;
   $("home-slot").hidden = !model.auth || !!model.session || model.browserOpen;
   $("home").hidden = !model.auth || (!!model.session && !model.browserOpen);
   $("chat").hidden = !model.auth || !model.session;
@@ -121,10 +132,25 @@ function show() {
 
 function events() {
   if (model.eventSource) return;
-  const stream = new EventSource(apiPath + "/events");
+  const session = model.session?.id || "";
+  const stream = new EventSource(apiPath + `/events?session=${session}`);
   model.eventSource = stream;
   stream.addEventListener("refresh", refreshSoon);
+  stream.addEventListener("live", liveMessage);
   stream.onerror = () => { online(false); refreshSoon(); };
+}
+
+function liveMessage(event) {
+  const data = JSON.parse(event.data);
+  if (data.session_id !== String(model.session?.id)) return;
+  model.latest = [{
+    id: data.id,
+    kind: data.kind,
+    text_preview: data.text_preview,
+    content_truncated: data.content_truncated,
+  }];
+  renderMessages("ready");
+  model.chatReady = true;
 }
 
 function desktopRestarted() {
@@ -197,6 +223,16 @@ function renderWorkspaces() {
     if (tabs.length !== container.children.length || tabs.some((tab, i) => tab !== container.children[i])) container.replaceChildren(...tabs);
   }
   $("space-title").textContent = model.workspace?.name || "会话";
+  // The chat view has no workspace tabs, so surface other running work on the menu button.
+  // Workspace counts include the open session whenever the desktop treats it as busy.
+  const total = model.online ? model.workspaces.reduce((sum, item) => sum + (item.running_count || 0), 0) : 0;
+  const current = model.session;
+  const counted = !!current && model.sessionFresh && !["idle", "external_unknown"].includes(current.state)
+    && model.workspaces.some(item => item.id === (current.workspace_id || model.workspace?.id));
+  const running = Math.max(0, total - (counted ? 1 : 0));
+  $("menu-badge").textContent = String(running);
+  $("menu-badge").hidden = !running;
+  $("back").setAttribute("aria-label", running ? `切换会话，其他 ${running} 个会话运行中` : "切换会话");
 }
 
 function switchWorkspace(id) {
@@ -415,7 +451,21 @@ function renderSessions() {
     const info = document.createElement("span");
     info.className = "session-info";
     const title = document.createElement("strong");
-    title.textContent = session.title;
+    const titleText = document.createElement("span");
+    titleText.textContent = session.title;
+    if (session.pinned) {
+      const svg = "http://www.w3.org/2000/svg";
+      const pin = document.createElementNS(svg, "svg");
+      pin.setAttribute("viewBox", "0 0 24 24");
+      pin.setAttribute("class", "session-pin");
+      pin.setAttribute("role", "img");
+      pin.setAttribute("aria-label", "已置顶");
+      const path = document.createElementNS(svg, "path");
+      path.setAttribute("d", "M9 4h6l-1 6 4 4H6l4-4-1-6zM12 14v6");
+      pin.append(path);
+      title.append(pin);
+    }
+    title.append(titleText);
     const meta = document.createElement("span");
     meta.className = "session-meta";
     const engine = document.createElement("span");
@@ -425,12 +475,6 @@ function renderSessions() {
       const name = document.createElement("span");
       name.textContent = session.model;
       meta.append(name);
-    }
-    if (session.pinned) {
-      const pinned = document.createElement("span");
-      pinned.className = "session-pin";
-      pinned.textContent = "已置顶";
-      meta.append(pinned);
     }
     const state = document.createElement("span");
     state.className = "session-state";
@@ -503,30 +547,65 @@ function messageContent(text) {
   return parts;
 }
 
+function errorContent(error) {
+  // Older desktops send no failure details; keep their generic message.
+  if (!error) {
+    const text = document.createElement("p");
+    text.className = "message-text";
+    text.textContent = "本轮运行遇到错误，请在电脑查看详情。";
+    return [text];
+  }
+  const parts = [];
+  if (error.summary) {
+    const summary = document.createElement("p");
+    summary.className = "message-text error-summary";
+    summary.textContent = error.summary;
+    parts.push(summary);
+  }
+  if (error.guidance) {
+    const guidance = document.createElement("p");
+    guidance.className = "error-guidance";
+    guidance.textContent = error.guidance;
+    parts.push(guidance);
+  }
+  if (error.detail) {
+    const details = document.createElement("details");
+    details.className = "error-detail";
+    const label = document.createElement("summary");
+    label.textContent = "错误详情";
+    const pre = document.createElement("pre");
+    pre.tabIndex = 0;
+    pre.textContent = error.detail;
+    details.append(label, pre);
+    if (error.detail_truncated) {
+      const note = document.createElement("p");
+      note.className = "muted message-note";
+      note.textContent = "… 完整详情请在电脑查看";
+      details.append(note);
+    }
+    parts.push(details);
+  }
+  return parts;
+}
+
 function renderMessages(transcript, forceBottom = false) {
   const scroll = $("messages-scroll");
   const bottom = forceBottom || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 70;
   const combined = new Map([...model.history, ...model.latest].map((item) => [item.id, item]));
-  const key = JSON.stringify([transcript, [...combined.values()], model.earlierCursor]);
-  if ($("messages").dataset.key === key && !forceBottom) return;
-  $("messages").dataset.key = key;
-  const items = [...combined.values()].map((item) => {
-    const article = document.createElement("article");
-    article.className = "message";
-    article.dataset.kind = item.kind;
-    const role = document.createElement("h2");
-    role.textContent = item.kind === "user" ? "你" : item.kind === "error" ? "运行错误" : "助手";
-    const text = item.kind === "error" ? "本轮运行遇到错误，请在电脑查看详情。" : item.text_preview;
-    article.append(role, ...messageContent(text));
-    if (item.content_truncated) {
-      const note = document.createElement("p");
-      note.className = "muted message-note";
-      note.textContent = "… 请在电脑查看完整内容";
-      article.append(note);
+  // Only the last item is editable while generating. Keep stable items; cheaper and preserves selection.
+  const needSync = JSON.stringify([transcript, model.earlierCursor, [...combined.keys()]]);
+  if ($("messages").dataset.needSync !== needSync) {
+    $("messages").dataset.needSync = needSync;
+    $("messages").replaceChildren(...[...combined.values()].map(messageCard));
+  } else {
+    const last = $("messages").lastElementChild;
+    if (last && last.dataset.id === model.latest[0]?.id) {
+      const updated = messageCard(model.latest[0]);
+      updated.dataset.id = model.latest[0].id;
+      last.replaceWith(updated);
     }
-    return article;
-  });
-  if (!items.length) {
+  }
+  if (!$("messages").children.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state empty-conversation";
     const mark = document.createElement("span");
@@ -545,11 +624,30 @@ function renderMessages(transcript, forceBottom = false) {
       description.textContent = "正在同步桌面上的消息记录";
     }
     empty.append(mark, title, description);
-    items.push(empty);
+    $("messages").replaceChildren(empty);
   }
-  $("messages").replaceChildren(...items);
-  $("older").hidden = !model.earlierCursor;
   if (bottom) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function messageCard(item) {
+  const article = document.createElement("article");
+  article.className = "message";
+  article.dataset.kind = item.kind;
+  article.dataset.id = item.id;
+  const role = document.createElement("h2");
+  role.textContent = item.kind === "user" ? "你" : item.kind === "error" ? (item.error?.title || "运行错误") : "助手";
+  if (item.kind === "error") {
+    article.append(role, ...errorContent(item.error));
+    return article;
+  }
+  article.append(role, ...messageContent(item.text_preview));
+  if (item.content_truncated) {
+    const note = document.createElement("p");
+    note.className = "muted message-note";
+    note.textContent = "… 请在电脑查看完整内容";
+    article.append(note);
+  }
+  return article;
 }
 
 function renderApproval() {
@@ -712,6 +810,9 @@ function openChat(session) {
   model.history = [];
   model.latest = [];
   model.earlierCursor = null;
+  model.eventSource?.close();
+  model.eventSource = null;
+  events();
   $("draft").value = stored(draftKey(session.id)) || "";
   $("title").textContent = session.title;
   renderSessionStatus();
@@ -898,6 +999,7 @@ function archivedTab(archived) {
   renderSessions();
   refreshSoon();
 }
+$("notice").addEventListener("click", () => notice());
 $("active-tab").addEventListener("click", () => archivedTab(false));
 $("archived-tab").addEventListener("click", () => archivedTab(true));
 $("back").addEventListener("click", openSessionBrowser);
@@ -933,6 +1035,12 @@ $("draft").addEventListener("input", () => {
   if (model.session) stored(draftKey(model.session.id), $("draft").value);
   resizeDraft();
   controls();
+});
+$("draft").addEventListener("keydown", (event) => {
+  // Enter keeps inserting newlines (phone keyboards); Ctrl/⌘+Enter sends from a desktop browser.
+  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.isComposing) return;
+  event.preventDefault();
+  if (!$("send").disabled) $("composer").requestSubmit();
 });
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();

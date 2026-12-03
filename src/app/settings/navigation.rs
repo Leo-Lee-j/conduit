@@ -76,6 +76,22 @@ impl SettingsRoute {
     fn extensions(self) -> bool {
         matches!(self, Self::Skills | Self::Mcp)
     }
+
+    pub(super) fn description(self) -> &'static str {
+        conduit::i18n::text_static(match self {
+            Self::General => "settings.workspace.general_description",
+            Self::Appearance => "settings.workspace.appearance_description",
+            Self::Shortcuts => "settings.workspace.shortcuts_description",
+            Self::Engines => "settings.workspace.engines_description",
+            Self::Services => "settings.workspace.services_description",
+            Self::Sessions | Self::AutomaticNaming => "settings.workspace.sessions_description",
+            Self::Git => "settings.workspace.git_description",
+            Self::Skills => "settings.workspace.skills_description",
+            Self::Mcp => "settings.workspace.mcp_description",
+            Self::Plugins => "settings.workspace.plugins_description",
+            Self::Maintenance => "settings.workspace.maintenance_description",
+        })
+    }
 }
 
 pub(super) const PAGES: [(&str, &str, &str); 12] = [
@@ -133,8 +149,8 @@ const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 8, 10, 6, 4, 9, 11, 7];
 
 const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
 const SETTINGS_NAV_SECTION_BOTTOM: f32 = 4.;
-const SETTINGS_NAV_ITEM_GAP: f32 = 4.;
-const SETTINGS_NAV_ITEM_HEIGHT: f32 = 32.;
+const SETTINGS_NAV_ITEM_GAP: f32 = 2.;
+const SETTINGS_NAV_ITEM_HEIGHT: f32 = 36.;
 const SETTINGS_NAV_ITEM_PADDING_Y: f32 = 4.;
 const SETTINGS_NAV_CONTENT_GAP: f32 = 8.;
 
@@ -245,7 +261,16 @@ impl ConduitApp {
                             .w_full()
                             .min_w_0()
                             .gap(px(SETTINGS_NAV_CONTENT_GAP * font_scale))
-                            .child(Icon::new(icon).size(px(16. * font_scale)).flex_shrink_0())
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(16. * font_scale))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(if selected {
+                                        palette().activity_running
+                                    } else {
+                                        palette().muted
+                                    })),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -260,11 +285,15 @@ impl ConduitApp {
                     .min_h(px(SETTINGS_NAV_ITEM_HEIGHT * font_scale))
                     .py(px(SETTINGS_NAV_ITEM_PADDING_Y * font_scale))
                     .w_full()
+                    .rounded(px(6.))
                     .justify_start()
                     .text_size(ui_text_size(14.))
                     .selected(selected)
                     .when(selected, |button| {
-                        button.font_medium().text_color(rgb(palette().text))
+                        button
+                            .font_semibold()
+                            .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x18))
+                            .text_color(rgb(palette().text))
                     })
                     .on_click(move |_, window, cx| {
                         select.update(cx, |app, cx| app.select_settings_page(index, window, cx));
@@ -348,7 +377,7 @@ impl ConduitApp {
                         .w(px(navigation_width))
                         .h_full()
                         .flex_shrink_0()
-                        .bg(chrome_background(palette().canvas))
+                        .bg(chrome_background(palette().sidebar_bg))
                         .border_r_1()
                         .border_color(rgb(palette().border))
                         .child(

@@ -141,6 +141,11 @@ pub struct UiSettings {
     /// Keep tabs from the same workspace adjacent in the document tab bar.
     #[serde(default = "default_group_tabs")]
     pub group_tabs: bool,
+    /// Display preferences only; tool events and published thinking remain stored.
+    #[serde(default = "default_chat_visibility")]
+    pub show_tool_calls: bool,
+    #[serde(default = "default_chat_visibility")]
+    pub show_reasoning: bool,
     /// Initial visibility of CLI thinking; individual blocks can override it.
     #[serde(default = "default_collapse_reasoning")]
     pub collapse_reasoning: bool,
@@ -255,6 +260,10 @@ fn default_collapse_reasoning() -> bool {
     false
 }
 
+fn default_chat_visibility() -> bool {
+    true
+}
+
 fn default_ui_font_size() -> f32 {
     DEFAULT_UI_FONT_SIZE
 }
@@ -343,6 +352,8 @@ impl Default for UiSettings {
             content_split_ratio: None,
             compact_middle_packages: default_compact_middle_packages(),
             group_tabs: default_group_tabs(),
+            show_tool_calls: default_chat_visibility(),
+            show_reasoning: default_chat_visibility(),
             collapse_reasoning: default_collapse_reasoning(),
             auto_collapse_question_history: false,
             max_tabs: default_max_tabs(),
@@ -1931,6 +1942,8 @@ mod tests {
     #[test]
     fn ui_preferences_preserve_legacy_defaults_and_roundtrip() {
         let old: UiSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.show_tool_calls && old.show_reasoning);
+        assert!(UiSettings::default().show_tool_calls && UiSettings::default().show_reasoning);
         assert!(old.workspace_colors.is_empty());
         assert!(old.pinned_workspaces.is_empty());
         assert!(
@@ -1957,6 +1970,10 @@ mod tests {
             ("icon_size", serde_json::json!("compact")),
             ("icon_size", serde_json::json!("standard")),
             ("icon_size", serde_json::json!("large")),
+            ("show_tool_calls", serde_json::json!(false)),
+            ("show_tool_calls", serde_json::json!(true)),
+            ("show_reasoning", serde_json::json!(false)),
+            ("show_reasoning", serde_json::json!(true)),
             ("default_session_permission", serde_json::json!("read_only")),
             (
                 "default_session_permission",

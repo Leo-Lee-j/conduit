@@ -167,7 +167,8 @@ fn child_reasoning_summary_paragraphs_and_published_bodies_render(cx: &mut TestA
                 {"key":"body", "kind":"Reasoning", "text":"Published thinking body.", "reasoning_summary":false, "status":"completed"},
                 {"key":"reply", "kind":"Assistant", "text":"Answer"},
                 {"key":"heading", "kind":"Reasoning", "text":"**Inspect files**", "reasoning_summary":true, "status":"completed"},
-                {"key":"headings", "kind":"Reasoning", "text":"**Inspect files**\n\n**Check tests**", "status":"completed"}
+                {"key":"headings", "kind":"Reasoning", "text":"**Inspect files**\n\n**Check tests**", "status":"completed"},
+                {"key":"tool", "kind":"Tool", "text":"Read", "status":"completed"}
             ])).unwrap();
             cx.notify();
             id
@@ -203,9 +204,37 @@ fn child_reasoning_summary_paragraphs_and_published_bodies_render(cx: &mut TestA
     }
     cx.update(|_, cx| {
         let session = app.read(cx).session(id).unwrap();
-        assert_eq!(session.messages.len(), 6);
+        assert_eq!(session.messages.len(), 7);
         assert_eq!(session.messages[3].text, "Answer");
     });
+    for (tools, reasoning) in [(false, true), (true, false), (false, false), (true, true)] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.set_tool_calls_visible(tools);
+                app.set_reasoning_visible(reasoning);
+                cx.notify();
+            });
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                let _ = window.draw(cx);
+            });
+        }
+        for index in 0..3 {
+            assert_eq!(
+                cx.debug_bounds(format!("activity-{id}-{index}").leak())
+                    .is_some(),
+                reasoning,
+            );
+        }
+        assert_eq!(
+            cx.debug_bounds(format!("activity-{id}-6").leak()).is_some(),
+            tools,
+        );
+        cx.update(|_, cx| assert_eq!(app.read(cx).session(id).unwrap().messages.len(), 7));
+    }
 }
 
 #[gpui_kit::test]

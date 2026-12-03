@@ -157,21 +157,29 @@ impl ConduitApp {
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
-                    .px_3()
-                    .py_2()
+                    .px_4()
+                    .py_3()
                     .gap_3()
                     .border_b_1()
                     .border_color(rgb(palette().border))
                     .child(
-                        div()
+                        h_flex()
                             .flex_shrink_0()
+                            .gap_2()
+                            .when(!narrow, |title| title.w(px(navigation_width - 12.)))
                             .font_semibold()
                             .text_size(ui_text_size(16.))
+                            .child(
+                                Icon::new(FullIconName::Settings)
+                                    .size(ui_text_size(18.))
+                                    .text_color(rgb(palette().muted)),
+                            )
                             .child(conduit::i18n::text_static("files.settings")),
                     )
                     .child(
                         div().flex_1().min_w_0().child(
                             settings_input(&self.settings_ui.search)
+                                .max_w(ui_text_size(460.))
                                 .prefix(FullIconName::Search)
                                 .aria_label(conduit::i18n::text_static(
                                     "settings.workspace.search_all_settings",
@@ -225,7 +233,7 @@ impl ConduitApp {
     ) -> impl IntoElement {
         let route =
             SettingsRoute::from_index(self.settings_ui.page).unwrap_or(SettingsRoute::General);
-        let (section, title, _) = navigation::PAGES[route.navigation_index()];
+        let (_, title, _) = navigation::PAGES[route.navigation_index()];
         v_flex()
             .flex_1()
             .min_w_0()
@@ -243,39 +251,42 @@ impl ConduitApp {
                         .child(self.settings_category_selector(view)),
                 )
             })
-            .when(!compact, |pane| {
+            .when(!compact || searching, |pane| {
                 pane.child(
-                    h_flex()
+                    v_flex()
                         .id("settings-page-heading")
                         .debug_selector(|| "settings-page-heading".into())
                         .w_full()
                         .min_w_0()
                         .flex_shrink_0()
                         .px_4()
-                        .py_2()
-                        .min_h(ui_text_size(36.))
-                        .gap_2()
-                        .flex_wrap()
-                        .border_b_1()
-                        .border_color(rgb(palette().border))
-                        .text_size(ui_text_size(14.))
-                        .when(!searching, |bar| {
-                            bar.child(
-                                div()
-                                    .text_color(rgb(palette().muted))
-                                    .child(conduit::i18n::source(section)),
-                            )
-                            .child(
-                                Icon::new(FullIconName::ChevronRight)
-                                    .small()
-                                    .text_color(rgb(palette().muted)),
-                            )
-                        })
-                        .child(div().font_semibold().child(if searching {
-                            conduit::i18n::text_static("settings.workspace.search_results")
-                        } else {
-                            conduit::i18n::source(title)
-                        })),
+                        .pt_4()
+                        .pb_3()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(20.))
+                                .line_height(relative(1.3))
+                                .font_semibold()
+                                .child(if searching {
+                                    conduit::i18n::text_static("settings.workspace.search_results")
+                                } else {
+                                    conduit::i18n::source(title)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(12.))
+                                .line_height(relative(1.5))
+                                .text_color(rgb(palette().muted))
+                                .child(if searching {
+                                    conduit::i18n::text_static(
+                                        "settings.workspace.search_description",
+                                    )
+                                } else {
+                                    route.description()
+                                }),
+                        ),
                 )
             })
             .child(

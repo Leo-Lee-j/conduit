@@ -763,6 +763,12 @@ fn restored_reasoning_summaries_and_bodies_render_in_both_chat_panes(cx: &mut Te
     });
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            app.session_mut(1).unwrap().messages.push(
+                serde_json::from_value(json!({
+                    "key":"read", "kind":"Tool", "text":"Read", "status":"completed"
+                }))
+                .unwrap(),
+            );
             let saved = serde_json::to_string(&app.session(1).unwrap().messages).unwrap();
             let reference = app.session_mut(2).unwrap();
             reference.provider = Provider::Codex;
@@ -788,6 +794,42 @@ fn restored_reasoning_summaries_and_bodies_render_in_both_chat_panes(cx: &mut Te
                 index >= 2
             );
         }
+    }
+    // Display preferences apply to both columns and restore the original records.
+    for (tools, reasoning) in [(false, true), (true, false), (false, false), (true, true)] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.set_tool_calls_visible(tools);
+                app.set_reasoning_visible(reasoning);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        draw(cx);
+        for session in [1, 2] {
+            assert_eq!(
+                cx.debug_bounds(format!("activity-{session}-2").leak())
+                    .is_some(),
+                reasoning,
+            );
+            assert_eq!(
+                cx.debug_bounds(format!("reasoning-body-{session}-3").leak())
+                    .is_some(),
+                reasoning,
+            );
+            assert_eq!(
+                cx.debug_bounds(format!("tool-group-header-{session}-4").leak())
+                    .is_some(),
+                tools,
+            );
+        }
+        cx.update(|_, cx| {
+            for id in [1, 2] {
+                let session = app.read(cx).session(id).unwrap();
+                assert_eq!(session.messages.len(), 5);
+                assert_eq!(session.messages[4].text, "Read");
+            }
+        });
     }
 }
 

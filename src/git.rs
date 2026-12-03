@@ -17,6 +17,7 @@ mod locks;
 mod log;
 mod push_preview;
 mod selected;
+mod stash;
 pub use branches::{
     BranchAction, BranchContext, BranchInfo, BranchRequest, IntegrationState, repository_scope,
     worktree_branch,
@@ -30,6 +31,7 @@ pub use log::{
     load_commit_diff, load_history,
 };
 pub use push_preview::{PushPreview, load_push_preview};
+pub use stash::{StashEntry, StashProbe};
 use std::{
     fs::{self, File},
     io::Read,
@@ -314,6 +316,14 @@ pub enum Operation {
         files: Vec<String>,
         target: CommitTarget,
     },
+    Stash {
+        files: Vec<ChangedFile>,
+        target: CommitTarget,
+    },
+    StashPop {
+        entry: StashEntry,
+        target: CommitTarget,
+    },
     Discard {
         file: ChangedFile,
         target: CommitTarget,
@@ -461,6 +471,8 @@ impl OperationProbe {
         let progress_key = match &operation {
             Operation::Stage { .. } | Operation::StageTracked { .. } => "git.progress.stage",
             Operation::Unstage { .. } => "git.progress.unstage",
+            Operation::Stash { .. } => "git.stash.saving",
+            Operation::StashPop { .. } => "git.stash.popping",
             Operation::Discard { .. } => "git.progress.discard",
             Operation::DeleteFiles { .. } => "git_ui.deleting_files",
             Operation::ResolveConflict(_) => "git.progress.resolve",
@@ -1378,6 +1390,20 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
         }
         match operation {
             Operation::Branch(_) => unreachable!(),
+            Operation::Stash { files, target } => {
+                stash::push(&git, workspace, &files, &target, cancel)?;
+                Ok(conduit::i18n::format(
+                    "git.stash.saved",
+                    &[("count", files.len().to_string())],
+                ))
+            }
+            Operation::StashPop { entry, target } => {
+                stash::pop(&git, workspace, &entry, &target, cancel)?;
+                Ok(conduit::i18n::format(
+                    "git.stash.popped",
+                    &[("name", entry.reference)],
+                ))
+            }
             Operation::ResolveConflict(resolution) => {
                 conflicts::resolve(&git, workspace, *resolution, cancel)?;
                 Ok(conduit::i18n::text("git_conflicts.saved"))
@@ -2339,6 +2365,7 @@ mod tests {
     include!("git/branch_tests.rs");
     include!("git/lock_tests.rs");
     include!("git/push_tests.rs");
+    include!("git/stash_tests.rs");
     use super::*;
 
     #[test]
