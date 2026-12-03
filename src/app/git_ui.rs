@@ -820,7 +820,7 @@ impl ConduitApp {
         let active_groups = GitChangeGroup::ALL.to_vec();
         let collapsed = active_groups
             .iter()
-            .all(|kind| self.git.collapsed_groups.contains(kind));
+            .all(|kind| self.git.collapsed_groups.contains(&(*kind, None)));
         let group_by_status = self.git.group_by_status;
         let collapse_app = view.clone();
         Button::new("git-group-options")
@@ -924,7 +924,7 @@ impl ConduitApp {
                                 } else {
                                     this.git
                                         .collapsed_groups
-                                        .extend(active_groups.iter().copied());
+                                        .extend(active_groups.iter().map(|kind| (*kind, None)));
                                 }
                                 cx.notify();
                             });
@@ -2540,9 +2540,506 @@ impl ConduitApp {
         cx.notify();
     }
 
-    /// Git status and staging list in the contextual left navigation.
-    pub(super) fn git_panel(&self, view: Entity<Self>) -> AnyElement {
+    /// Staging groups own optional change-type subgroups; selection stays path based.
+    fn git_change_group(
+        &self,
+        kind: GitChangeGroup,
+        status: Option<git::ChangeKind>,
+        files: Vec<&git::ChangedFile>,
+        view: Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let selected_palette = theme::git_row_selected_palette();
+        let key = (kind, status);
+        let id = status.map_or_else(
+            || format!("{kind:?}"),
+            |status| format!("{kind:?}-{status:?}"),
+        );
+        let label = status.map_or_else(|| kind.label(), git::ChangeKind::label);
+        let collapsed = self.git.collapsed_groups.contains(&key);
+        let toggle_id = id.clone();
+        let select_id = id.clone();
+        let app = view.clone();
+        let workspace = self.selected_workspace_path().unwrap_or_default();
+        let selected_count = files
+            .iter()
+            .filter(|file| {
+                self.git
+                    .selected_files
+                    .get(&workspace)
+                    .is_some_and(|set| set.contains(&file.path))
+            })
+            .count();
+        let group_files: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+        let select_group_app = view.clone();
+        let group_checked = selected_count == files.len();
+        let label_app = view.clone();
+        let mut group = v_flex().w_full().flex_shrink_0().child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .h(px(24.))
+                .flex_shrink_0()
+                .items_center()
+                .bg(rgb(palette().surface_strong))
+                .rounded(px(3.))
+                .child(
+                    Button::new(SharedString::from(format!("git-group-{id}")))
+                        .debug_selector(move || format!("git-group-{toggle_id}"))
+                        .ghost()
+                        .small()
+                        .compact()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .px_1()
+                        .cursor_pointer()
+                        .tooltip(conduit::i18n::format(
+                            "git_ui.click_to_changes",
+                            &[(
+                                "arg0",
+                                (if collapsed {
+                                    conduit::i18n::text_static("chat.expand")
+                                } else {
+                                    conduit::i18n::text_static("chat.collapse")
+                                })
+                                .to_string(),
+                            )],
+                        ))
+                        .accessibility_label(conduit::i18n::format(
+                            "git_ui.changes_click_to",
+                            &[
+                                ("arg0", label.to_string()),
+                                ("arg1", format!("{}", files.len())),
+                                (
+                                    "arg2",
+                                    (if collapsed {
+                                        conduit::i18n::text_static("chat.expand")
+                                    } else {
+                                        conduit::i18n::text_static("chat.collapse")
+                                    })
+                                    .to_string(),
+                                ),
+                            ],
+                        ))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |this, cx| {
+                                if !this.git.collapsed_groups.remove(&key) {
+                                    this.git.collapsed_groups.insert(key);
+                                }
+                                cx.notify();
+                            })
+                        })
+                        .child(
+                            self.git
+                                .group_icons
+                                .borrow_mut()
+                                .entry(key)
+                                .or_default()
+                                .render(
+                                    "git-group-chevron",
+                                    collapsed,
+                                    14.,
+                                    cx,
+                                    |collapsed, scale, offset, opacity| {
+                                        div()
+                                            .absolute()
+                                            .size_full()
+                                            .left_0()
+                                            .top(px(offset))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .opacity(opacity)
+                                            .child(
+                                                Icon::new(if collapsed {
+                                                    IconName::ChevronRight
+                                                } else {
+                                                    IconName::ChevronDown
+                                                })
+                                                .size(px(14. * scale)),
+                                            )
+                                            .into_any_element()
+                                    },
+                                ),
+                        ),
+                )
+                .child(
+                    Checkbox::new(SharedString::from(format!("git-select-group-{id}")))
+                        .debug_selector(move || format!("git-select-group-{select_id}"))
+                        .checked(group_checked)
+                        .accessibility_label(conduit::i18n::format(
+                            "git_ui.select_group",
+                            &[("arg0", label.to_string())],
+                        ))
+                        .tooltip(conduit::i18n::format(
+                            "git_ui.selected_files_tracked_changes_are_staged_automatically",
+                            &[
+                                ("selected_count", format!("{}", selected_count)),
+                                ("arg0", format!("{}", files.len())),
+                            ],
+                        ))
+                        .on_click(move |checked, _, cx| {
+                            select_group_app.update(cx, |this, cx| {
+                                if this.selected_workspace_path().as_ref() != Some(&workspace) {
+                                    return;
+                                }
+                                let selected = this
+                                    .git
+                                    .selected_files
+                                    .entry(workspace.clone())
+                                    .or_default();
+                                for file in &group_files {
+                                    if *checked {
+                                        selected.insert(file.clone());
+                                    } else {
+                                        selected.remove(file);
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("git-group-label-{id}")))
+                        .ghost()
+                        .small()
+                        .compact()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .accessibility_label(conduit::i18n::format(
+                            "git_ui.files_click_to",
+                            &[
+                                ("arg0", label.to_string()),
+                                ("arg1", format!("{}", files.len())),
+                                (
+                                    "arg2",
+                                    (if collapsed {
+                                        conduit::i18n::text_static("chat.expand")
+                                    } else {
+                                        conduit::i18n::text_static("chat.collapse")
+                                    })
+                                    .to_string(),
+                                ),
+                            ],
+                        ))
+                        .on_click(move |_, _, cx| {
+                            label_app.update(cx, |this, cx| {
+                                if !this.git.collapsed_groups.remove(&key) {
+                                    this.git.collapsed_groups.insert(key);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(ui_text_size(12.))
+                                        .font_semibold()
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(ui_text_size(11.))
+                                        .text_color(rgb(palette().muted))
+                                        .child(if selected_count > 0 {
+                                            conduit::i18n::format(
+                                                "git_ui.files_selected",
+                                                &[
+                                                    ("arg0", format!("{}", files.len())),
+                                                    (
+                                                        "selected_count",
+                                                        format!("{}", selected_count),
+                                                    ),
+                                                ],
+                                            )
+                                        } else {
+                                            format!("{} files", files.len())
+                                        }),
+                                ),
+                        ),
+                ),
+        );
+        if !collapsed
+            && status.is_none()
+            && self.git.group_by_status
+            && matches!(kind, GitChangeGroup::Staged | GitChangeGroup::Unstaged)
+        {
+            let mut subgroups = v_flex().w_full().flex_shrink_0().pl(px(16.));
+            for status in [
+                git::ChangeKind::Added,
+                git::ChangeKind::Modified,
+                git::ChangeKind::Deleted,
+            ] {
+                let files: Vec<_> = files
+                    .iter()
+                    .copied()
+                    .filter(|file| kind.change_kind(file) == status)
+                    .collect();
+                if !files.is_empty() {
+                    subgroups = subgroups.child(self.git_change_group(
+                        kind,
+                        Some(status),
+                        files,
+                        view.clone(),
+                        cx,
+                    ));
+                }
+            }
+            group = group.child(subgroups);
+        } else if !collapsed {
+            let mut rows = v_flex().w_full().flex_shrink_0().pl(px(16.));
+            for file in files {
+                let file_kind = kind.change_kind(file);
+                let app = view.clone();
+                let target = file.clone();
+                let workspace = self.selected_workspace_path().unwrap_or_default();
+                let checked = self
+                    .git
+                    .selected_files
+                    .get(&workspace)
+                    .is_some_and(|set| set.contains(&file.path));
+                let highlighted = self
+                    .git
+                    .highlighted_files
+                    .get(&workspace)
+                    .is_some_and(|set| set.contains(&file.path));
+                let row_palette = if highlighted {
+                    selected_palette
+                } else {
+                    palette()
+                };
+                let row_app = view.clone();
+                let row_workspace = workspace.clone();
+                let row_path = file.path.clone();
+                let select_app = view.clone();
+                let select_path = file.path.clone();
+                let menu_app = view.clone();
+                let menu_file = file.clone();
+                let menu_workspace = workspace.clone();
+                let diff_workspace = workspace.clone();
+                let file_path = Path::new(&file.path);
+                let filename = file_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let parent = file_path
+                    .parent()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                rows = rows.child(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "git-file-{kind:?}-{}",
+                            file.path
+                        )))
+                        .role(Role::Button)
+                        .aria_selected(highlighted)
+                        .debug_selector({
+                            let path = file.path.clone();
+                            move || format!("git-change-file-{kind:?}-{path}")
+                        })
+                        .aria_label(conduit::i18n::format(
+                            "git_ui.double_click_to_open_a_diff_tab",
+                            &[("arg0", file.path.to_string())],
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .items_center()
+                        .h(px(22.))
+                        .flex_shrink_0()
+                        .px_2()
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .tooltip({
+                            let tooltip = format!(
+                                "{}\n{} · index: {} / worktree: {}",
+                                file.path,
+                                file_kind.label(),
+                                file.index,
+                                file.worktree
+                            );
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                                    .build(window, cx)
+                            }
+                        })
+                        .when(highlighted, |row| row.bg(rgb(row_palette.highlight_bg)))
+                        .hover(move |style| {
+                            style.bg(rgb(if highlighted {
+                                row_palette.highlight_bg
+                            } else {
+                                row_palette.surface_hover
+                            }))
+                        })
+                        .on_click(move |event, _, cx| {
+                            if event.click_count() != 1 {
+                                return;
+                            }
+                            row_app.update(cx, |this, cx| {
+                                this.highlight_git_file(
+                                    &row_workspace,
+                                    &row_path,
+                                    event.modifiers().control,
+                                    cx,
+                                );
+                            });
+                        })
+                        .on_double_click(move |_, window, cx| {
+                            let target = target.clone();
+                            let workspace = diff_workspace.clone();
+                            app.update(cx, |this, cx| {
+                                if this.selected_workspace_path().as_ref() == Some(&workspace) {
+                                    this.open_git_diff(target, window, cx);
+                                    let scope = match kind {
+                                        GitChangeGroup::Staged => git::FileDiffScope::Staged,
+                                        GitChangeGroup::Unstaged => git::FileDiffScope::Unstaged,
+                                        _ => git::FileDiffScope::All,
+                                    };
+                                    if kind != GitChangeGroup::Conflicts {
+                                        this.set_active_diff_scope(scope, window, cx);
+                                    }
+                                }
+                            });
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            menu_app.update(cx, |this, cx| {
+                                this.git_file_menu(
+                                    menu_workspace.clone(),
+                                    menu_file.clone(),
+                                    menu,
+                                    cx,
+                                )
+                            })
+                        })
+                        .child(
+                            Checkbox::new(SharedString::from(format!(
+                                "git-select-{kind:?}-{}",
+                                file.path
+                            )))
+                            .debug_selector({
+                                let path = file.path.clone();
+                                move || format!("git-select-{kind:?}-{path}")
+                            })
+                            .checked(checked)
+                            .disabled(
+                                file.conflicted()
+                                    || !(file.staged() || file.unstaged() || file.untracked()),
+                            )
+                            .accessibility_label(conduit::i18n::format(
+                                "git_ui.select",
+                                &[("arg0", file.path.to_string())],
+                            ))
+                            .on_click(move |checked, _, cx| {
+                                cx.stop_propagation();
+                                select_app.update(cx, |this, cx| {
+                                    let set = this
+                                        .git
+                                        .selected_files
+                                        .entry(workspace.clone())
+                                        .or_default();
+                                    if *checked {
+                                        set.insert(select_path.clone());
+                                    } else {
+                                        set.remove(&select_path);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .child(
+                            Icon::new(file_ref::icon_for(Path::new(&file.path)))
+                                .size(px(14.))
+                                .text_color(rgb(row_palette.activity_running)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink_1()
+                                .truncate()
+                                .text_size(ui_text_size(12.))
+                                .text_color(rgb(match file_kind {
+                                    git::ChangeKind::Added => row_palette.git_added_text,
+                                    git::ChangeKind::Modified => row_palette.git_modified_text,
+                                    git::ChangeKind::Deleted => row_palette.git_deleted_text,
+                                }))
+                                .child(filename),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ui_text_size(11.))
+                                .text_color(rgb(row_palette.muted))
+                                .child(parent),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(ui_text_size(11.))
+                                .text_color(rgb(match file_kind {
+                                    git::ChangeKind::Added => row_palette.git_added_text,
+                                    git::ChangeKind::Modified => row_palette.git_modified_text,
+                                    git::ChangeKind::Deleted => row_palette.git_deleted_text,
+                                }))
+                                .child(if file.untracked() {
+                                    "?".to_string()
+                                } else if kind == GitChangeGroup::Staged {
+                                    file.index.to_string()
+                                } else if file.worktree != ' ' {
+                                    file.worktree.to_string()
+                                } else {
+                                    file.index.to_string()
+                                }),
+                        )
+                        .when(!file.conflicted(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(10.))
+                                    .text_color(rgb(if kind == GitChangeGroup::Staged {
+                                        row_palette.highlight_text
+                                    } else {
+                                        row_palette.muted
+                                    }))
+                                    .child(if kind == GitChangeGroup::Staged {
+                                        conduit::i18n::text_static("git_ui.staged")
+                                    } else {
+                                        conduit::i18n::text_static("git.unstaged")
+                                    }),
+                            )
+                        })
+                        .when_some(file.original.clone(), |row, original| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px(132.))
+                                    .truncate()
+                                    .text_size(ui_text_size(10.))
+                                    .text_color(rgb(row_palette.faint))
+                                    .child(format!("← {original}")),
+                            )
+                        }),
+                );
+            }
+            group = group.child(rows);
+        }
+        group.into_any_element()
+    }
+
+    /// Git status and staging list in the contextual left navigation.
+    pub(super) fn git_panel(&self, view: Entity<Self>, cx: &App) -> AnyElement {
         let retry = |id: &'static str| -> AnyElement {
             let app = view.clone();
             Button::new(id)
@@ -2704,7 +3201,7 @@ impl ConduitApp {
         } else {
             let mut groups = v_flex().w_full().flex_shrink_0().gap(px(2.));
             for kind in GitChangeGroup::ALL {
-                let mut files: Vec<_> = snapshot
+                let files: Vec<_> = snapshot
                     .files
                     .iter()
                     .filter(|file| kind.contains(file))
@@ -2712,397 +3209,7 @@ impl ConduitApp {
                 if files.is_empty() {
                     continue;
                 }
-                if self.git.group_by_status {
-                    files.sort_by_key(|file| match file.kind() {
-                        git::ChangeKind::Added => 0,
-                        git::ChangeKind::Modified => 1,
-                        git::ChangeKind::Deleted => 2,
-                    });
-                }
-                let collapsed = self.git.collapsed_groups.contains(&kind);
-                let toggle_kind = kind;
-                let app = view.clone();
-                let workspace = self.selected_workspace_path().unwrap_or_default();
-                let selected_count = files
-                    .iter()
-                    .filter(|file| {
-                        self.git
-                            .selected_files
-                            .get(&workspace)
-                            .is_some_and(|set| set.contains(&file.path))
-                    })
-                    .count();
-                let group_files: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-                let select_group_app = view.clone();
-                let group_checked = selected_count == files.len();
-                let label_app = view.clone();
-                let mut group = v_flex().w_full().flex_shrink_0().child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .h(px(24.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .bg(rgb(palette().surface_strong))
-                        .rounded(px(3.))
-                        .child(
-                            Button::new(SharedString::from(format!("git-group-{kind:?}")))
-                                .debug_selector(move || format!("git-group-{kind:?}"))
-                                .ghost()
-                                .small()
-                                .compact()
-                                .w(px(24.))
-                                .h(px(24.))
-                                .px_1()
-                                .cursor_pointer()
-                                .tooltip(conduit::i18n::format("git_ui.click_to_changes", &[("arg0", (if collapsed { conduit::i18n::text_static("chat.expand") } else { conduit::i18n::text_static("chat.collapse") }).to_string())]))
-                                .accessibility_label(conduit::i18n::format("git_ui.changes_click_to", &[("arg0", kind.label().to_string()), ("arg1", format!("{}", files.len())), ("arg2", (if collapsed { conduit::i18n::text_static("chat.expand") } else { conduit::i18n::text_static("chat.collapse") }).to_string())]))
-                                .on_click(move |_, _, cx| {
-                                    app.update(cx, |this, cx| {
-                                        if !this.git.collapsed_groups.remove(&toggle_kind) {
-                                            this.git.collapsed_groups.insert(toggle_kind);
-                                        }
-                                        cx.notify();
-                                    })
-                                })
-                                .icon(if collapsed {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronDown
-                                }),
-                        )
-                        .child(
-                            Checkbox::new(SharedString::from(format!("git-select-group-{kind:?}")))
-                                .debug_selector(move || format!("git-select-group-{kind:?}"))
-                                .checked(group_checked)
-                                .accessibility_label(conduit::i18n::format("git_ui.select_group", &[("arg0", kind.label().to_string())]))
-                                .tooltip(conduit::i18n::format("git_ui.selected_files_tracked_changes_are_staged_automatically", &[("selected_count", format!("{}", selected_count)), ("arg0", format!("{}", files.len()))]))
-                                .on_click(move |checked, _, cx| {
-                                    select_group_app.update(cx, |this, cx| {
-                                        if this.selected_workspace_path().as_ref()
-                                            != Some(&workspace)
-                                        {
-                                            return;
-                                        }
-                                        let selected = this
-                                            .git
-                                            .selected_files
-                                            .entry(workspace.clone())
-                                            .or_default();
-                                        for file in &group_files {
-                                            if *checked {
-                                                selected.insert(file.clone());
-                                            } else {
-                                                selected.remove(file);
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("git-group-label-{kind:?}")))
-                                .ghost()
-                                .small()
-                                .compact()
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .accessibility_label(conduit::i18n::format("git_ui.files_click_to", &[("arg0", kind.label().to_string()), ("arg1", format!("{}", files.len())), ("arg2", (if collapsed { conduit::i18n::text_static("chat.expand") } else { conduit::i18n::text_static("chat.collapse") }).to_string())]))
-                                .on_click(move |_, _, cx| {
-                                    label_app.update(cx, |this, cx| {
-                                        if !this.git.collapsed_groups.remove(&kind) {
-                                            this.git.collapsed_groups.insert(kind);
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(ui_text_size(12.))
-                                                .font_semibold()
-                                                .child(kind.label()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(ui_text_size(11.))
-                                                .text_color(rgb(palette().muted))
-                                                .child(if selected_count > 0 {
-                                                    conduit::i18n::format("git_ui.files_selected", &[("arg0", format!("{}", files.len())), ("selected_count", format!("{}", selected_count))])
-                                                } else {
-                                                    format!("{} files", files.len())
-                                                }),
-                                        ),
-                                ),
-                        ),
-                );
-                if !collapsed {
-                    let mut rows = v_flex().w_full().flex_shrink_0().pl(px(16.));
-                    for file in files {
-                        let app = view.clone();
-                        let target = file.clone();
-                        let workspace = self.selected_workspace_path().unwrap_or_default();
-                        let checked = self
-                            .git
-                            .selected_files
-                            .get(&workspace)
-                            .is_some_and(|set| set.contains(&file.path));
-                        let highlighted = self
-                            .git
-                            .highlighted_files
-                            .get(&workspace)
-                            .is_some_and(|set| set.contains(&file.path));
-                        let row_palette = if highlighted {
-                            selected_palette
-                        } else {
-                            palette()
-                        };
-                        let row_app = view.clone();
-                        let row_workspace = workspace.clone();
-                        let row_path = file.path.clone();
-                        let select_app = view.clone();
-                        let select_path = file.path.clone();
-                        let menu_app = view.clone();
-                        let menu_file = file.clone();
-                        let menu_workspace = workspace.clone();
-                        let diff_workspace = workspace.clone();
-                        let file_path = Path::new(&file.path);
-                        let filename = file_path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        let parent = file_path
-                            .parent()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        rows = rows.child(
-                            h_flex()
-                                .id(SharedString::from(format!(
-                                    "git-file-{kind:?}-{}",
-                                    file.path
-                                )))
-                                .role(Role::Button)
-                                .aria_selected(highlighted)
-                                .debug_selector({
-                                    let path = file.path.clone();
-                                    move || format!("git-change-file-{kind:?}-{path}")
-                                })
-                                .aria_label(conduit::i18n::format(
-                                    "git_ui.double_click_to_open_a_diff_tab",
-                                    &[("arg0", file.path.to_string())],
-                                ))
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(6.))
-                                .items_center()
-                                .h(px(22.))
-                                .flex_shrink_0()
-                                .px_2()
-                                .rounded(px(3.))
-                                .cursor_pointer()
-                                .tooltip({
-                                    let tooltip = format!(
-                                        "{}\n{} · index: {} / worktree: {}",
-                                        file.path,
-                                        file.kind().label(),
-                                        file.index,
-                                        file.worktree
-                                    );
-                                    move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                                            .build(window, cx)
-                                    }
-                                })
-                                .when(highlighted, |row| row.bg(rgb(row_palette.highlight_bg)))
-                                .hover(move |style| {
-                                    style.bg(rgb(if highlighted {
-                                        row_palette.highlight_bg
-                                    } else {
-                                        row_palette.surface_hover
-                                    }))
-                                })
-                                .on_click(move |event, _, cx| {
-                                    if event.click_count() != 1 {
-                                        return;
-                                    }
-                                    row_app.update(cx, |this, cx| {
-                                        this.highlight_git_file(
-                                            &row_workspace,
-                                            &row_path,
-                                            event.modifiers().control,
-                                            cx,
-                                        );
-                                    });
-                                })
-                                .on_double_click(move |_, window, cx| {
-                                    let target = target.clone();
-                                    let workspace = diff_workspace.clone();
-                                    app.update(cx, |this, cx| {
-                                        if this.selected_workspace_path().as_ref()
-                                            == Some(&workspace)
-                                        {
-                                            this.open_git_diff(target, window, cx);
-                                            let scope = match kind {
-                                                GitChangeGroup::Staged => {
-                                                    git::FileDiffScope::Staged
-                                                }
-                                                GitChangeGroup::Unstaged => {
-                                                    git::FileDiffScope::Unstaged
-                                                }
-                                                _ => git::FileDiffScope::All,
-                                            };
-                                            if kind != GitChangeGroup::Conflicts {
-                                                this.set_active_diff_scope(scope, window, cx);
-                                            }
-                                        }
-                                    });
-                                })
-                                .context_menu(move |menu, _, cx| {
-                                    menu_app.update(cx, |this, cx| {
-                                        this.git_file_menu(
-                                            menu_workspace.clone(),
-                                            menu_file.clone(),
-                                            menu,
-                                            cx,
-                                        )
-                                    })
-                                })
-                                .child(
-                                    Checkbox::new(SharedString::from(format!(
-                                        "git-select-{kind:?}-{}",
-                                        file.path
-                                    )))
-                                    .debug_selector({
-                                        let path = file.path.clone();
-                                        move || format!("git-select-{kind:?}-{path}")
-                                    })
-                                    .checked(checked)
-                                    .disabled(
-                                        file.conflicted()
-                                            || !(file.staged()
-                                                || file.unstaged()
-                                                || file.untracked()),
-                                    )
-                                    .accessibility_label(conduit::i18n::format(
-                                        "git_ui.select",
-                                        &[("arg0", file.path.to_string())],
-                                    ))
-                                    .on_click(
-                                        move |checked, _, cx| {
-                                            cx.stop_propagation();
-                                            select_app.update(cx, |this, cx| {
-                                                let set = this
-                                                    .git
-                                                    .selected_files
-                                                    .entry(workspace.clone())
-                                                    .or_default();
-                                                if *checked {
-                                                    set.insert(select_path.clone());
-                                                } else {
-                                                    set.remove(&select_path);
-                                                }
-                                                cx.notify();
-                                            });
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    Icon::new(file_ref::icon_for(Path::new(&file.path)))
-                                        .size(px(14.))
-                                        .text_color(rgb(row_palette.activity_running)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_shrink_1()
-                                        .truncate()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(match file.kind() {
-                                            git::ChangeKind::Added => row_palette.git_added_text,
-                                            git::ChangeKind::Modified => {
-                                                row_palette.git_modified_text
-                                            }
-                                            git::ChangeKind::Deleted => {
-                                                row_palette.git_deleted_text
-                                            }
-                                        }))
-                                        .child(filename),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(ui_text_size(11.))
-                                        .text_color(rgb(row_palette.muted))
-                                        .child(parent),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(ui_text_size(11.))
-                                        .text_color(rgb(match file.kind() {
-                                            git::ChangeKind::Added => row_palette.git_added_text,
-                                            git::ChangeKind::Modified => {
-                                                row_palette.git_modified_text
-                                            }
-                                            git::ChangeKind::Deleted => {
-                                                row_palette.git_deleted_text
-                                            }
-                                        }))
-                                        .child(if file.untracked() {
-                                            "?".to_string()
-                                        } else if kind == GitChangeGroup::Staged {
-                                            file.index.to_string()
-                                        } else if file.worktree != ' ' {
-                                            file.worktree.to_string()
-                                        } else {
-                                            file.index.to_string()
-                                        }),
-                                )
-                                .when(!file.conflicted(), |row| {
-                                    row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(ui_text_size(10.))
-                                            .text_color(rgb(if kind == GitChangeGroup::Staged {
-                                                row_palette.highlight_text
-                                            } else {
-                                                row_palette.muted
-                                            }))
-                                            .child(if kind == GitChangeGroup::Staged {
-                                                conduit::i18n::text_static("git_ui.staged")
-                                            } else {
-                                                conduit::i18n::text_static("git.unstaged")
-                                            }),
-                                    )
-                                })
-                                .when_some(file.original.clone(), |row, original| {
-                                    row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .max_w(px(132.))
-                                            .truncate()
-                                            .text_size(ui_text_size(10.))
-                                            .text_color(rgb(row_palette.faint))
-                                            .child(format!("← {original}")),
-                                    )
-                                }),
-                        );
-                    }
-                    group = group.child(rows);
-                }
-                groups = groups.child(group);
+                groups = groups.child(self.git_change_group(kind, None, files, view.clone(), cx));
             }
             body = body.child(groups);
             if !snapshot.notes.is_empty() {

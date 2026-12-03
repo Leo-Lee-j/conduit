@@ -3164,7 +3164,7 @@ impl ConduitApp {
                 .flex_1()
                 .min_h(px(72.))
                 .min_w_0()
-                .child(self.git_panel(app.clone())),
+                .child(self.git_panel(app.clone(), cx)),
         )
         .child(
             div()
@@ -4308,6 +4308,9 @@ mod git_navigation_tests {
                 .unwrap()
                 .contains("before")
         );
+        // A newer CLI stash must stay hidden without renumbering the UI record.
+        std::fs::write(repo.0.join("cli.txt"), "CLI backup\n").unwrap();
+        repo.git(&["stash", "push", "-u", "-m", "codex-before-pull"]);
         click(cx, "git-stash-tab");
         wait_git(cx, &app);
         assert!(cx.debug_bounds("git-stash-panel").is_some());
@@ -4316,7 +4319,9 @@ mod git_navigation_tests {
             cx.update(|_, cx| app.read(cx).git.stashes.as_ref().unwrap().len()),
             1
         );
-        click(cx, "git-stash-pop-stash@{0}");
+        assert!(cx.debug_bounds("git-stash-pop-stash@{0}").is_none());
+        assert!(cx.debug_bounds("git-stash-pop-stash@{1}").is_some());
+        click(cx, "git-stash-pop-stash@{1}");
         wait_git(cx, &app);
         assert!(repo.0.join("new file.txt").exists());
         assert!(
@@ -4325,12 +4330,114 @@ mod git_navigation_tests {
                 .contains("after")
         );
         assert!(cx.update(|_, cx| app.read(cx).git.stashes.as_ref().unwrap().is_empty()));
+        assert!(cx.debug_bounds("git-stash-empty").is_some());
+        assert!(!repo.0.join("cli.txt").exists());
+        repo.git(&["rev-parse", "--verify", "stash@{0}"]);
         click(cx, "git-commit-tab");
         wait_git(cx, &app);
         assert!(cx.debug_bounds("git-commit-section").is_some());
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.drafts[&repo.0].input.read(cx).value()),
             "draft stays"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn commit_status_subgroups_follow_staging_and_classify_each_side(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        repo.git(&["add", "--", "new file.txt"]);
+        repo.git(&["commit", "-qm", "track file to delete"]);
+        let (app, cx) = commit_panel(cx, &repo);
+        std::fs::remove_file(repo.0.join("new file.txt")).unwrap();
+        repo.git(&["add", "--", "new file.txt"]);
+        std::fs::write(repo.0.join("added.txt"), "staged addition\n").unwrap();
+        repo.git(&["add", "--", "added.txt"]);
+        std::fs::write(repo.0.join("added.txt"), "unstaged modification\n").unwrap();
+        std::fs::remove_file(repo.0.join("src/main.rs")).unwrap();
+        cx.update(|_, cx| {
+            app.update(cx, |a, cx| {
+                a.refresh_git(cx);
+                a.git.auto_stage_after_refresh = false;
+            })
+        });
+        wait_git(cx, &app);
+        click(cx, "git-group-options");
+        let action = cx.update(|window, _| {
+            window
+                .find_by_label("组内按新增 / 修改 / 删除分组")
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(action, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(action, MouseButton::Left, Modifiers::default());
+        draw(cx);
+
+        // A staged addition edited again is AM; a staged edit deleted locally is MD.
+        // Each side must be classified separately, beneath its own staging header.
+        for (stage, status, path) in [
+            ("Unstaged", "Modified", "added.txt"),
+            ("Unstaged", "Deleted", "src/main.rs"),
+            ("Staged", "Added", "added.txt"),
+            ("Staged", "Modified", "src/main.rs"),
+            ("Staged", "Deleted", "new file.txt"),
+        ] {
+            let parent = cx
+                .debug_bounds(format!("git-group-{stage}").leak())
+                .unwrap();
+            let child = cx
+                .debug_bounds(format!("git-group-{stage}-{status}").leak())
+                .unwrap();
+            let row = cx
+                .debug_bounds(format!("git-change-file-{stage}-{path}").leak())
+                .unwrap();
+            assert!(parent.origin.y < child.origin.y && child.origin.y < row.origin.y);
+            assert!(parent.origin.x < child.origin.x && child.origin.x < row.origin.x);
+        }
+        assert!(cx.debug_bounds("git-group-Unstaged-Added").is_none());
+        let last_unstaged = cx
+            .debug_bounds("git-change-file-Unstaged-src/main.rs")
+            .unwrap();
+        assert!(last_unstaged.origin.y < cx.debug_bounds("git-group-Staged").unwrap().origin.y);
+
+        click(cx, "git-group-Staged-Added");
+        assert!(
+            cx.debug_bounds("git-change-file-Staged-added.txt")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("git-change-file-Unstaged-added.txt")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("git-change-file-Staged-src/main.rs")
+                .is_some()
+        );
+        click(cx, "git-group-Staged");
+        assert!(cx.debug_bounds("git-group-Staged-Added").is_none());
+        click(cx, "git-group-Staged");
+        assert!(
+            cx.debug_bounds("git-change-file-Staged-added.txt")
+                .is_none()
+        );
+        click(cx, "git-group-Staged-Added");
+
+        click(cx, "git-select-group-Staged");
+        let selected = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
+        assert!(selected.contains("added.txt"));
+        click(cx, "git-select-group-Staged-Added");
+        cx.update(|_, cx| {
+            let remaining = &app.read(cx).git.selected_files[&repo.0];
+            let mut expected = selected.clone();
+            expected.remove("added.txt");
+            assert_eq!(remaining, &expected);
+        });
+        // Both copies share the same commit selection, even across different subgroups.
+        click(cx, "git-select-group-Unstaged-Modified");
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone()),
+            selected
         );
     }
 
@@ -4350,6 +4457,7 @@ mod git_navigation_tests {
             app.update(cx, |a, cx| {
                 a.refresh_git(cx);
                 a.git.auto_stage_after_refresh = false;
+                a.git.group_by_status = true;
             })
         });
         wait_git(cx, &app);

@@ -2,6 +2,7 @@
 use super::state::{CommitDraft, CommitGeneration, GitOperation};
 use crate::git::{self, BranchProbe, GitProbe};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     time::Instant,
@@ -32,7 +33,8 @@ pub(super) struct GitUi {
     pub(super) remote_tags_probe: Option<git::RemoteTagsProbe>,
     pub(super) remote_tags: HashMap<PathBuf, git::RemoteTags>,
     pub(super) pending_tag_retry: HashMap<PathBuf, git::TagRetry>,
-    pub(super) collapsed_groups: HashSet<GitChangeGroup>,
+    pub(super) collapsed_groups: HashSet<GitChangeGroupKey>,
+    pub(super) group_icons: RefCell<HashMap<GitChangeGroupKey, super::glyph_swap::GlyphSwap<bool>>>,
     pub(super) group_by_status: bool,
     pub(super) selected_files: HashMap<PathBuf, HashSet<String>>,
     /// Row selection for file operations, independent of commit checkboxes.
@@ -68,7 +70,8 @@ impl Default for GitUi {
             remote_tags_probe: None,
             remote_tags: HashMap::new(),
             pending_tag_retry: HashMap::new(),
-            collapsed_groups: HashSet::from([GitChangeGroup::Untracked]),
+            collapsed_groups: HashSet::from([(GitChangeGroup::Untracked, None)]),
+            group_icons: RefCell::default(),
             group_by_status: false,
             selected_files: HashMap::new(),
             highlighted_files: HashMap::new(),
@@ -96,6 +99,8 @@ pub(super) enum GitChangeGroup {
     Untracked,
 }
 
+pub(super) type GitChangeGroupKey = (GitChangeGroup, Option<git::ChangeKind>);
+
 impl GitChangeGroup {
     pub(super) const ALL: [Self; 4] = [
         Self::Conflicts,
@@ -122,6 +127,14 @@ impl GitChangeGroup {
             Self::Unstaged => file.unstaged(),
             Self::Staged => file.staged(),
             Self::Untracked => file.untracked(),
+        }
+    }
+
+    pub(super) fn change_kind(self, file: &git::ChangedFile) -> git::ChangeKind {
+        match self {
+            Self::Staged => git::ChangeKind::from_code(file.index),
+            Self::Unstaged => git::ChangeKind::from_code(file.worktree),
+            _ => file.kind(),
         }
     }
 }

@@ -94,11 +94,7 @@ impl ChangedFile {
     /// Collapsed sidebar group: untracked and added files count as additions,
     /// deletions stay separate, and every other status is a modification.
     pub fn kind(&self) -> ChangeKind {
-        match self.code() {
-            '?' | 'A' => ChangeKind::Added,
-            'D' => ChangeKind::Deleted,
-            _ => ChangeKind::Modified,
-        }
+        ChangeKind::from_code(self.code())
     }
 
     pub fn staged(&self) -> bool {
@@ -141,6 +137,14 @@ pub enum ChangeKind {
 }
 
 impl ChangeKind {
+    pub fn from_code(code: char) -> Self {
+        match code {
+            '?' | 'A' => Self::Added,
+            'D' => Self::Deleted,
+            _ => Self::Modified,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Added => conduit::i18n::text_static("git_state.added"),
