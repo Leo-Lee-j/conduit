@@ -951,9 +951,9 @@ fn validate_conduit_release(
     {
         return Ok(());
     }
-    let version = stable_tag(tag).ok_or_else(|| {
+    let version = conduit::update::manifest::release_version(&tag[1..]).map_err(|_| {
         anyhow!(conduit::i18n::text(
-            "git.conduit_release_tags_must_use_stable_vx"
+            "git.conduit_release_tags_must_use_supported_version"
         ))
     })?;
     let cargo = run_git(
@@ -3643,6 +3643,35 @@ mod tests {
         assert!(
             validate_conduit_release(&repo.git, &repo.path, "v0.1.1-rc.1", "", &cancel).is_err()
         );
+
+        std::fs::write(
+            repo.path.join("Cargo.toml"),
+            "[package]\nname = \"conduit\"\nversion = \"0.1.2-beta.1\"\n",
+        )
+        .unwrap();
+        repo.run(&["add", "Cargo.toml"]);
+        // Beta releases follow the same staged-tree rule as stable releases.
+        std::fs::write(
+            repo.path.join("Cargo.toml"),
+            "[package]\nname = \"conduit\"\nversion = \"0.1.2-beta.2\"\n",
+        )
+        .unwrap();
+        assert!(
+            validate_conduit_release(&repo.git, &repo.path, "v0.1.2-beta.1", "", &cancel).is_ok()
+        );
+        for tag in [
+            "v0.1.2-beta.2",
+            "v0.1.2",
+            "v0.1.2-beta.0",
+            "v0.1.2-beta.01",
+            "v0.1.2-beta.1+build",
+            "v0.1.2-rc.1",
+        ] {
+            assert!(
+                validate_conduit_release(&repo.git, &repo.path, tag, "", &cancel).is_err(),
+                "unexpectedly accepted {tag}"
+            );
+        }
     }
 
     #[test]

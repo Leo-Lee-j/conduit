@@ -7,8 +7,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Tag -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
-    throw 'A stable vX.Y.Z tag is required for release notes.'
+if ($Tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?\z') {
+    throw 'Release notes require vX.Y.Z or vX.Y.Z-beta.N (N must be positive, without leading zeros or build metadata).'
 }
 
 $taskRepoRoot = Split-Path -Parent $PSScriptRoot

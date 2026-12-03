@@ -103,7 +103,7 @@ mod tests {
         // Public, fixed test seed; no CI credentials or environment mutation.
         let key = SigningKey::from_bytes(&[7; 32]);
         let public = STANDARD.encode(key.verifying_key().as_bytes());
-        let manifest = Manifest {
+        let mut manifest = Manifest {
             schema: 1,
             version: "0.2.0".into(),
             target: "x86_64-pc-windows-msvc".into(),
@@ -117,10 +117,19 @@ mod tests {
             notes: "## 更新\n\n- 中文说明".into(),
             min_updater_version: 1,
         };
-        let (raw, signature) = sign_manifest(&manifest, &key, &public).unwrap();
-        let decoded = verify_manifest(&raw, &signature, &public).unwrap();
-        assert_eq!(decoded.notes, manifest.notes);
-        assert_eq!(decoded.sha256, manifest.sha256);
+        for version in ["0.2.0-beta.1", "0.2.0-beta.10", "0.2.0"] {
+            manifest.version = version.into();
+            manifest.filename = format!("Conduit-{version}-windows-x64-setup.exe");
+            manifest.url = format!(
+                "https://github.com/{REPOSITORY}/releases/download/v{version}/{}",
+                manifest.filename
+            );
+            let (raw, signature) = sign_manifest(&manifest, &key, &public).unwrap();
+            let decoded = verify_manifest(&raw, &signature, &public).unwrap();
+            assert_eq!(decoded.version, version);
+            assert_eq!(decoded.notes, manifest.notes);
+            assert_eq!(decoded.sha256, manifest.sha256);
+        }
         let other = STANDARD.encode(SigningKey::from_bytes(&[8; 32]).verifying_key().as_bytes());
         assert!(sign_manifest(&manifest, &key, &other).is_err());
         let mut incompatible = manifest;

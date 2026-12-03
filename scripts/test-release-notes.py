@@ -37,6 +37,7 @@ class ReleaseNotesTests(unittest.TestCase):
         result = self.prepare(tag)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.output.exists())
+        return result
 
     def test_copies_chinese_notes_from_other_working_directory(self):
         # CRLF and UTF-8 BOM are accepted; the signing input retains the text.
@@ -62,8 +63,29 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assert_rejected()
 
     def test_invalid_tags_cannot_select_other_files(self):
-        for tag in ["v1.2.3-beta.1", "../TEMPLATE", "v01.2.3", "V1.2.3"]:
+        for tag in ["../TEMPLATE", "v01.2.3", "v1.02.3", "v1.2.03", "V1.2.3",
+                    "v1.2.3-beta.0", "v1.2.3-beta.01", "v1.2.3-beta.-1",
+                    "v1.2.3-beta", "v1.2.3-beta.1.2", "v1.2.3-Beta.1",
+                    "v1.2.3-rc.1", "v1.2.3+build.1", "v1.2.3-beta.1+build.1",
+                    "v1.2.3-beta.١", "v1.2.3\n"]:
             with self.subTest(tag=tag):
+                result = self.assert_rejected(tag)
+                self.assertIn(b"Release notes require", result.stderr)
+
+    def test_beta_notes_preserve_complete_version_and_text(self):
+        for tag in ["v0.0.0-beta.1", "v1.2.3-beta.2", "v1.2.3-beta.10"]:
+            with self.subTest(tag=tag):
+                text = NOTES.replace(TAG, tag)
+                (self.notes.parent / f"{tag}.md").write_text(text, encoding="utf-8")
+                result = self.prepare(tag)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.output.read_text(encoding="utf-8"), text)
+
+    def test_beta_notes_must_match_full_tag(self):
+        tag = "v1.2.3-beta.2"
+        for title in [TAG, "v1.2.3-beta.1", "v1.2.3-Beta.2"]:
+            with self.subTest(title=title):
+                (self.notes.parent / f"{tag}.md").write_text(NOTES.replace(TAG, title), encoding="utf-8")
                 self.assert_rejected(tag)
 
     def test_unfinished_templates_cannot_be_published(self):

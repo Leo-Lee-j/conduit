@@ -7,6 +7,23 @@ use std::{fs::File, io::Read, path::Path};
 
 pub const MAX_PACKAGE_SIZE: u64 = 1024 * 1024 * 1024;
 
+/// The release policy is deliberately narrower than arbitrary SemVer.
+/// Keep it in sync with the release scripts: stable or beta.N, N >= 1.
+pub fn release_version(value: &str) -> Result<semver::Version> {
+    let version = semver::Version::parse(value)?;
+    let beta = version.pre.as_str().strip_prefix("beta.").is_some_and(|n| {
+        n.as_bytes()
+            .first()
+            .is_some_and(|first| matches!(first, b'1'..=b'9'))
+            && n.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    ensure!(
+        version.build.is_empty() && (version.pre.is_empty() || beta),
+        conduit::i18n::text("update.manifest.unsupported_release_version")
+    );
+    Ok(version)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -28,11 +45,7 @@ impl Manifest {
             self.schema == 1 && self.min_updater_version <= 1,
             conduit::i18n::text("update.manifest.this_update_requires_a_newer_installer")
         );
-        let version = semver::Version::parse(&self.version)?;
-        ensure!(
-            version.pre.is_empty() && version.build.is_empty(),
-            conduit::i18n::text("update.manifest.only_stable_versions_are_supported")
-        );
+        release_version(&self.version)?;
         ensure!(
             self.target == "x86_64-pc-windows-msvc",
             conduit::i18n::text("update.manifest.update_package_platform_mismatch")
@@ -176,11 +189,58 @@ mod tests {
             |m: &mut Manifest| m.target = "aarch64-pc-windows-msvc".into(),
             |m: &mut Manifest| m.min_updater_version = 2,
             |m: &mut Manifest| m.size = MAX_PACKAGE_SIZE + 1,
-            |m: &mut Manifest| m.version = "0.2.0-beta.1".into(),
+            |m: &mut Manifest| m.version = "0.2.0-alpha.1".into(),
         ] {
             let mut manifest = fixture();
             mutate(&mut manifest);
             assert!(manifest.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn signed_beta_manifests_follow_the_release_policy() {
+        let _locale = crate::test_support::chinese();
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        for (version, valid) in [
+            ("0.3.29", true),
+            ("0.3.29-beta.1", true),
+            ("0.3.29-beta.10", true),
+            ("0.3.29-beta.0", false),
+            ("0.3.29-beta.01", false),
+            ("0.3.29-beta", false),
+            ("0.3.29-beta.1.2", false),
+            ("0.3.29-Beta.1", false),
+            ("0.3.29-rc.1", false),
+            ("0.3.29-alpha.1", false),
+            ("0.3.29+beta.1", false),
+            ("0.3.29-beta.1+build", false),
+        ] {
+            let mut manifest = fixture();
+            manifest.version = version.into();
+            manifest.filename = format!("Conduit-{version}-windows-x64-setup.exe");
+            manifest.url = format!(
+                "https://github.com/{}/releases/download/v{version}/{}",
+                super::super::REPOSITORY,
+                manifest.filename
+            );
+            let raw = serde_json::to_vec(&manifest).unwrap();
+            let sig = STANDARD.encode(signer.sign(&raw).to_bytes());
+            assert_eq!(
+                verify_manifest(&raw, &sig, &key).is_ok(),
+                valid,
+                "{version}"
+            );
+            assert_eq!(
+                super::super::version_allowed(version, true),
+                valid,
+                "{version}"
+            );
+            assert_eq!(
+                super::super::version_allowed(version, false),
+                valid && version == "0.3.29",
+                "{version}"
+            );
         }
     }
 

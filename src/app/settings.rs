@@ -296,6 +296,14 @@ pub(super) fn error_field(value: String) -> SettingField<SharedString> {
     })
 }
 
+/// Both update surfaces use the same policy transition and disabled-state guard.
+fn beta_updates_field(view: Entity<ConduitApp>) -> SettingField<SharedString> {
+    SettingField::render(move |_, _, cx| {
+        view.read(cx)
+            .beta_updates_switch("settings-include-beta", view.clone())
+    })
+}
+
 /// A switch that saves to the store as soon as it changes.
 pub(super) fn switch_field(
     view: Entity<ConduitApp>,

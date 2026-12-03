@@ -6,6 +6,9 @@ Unicode true
 !ifndef APP_VERSION
   !error "Pass /DAPP_VERSION=<version>"
 !endif
+!ifndef APP_NUMERIC_VERSION
+  !error "Pass /DAPP_NUMERIC_VERSION=<X.Y.Z.0>"
+!endif
 !ifndef APP_EXE
   !error "Pass /DAPP_EXE=<absolute executable path>"
 !endif
@@ -40,7 +43,7 @@ SetCompressorDictSize 32
 BrandingText "Conduit ${APP_VERSION}"
 Icon "${APP_ICON}"
 UninstallIcon "${APP_ICON}"
-VIProductVersion "${APP_VERSION}.0"
+VIProductVersion "${APP_NUMERIC_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "Conduit"
 VIAddVersionKey /LANG=1033 "FileDescription" "Conduit Setup"
 VIAddVersionKey /LANG=1033 "FileVersion" "${APP_VERSION}"

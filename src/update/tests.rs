@@ -17,7 +17,32 @@ fn download_addresses_reject_untrusted_hosts_and_transport() {
 fn preferences_are_backward_compatible() {
     let _locale = crate::test_support::chinese();
     let p: Preferences = serde_json::from_str("{}").unwrap();
-    assert!(p.auto_check && p.auto_download && !p.auto_install);
+    assert!(p.auto_check && p.auto_download && !p.auto_install && !p.include_beta);
+    let mut p = p;
+    p.include_beta = true;
+    let restored: Preferences = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(restored.include_beta);
+    let old: LastCheck =
+        serde_json::from_str(r#"{"checked_at":123,"result":{"kind":"current"}}"#).unwrap();
+    assert!(!old.include_beta);
+    assert!(old.beta_warning.is_none());
+    // Older versions know only these result variants; optional channel fields
+    // must not make their shared settings unreadable.
+    #[derive(Deserialize)]
+    struct LegacyLastCheck {
+        result: CheckResult,
+    }
+    let partial = LastCheck {
+        checked_at: 123,
+        include_beta: true,
+        beta_warning: Some("Beta service unavailable".into()),
+        result: CheckResult::Available {
+            version: "0.3.29".into(),
+        },
+    };
+    let legacy: LegacyLastCheck =
+        serde_json::from_slice(&serde_json::to_vec(&partial).unwrap()).unwrap();
+    assert!(matches!(legacy.result, CheckResult::Available { .. }));
 }
 
 #[test]
@@ -120,7 +145,7 @@ fn signed_release(version: &str) -> (Release, String) {
 fn api_response(release: &Release) -> serde_json::Value {
     let version = &release.manifest.version;
     serde_json::json!({
-        "tag_name": format!("v{version}"), "draft": false, "prerelease": false,
+        "tag_name": format!("v{version}"), "draft": false, "prerelease": !semver::Version::parse(version).unwrap().pre.is_empty(),
         "assets": [
             { "name": "update.json", "browser_download_url": format!("https://github.com/{REPOSITORY}/releases/download/v{version}/update.json") },
             { "name": "update.json.sig", "browser_download_url": format!("https://github.com/{REPOSITORY}/releases/download/v{version}/update.json.sig") },
@@ -153,6 +178,242 @@ fn check_responses(
 
 fn api_url() -> String {
     format!("https://api.github.com/repos/{REPOSITORY}/releases/latest")
+}
+
+fn list_url(page: usize) -> String {
+    format!(
+        "https://api.github.com/repos/{REPOSITORY}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
+    )
+}
+
+fn channel_responses(
+    responses: Vec<(String, Result<Vec<u8>>)>,
+    key: &str,
+    current: &str,
+    include_beta: bool,
+) -> Result<Event> {
+    let mut responses = responses.into_iter();
+    let result = check_channels_with(
+        |url| {
+            let (expected, response) = responses.next().expect("unexpected fetch or fallback");
+            assert_eq!(url, expected);
+            response
+        },
+        key,
+        current,
+        include_beta,
+    );
+    assert!(
+        responses.next().is_none(),
+        "not all expected requests were sent"
+    );
+    result
+}
+
+fn release_responses(release: &Release) -> Vec<(String, Result<Vec<u8>>)> {
+    let api = api_response(release);
+    vec![
+        (
+            api["assets"][0]["browser_download_url"]
+                .as_str()
+                .unwrap()
+                .into(),
+            Ok(release.raw.clone()),
+        ),
+        (
+            api["assets"][1]["browser_download_url"]
+                .as_str()
+                .unwrap()
+                .into(),
+            Ok(release.signature.as_bytes().to_vec()),
+        ),
+    ]
+}
+
+#[test]
+fn beta_checks_select_by_semver_and_include_stable_promotions() {
+    let _locale = crate::test_support::chinese();
+    for (current, versions, expected) in [
+        ("0.3.28", vec!["0.3.29-beta.1"], Some("0.3.29-beta.1")),
+        (
+            "0.3.29-beta.1",
+            vec!["0.3.29-beta.2", "0.3.29-beta.10"],
+            Some("0.3.29-beta.10"),
+        ),
+        (
+            "0.3.29-beta.2",
+            vec!["0.3.29", "0.3.29-beta.10"],
+            Some("0.3.29"),
+        ),
+        ("0.3.29", vec!["0.3.29-beta.10", "0.3.28"], None),
+        ("0.3.29-beta.2", vec!["0.3.29-beta.2"], None),
+        ("0.3.29", vec!["0.3.30-beta.1", "0.3.30"], Some("0.3.30")),
+    ] {
+        let (_, key) = signed_release(current);
+        let releases: Vec<_> = versions
+            .iter()
+            .map(|version| api_response(&signed_release(version).0))
+            .collect();
+        let mut responses = vec![(list_url(1), Ok(serde_json::to_vec(&releases).unwrap()))];
+        if let Some(expected) = expected {
+            responses.extend(release_responses(&signed_release(expected).0));
+        }
+        let Event::Checked(found) = channel_responses(responses, &key, current, true).unwrap()
+        else {
+            panic!("expected a complete check for {current}");
+        };
+        assert_eq!(
+            found.as_ref().map(|r| r.manifest.version.as_str()),
+            expected,
+            "{current}: {versions:?}"
+        );
+    }
+}
+
+#[test]
+fn beta_discovery_reads_later_pages_and_ignores_drafts_and_other_channels() {
+    let _locale = crate::test_support::chinese();
+    let (old, key) = signed_release("0.3.29-beta.2");
+    let mut entries = vec![api_response(&old); RELEASES_PER_PAGE];
+    entries[0] = api_response(&signed_release("9.0.0-beta.1").0);
+    entries[0]["draft"] = true.into();
+    entries[1] = api_response(&signed_release("9.0.0-alpha.1").0);
+    entries[2] = api_response(&signed_release("9.0.0-rc.1").0);
+    entries[3] = api_response(&signed_release("9.0.0+build.1").0);
+    entries[4] = api_response(&signed_release("9.0.0-beta.1").0);
+    entries[4]["prerelease"] = false.into();
+    entries[5] = api_response(&signed_release("9.0.0").0);
+    entries[5]["prerelease"] = true.into();
+    entries[6]["tag_name"] = "nightly".into();
+    let (newest, _) = signed_release("0.3.29-beta.10");
+    let mut responses = vec![
+        (list_url(1), Ok(serde_json::to_vec(&entries).unwrap())),
+        (
+            list_url(2),
+            Ok(serde_json::to_vec(&vec![api_response(&newest)]).unwrap()),
+        ),
+    ];
+    responses.extend(release_responses(&newest));
+    let Event::Checked(Some(found)) = channel_responses(responses, &key, "0.3.28", true).unwrap()
+    else {
+        panic!("expected the later page's Beta");
+    };
+    assert_eq!(found.manifest.version, "0.3.29-beta.10");
+}
+
+#[test]
+fn beta_outage_reports_partial_stable_results_instead_of_current() {
+    let _locale = crate::test_support::chinese();
+    let (release, key) = signed_release("0.3.29");
+    for current in ["0.3.28", "0.3.30-beta.1"] {
+        let mut responses = vec![
+            (list_url(1), Err(ureq::Error::StatusCode(429).into())),
+            (
+                api_url(),
+                Ok(serde_json::to_vec(&api_response(&release)).unwrap()),
+            ),
+        ];
+        if current == "0.3.28" {
+            responses.extend(release_responses(&release));
+        }
+        let Event::BetaUnavailable {
+            release: found,
+            message,
+        } = channel_responses(responses, &key, current, true).unwrap()
+        else {
+            panic!("must report an incomplete Beta check");
+        };
+        assert_eq!(found.is_some(), current == "0.3.28");
+        assert!(message.contains("429"));
+    }
+}
+
+#[test]
+fn beta_security_failures_and_incomplete_pagination_never_fall_back() {
+    let _locale = crate::test_support::chinese();
+    let (release, key) = signed_release("0.3.29-beta.1");
+    for response in [
+        Ok(b"not JSON".to_vec()),
+        Err(ureq::Error::Tls("invalid certificate").into()),
+    ] {
+        assert!(channel_responses(vec![(list_url(1), response)], &key, "0.3.28", true).is_err());
+    }
+    for fault in ["signature", "version", "asset"] {
+        let mut api = api_response(&release);
+        let mut corrupt = release.clone();
+        match fault {
+            "signature" => corrupt.raw.push(b' '),
+            "version" => api["tag_name"] = "v0.3.29-beta.2".into(),
+            "asset" => {
+                api["assets"].as_array_mut().unwrap().pop();
+            }
+            _ => unreachable!(),
+        }
+        let mut responses = vec![(list_url(1), Ok(serde_json::to_vec(&vec![api]).unwrap()))];
+        responses.extend(release_responses(&corrupt));
+        assert!(
+            channel_responses(responses, &key, "0.3.28", true).is_err(),
+            "{fault}"
+        );
+    }
+    let page = serde_json::to_vec(&vec![api_response(&release); RELEASES_PER_PAGE]).unwrap();
+    let responses = (1..=MAX_RELEASE_PAGES)
+        .map(|n| (list_url(n), Ok(page.clone())))
+        .collect();
+    assert!(channel_responses(responses, &key, "0.3.28", true).is_err());
+}
+
+#[test]
+fn stable_policy_blocks_beta_in_api_and_signed_fallback_without_downgrading() {
+    let _locale = crate::test_support::chinese();
+    let (beta, key) = signed_release("0.3.29-beta.1");
+    for marked in [true, false] {
+        let mut api = api_response(&beta);
+        api["prerelease"] = marked.into();
+        assert!(matches!(
+            channel_responses(
+                vec![(api_url(), Ok(serde_json::to_vec(&api).unwrap()))],
+                &key,
+                "0.3.28",
+                false
+            )
+            .unwrap(),
+            Event::Checked(None)
+        ));
+    }
+    let responses = vec![
+        (api_url(), Err(ureq::Error::StatusCode(403).into())),
+        (
+            format!("https://github.com/{REPOSITORY}/releases/latest/download/update.json"),
+            Ok(beta.raw.clone()),
+        ),
+        (
+            format!(
+                "https://github.com/{REPOSITORY}/releases/download/v{}/update.json.sig",
+                beta.manifest.version
+            ),
+            Ok(beta.signature.as_bytes().to_vec()),
+        ),
+    ];
+    assert!(matches!(
+        channel_responses(responses, &key, "0.3.28", false).unwrap(),
+        Event::Checked(None)
+    ));
+    for (current, expected) in [("0.3.29-beta.1", false), ("0.3.27-beta.1", true)] {
+        let (stable, _) = signed_release("0.3.28");
+        let mut responses = vec![(
+            api_url(),
+            Ok(serde_json::to_vec(&api_response(&stable)).unwrap()),
+        )];
+        if expected {
+            responses.extend(release_responses(&stable));
+        }
+        let Event::Checked(found) = channel_responses(responses, &key, current, false).unwrap()
+        else {
+            panic!("expected complete check");
+        };
+        assert_eq!(found.is_some(), expected);
+    }
 }
 
 #[test]

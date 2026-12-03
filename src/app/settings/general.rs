@@ -182,6 +182,7 @@ impl ConduitApp {
             .map(display_path)
             .unwrap_or_else(|| "—".into());
         let state_file = display_path(&state_path);
+        let include_beta = beta_updates_field(view.clone());
         let auto_check = switch_field(
             view.clone(),
             |app| app.store.updates.auto_check,
@@ -263,6 +264,14 @@ impl ConduitApp {
                     auto_check,
                 )
                 .disabled(disabled || conduit::update::PUBLIC_KEY.is_empty()),
+                SettingItem::new(
+                    conduit::i18n::text_static("update.include_beta"),
+                    include_beta,
+                )
+                .description(settings_description(conduit::i18n::text_static(
+                    "update.include_beta_hint",
+                )))
+                .disabled(disabled || self.updater.preparing() || self.updater.exiting),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.download_updates_in_background"),
                     auto_download,

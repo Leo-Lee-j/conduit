@@ -2,7 +2,7 @@ pub mod install;
 pub mod manifest;
 
 use anyhow::{Context, Result, bail};
-use manifest::{Manifest, verify_manifest, verify_package};
+use manifest::{Manifest, release_version, verify_manifest, verify_package};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -23,10 +23,13 @@ pub const PUBLIC_KEY: &str = match option_env!("CONDUIT_UPDATE_PUBLIC_KEY") {
     None => "",
 };
 const MAX_METADATA: u64 = 1024 * 1024;
+const RELEASES_PER_PAGE: usize = 30;
+const MAX_RELEASE_PAGES: usize = 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub include_beta: bool,
     pub auto_check: bool,
     pub auto_download: bool,
     pub auto_install: bool,
@@ -38,6 +41,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            include_beta: false,
             auto_check: true,
             auto_download: true,
             auto_install: false,
@@ -51,6 +55,12 @@ impl Default for Preferences {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LastCheck {
     pub checked_at: i64,
+    #[serde(default)]
+    pub include_beta: bool,
+    /// Extra context is an optional field so older stable builds can still
+    /// deserialize the ordinary stable check result in the shared data file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta_warning: Option<String>,
     pub result: CheckResult,
 }
 
@@ -72,7 +82,14 @@ pub struct Release {
 #[derive(Debug)]
 pub enum Event {
     Checked(Option<Release>),
-    Progress { downloaded: u64, total: u64 },
+    BetaUnavailable {
+        release: Option<Release>,
+        message: String,
+    },
+    Progress {
+        downloaded: u64,
+        total: u64,
+    },
     Downloaded(PathBuf),
     Cancelled,
     Failed(String),
@@ -86,6 +103,19 @@ pub struct Task {
 impl Task {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Offline worker fixture for update UI lifecycle and stale-event tests.
+    #[cfg(any(test, feature = "ui-tests"))]
+    pub fn pending() -> (Self, mpsc::Sender<Event>) {
+        let (sender, events) = mpsc::channel();
+        (
+            Self {
+                events,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+            sender,
+        )
     }
 }
 
@@ -291,30 +321,127 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-pub fn check() -> Task {
+/// Apply the same channel policy when discovering, downloading and installing.
+pub fn version_allowed(version: &str, include_beta: bool) -> bool {
+    release_version(version).is_ok_and(|v| include_beta || v.pre.is_empty())
+}
+
+pub fn check(include_beta: bool) -> Task {
     let (tx, events) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
     thread::spawn(move || {
-        let result = check_release();
+        let result = check_release(include_beta, &worker_cancel);
+        if worker_cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let _ = tx.send(match result {
-            Ok(release) => Event::Checked(release),
+            Ok(event) => event,
             Err(error) => Event::Failed(format!("{error:#}")),
         });
     });
     Task { events, cancel }
 }
 
-fn check_release() -> Result<Option<Release>> {
+fn check_release(include_beta: bool, cancel: &AtomicBool) -> Result<Event> {
     anyhow::ensure!(
         !PUBLIC_KEY.is_empty(),
         conduit::i18n::text("update.this_build_has_no_update_public_key")
     );
     let client = agent(Duration::from_secs(45));
-    check_release_with(
-        |url| metadata(&client, url),
+    check_channels_with(
+        |url| {
+            anyhow::ensure!(
+                !cancel.load(Ordering::Relaxed),
+                conduit::i18n::text("update.download_cancelled")
+            );
+            metadata(&client, url)
+        },
         PUBLIC_KEY,
         env!("CARGO_PKG_VERSION"),
+        include_beta,
     )
+}
+
+fn service_unavailable(error: &anyhow::Error) -> bool {
+    transient(error)
+        || matches!(
+            error.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::StatusCode(403))
+        )
+}
+
+fn check_channels_with(
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>>,
+    public_key: &str,
+    current_version: &str,
+    include_beta: bool,
+) -> Result<Event> {
+    if !include_beta {
+        return check_release_with(fetch, public_key, current_version).map(Event::Checked);
+    }
+    match check_beta_release_with(&mut fetch, public_key, current_version) {
+        Ok(release) => Ok(Event::Checked(release)),
+        Err(error) if service_unavailable(&error) => {
+            let release = check_release_with(&mut fetch, public_key, current_version)
+                .with_context(|| format!("{error:#}"))?;
+            Ok(Event::BetaUnavailable {
+                release,
+                message: conduit::i18n::format(
+                    "update.beta_check_unavailable",
+                    &[("error", format!("{error:#}"))],
+                ),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn check_beta_release_with(
+    fetch: &mut impl FnMut(&str) -> Result<Vec<u8>>,
+    public_key: &str,
+    current_version: &str,
+) -> Result<Option<Release>> {
+    anyhow::ensure!(
+        !public_key.is_empty(),
+        conduit::i18n::text("update.this_build_has_no_update_public_key")
+    );
+    let current = semver::Version::parse(current_version)?;
+    let mut newest: Option<(semver::Version, GithubRelease)> = None;
+    for page in 1..=MAX_RELEASE_PAGES {
+        let address = format!(
+            "https://api.github.com/repos/{REPOSITORY}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
+        );
+        let data = fetch(&address)?;
+        let releases: Vec<GithubRelease> = serde_json::from_slice(&data)?;
+        let complete = releases.len() < RELEASES_PER_PAGE;
+        for release in releases {
+            if release.draft {
+                continue;
+            }
+            let Some(version) = release
+                .tag_name
+                .strip_prefix('v')
+                .and_then(|tag| release_version(tag).ok())
+            else {
+                continue;
+            };
+            // GitHub flags never authorize a version outside the signed policy.
+            if release.prerelease == version.pre.is_empty() || version <= current {
+                continue;
+            }
+            if newest.as_ref().is_none_or(|(best, _)| version > *best) {
+                newest = Some((version, release));
+            }
+        }
+        if complete {
+            return newest
+                .map(|(version, release)| fetch_release(fetch, public_key, &release, &version))
+                .transpose();
+        }
+    }
+    // Never claim to be current or install a lesser version after a partial scan.
+    bail!(conduit::i18n::text("update.release_list_incomplete"))
 }
 
 fn check_release_with(
@@ -340,13 +467,7 @@ fn check_release_with(
         // Anonymous API access may be rate limited independently of GitHub's
         // release downloads. Only service/transport errors use this fallback;
         // invalid API data and security errors must still fail closed.
-        Err(error)
-            if transient(&error)
-                || matches!(
-                    error.downcast_ref::<ureq::Error>(),
-                    Some(ureq::Error::StatusCode(403))
-                ) =>
-        {
+        Err(error) if service_unavailable(&error) => {
             return check_signed_latest(&mut fetch, public_key, current_version).with_context(
                 || {
                     conduit::i18n::format(
@@ -362,10 +483,27 @@ fn check_release_with(
     if release.draft || release.prerelease {
         return Ok(None);
     }
-    let version = semver::Version::parse(release.tag_name.trim_start_matches('v'))?;
+    let version = release_version(
+        release
+            .tag_name
+            .strip_prefix('v')
+            .unwrap_or(&release.tag_name),
+    )?;
+    if !version.pre.is_empty() {
+        return Ok(None);
+    }
     if version <= semver::Version::parse(current_version)? {
         return Ok(None);
     }
+    fetch_release(&mut fetch, public_key, &release, &version).map(Some)
+}
+
+fn fetch_release(
+    fetch: &mut impl FnMut(&str) -> Result<Vec<u8>>,
+    public_key: &str,
+    release: &GithubRelease,
+    version: &semver::Version,
+) -> Result<Release> {
     let asset = |name: &str| -> Result<&str> {
         release
             .assets
@@ -390,11 +528,11 @@ fn check_release_with(
             .any(|a| a.name == manifest.filename && a.browser_download_url == manifest.url),
         conduit::i18n::text("update.release_is_missing_the_installer_specified_in")
     );
-    Ok(Some(Release {
+    Ok(Release {
         manifest,
         raw,
         signature,
-    }))
+    })
 }
 
 /// Fixed official endpoint; the signed manifest still restricts package host,
@@ -417,6 +555,9 @@ fn check_signed_latest(
     );
     let signature = String::from_utf8(fetch(&signature_url)?)?;
     let manifest = verify_manifest(&raw, &signature, public_key)?;
+    if !version_allowed(&manifest.version, false) {
+        return Ok(None);
+    }
     if semver::Version::parse(&manifest.version)? <= semver::Version::parse(current_version)? {
         return Ok(None);
     }
@@ -439,8 +580,8 @@ pub fn download(release: Release, cache: PathBuf) -> Task {
             });
         });
         let event = match result {
+            _ if cancelled.load(Ordering::Relaxed) => Event::Cancelled,
             Ok(path) => Event::Downloaded(path),
-            Err(_) if cancelled.load(Ordering::Relaxed) => Event::Cancelled,
             Err(error) => Event::Failed(format!("{error:#}")),
         };
         let _ = tx.send(event);
@@ -522,15 +663,31 @@ fn download_release(
     cancel: &AtomicBool,
     progress: impl Fn(u64),
 ) -> Result<PathBuf> {
+    anyhow::ensure!(
+        !cancel.load(Ordering::Relaxed),
+        conduit::i18n::text("update.download_cancelled")
+    );
     // Revalidate even when the UI received this Release earlier.
     let manifest = verify_manifest(&release.raw, &release.signature, PUBLIC_KEY)?;
     fs::create_dir_all(cache)?;
     let path = cache.join(&manifest.filename);
     if verify_package(&path, &manifest).is_ok() {
+        anyhow::ensure!(
+            !cancel.load(Ordering::Relaxed),
+            conduit::i18n::text("update.download_cancelled")
+        );
         return Ok(path);
     }
     ensure_disk_space(cache, manifest.size + 32 * 1024 * 1024)?;
-    let partial = cache.join(format!("{}.{}.part", manifest.filename, std::process::id()));
+    // A channel switch may cancel a worker while its HTTP read is still pending.
+    // A new download must not reuse that worker's temporary file.
+    static DOWNLOAD_ID: AtomicU64 = AtomicU64::new(0);
+    let partial = cache.join(format!(
+        "{}.{}.{}.part",
+        manifest.filename,
+        std::process::id(),
+        DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| {
         let mut response = get(&agent(Duration::from_secs(30 * 60)), &manifest.url)?;
         let mut output = File::create(&partial)?;

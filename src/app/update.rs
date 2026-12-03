@@ -2,6 +2,7 @@ use super::*;
 use conduit::update::{
     self as service, CheckResult, Event as UpdateEvent, LastCheck, Release, Task, install,
 };
+use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 
@@ -51,6 +52,10 @@ pub(super) struct UpdateUi {
     pub(super) install_requested: bool,
     snoozed: bool,
     check_origin: CheckOrigin,
+    check_include_beta: bool,
+    beta_check_warning: Option<String>,
+    #[cfg(all(test, feature = "ui-tests"))]
+    check_task_factory: Option<fn(bool) -> Task>,
     attempt: u128,
     check_attempt: u128,
     failed_check: bool,
@@ -74,6 +79,10 @@ impl Default for UpdateUi {
             install_requested: false,
             snoozed: false,
             check_origin: CheckOrigin::Automatic,
+            check_include_beta: false,
+            beta_check_warning: None,
+            #[cfg(all(test, feature = "ui-tests"))]
+            check_task_factory: None,
             attempt: 0,
             check_attempt: 0,
             failed_check: false,
@@ -133,6 +142,115 @@ struct Recovery {
 }
 
 impl ConduitApp {
+    fn update_check_supported(&self) -> bool {
+        #[cfg(all(test, feature = "ui-tests"))]
+        if self.updater.check_task_factory.is_some() {
+            return true;
+        }
+        !service::PUBLIC_KEY.is_empty()
+    }
+
+    fn can_change_beta_updates(&self) -> bool {
+        self.writable && !self.closing && !self.updater.preparing() && !self.updater.exiting
+    }
+
+    pub(super) fn beta_updates_switch(&self, id: &'static str, view: Entity<Self>) -> AnyElement {
+        h_flex()
+            .debug_selector(move || id.into())
+            .w(px(28.))
+            .h(px(28.))
+            .flex_shrink_0()
+            .items_center()
+            .child(
+                Switch::new(id)
+                    .accessibility_label(conduit::i18n::text_static("update.include_beta"))
+                    .checked(self.store.updates.include_beta)
+                    .small()
+                    .disabled(!self.can_change_beta_updates())
+                    .on_click(move |enabled, _, cx| {
+                        view.update(cx, |app, cx| app.set_include_beta(*enabled, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn reset_update_candidate(&mut self, cx: &mut Context<Self>) {
+        // Dropping Task cancels its worker AND drops the receiver. Even already
+        // queued events from the old policy must never reach the new attempt.
+        self.updater.task = None;
+        self.updater.release = None;
+        self.updater.package = None;
+        self.updater.phase = Phase::Idle;
+        self.updater.install_requested = false;
+        self.updater.snoozed = false;
+        self.updater.download_percent = None;
+        self.updater.beta_check_warning = None;
+        self.updater.start_attempt();
+        self.updater.status = conduit::i18n::text_static("update.check_scope_changed").into();
+        let ids: Vec<_> = self
+            .notifications
+            .center
+            .records()
+            .iter()
+            .filter(|record| {
+                record.source == NoticeSource::Update
+                    && record.target == Some(NoticeTarget::Updates)
+            })
+            .map(|record| record.id)
+            .collect();
+        for id in ids {
+            self.notifications.center.mark_read(id, unix_now());
+        }
+        self.notifications.update_state = None;
+        self.refresh_notifications(cx);
+    }
+
+    fn set_include_beta(&mut self, include_beta: bool, cx: &mut Context<Self>) {
+        if !self.can_change_beta_updates() || self.store.updates.include_beta == include_beta {
+            return;
+        }
+        self.reset_update_candidate(cx);
+        self.store.updates.include_beta = include_beta;
+        self.persist();
+        if self.update_check_supported() {
+            self.check_update(CheckOrigin::Manual, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if self.closing || self.updater.phase != Phase::Downloading {
+            return;
+        }
+        // A cached package can finish before the Cancel click reaches the worker.
+        // Drop its receiver as well, so a queued completion cannot request restart.
+        let release = self.updater.release.take();
+        let warning = self.updater.beta_check_warning.take();
+        self.reset_update_candidate(cx);
+        self.updater.release = release;
+        self.updater.beta_check_warning = warning;
+        self.updater.phase = Phase::Available;
+        self.updater.status =
+            conduit::i18n::text_static("update.download_cancelled_you_can_download_again").into();
+        cx.notify();
+    }
+
+    fn update_release_allowed(&self) -> bool {
+        self.updater.release.as_ref().is_some_and(|release| {
+            service::version_allowed(&release.manifest.version, self.store.updates.include_beta)
+        })
+    }
+
+    fn reject_disallowed_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.updater.release.is_some() && !self.update_release_allowed() {
+            self.reset_update_candidate(cx);
+            self.updater.status = conduit::i18n::text_static("update.release_not_allowed").into();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn show_installed_changelog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.writable || self.store.updates.last_seen_version == env!("CARGO_PKG_VERSION") {
             return;
@@ -185,6 +303,7 @@ impl ConduitApp {
 
     fn check_update(&mut self, origin: CheckOrigin, cx: &mut Context<Self>) {
         if self.closing
+            || self.updater.exiting
             || matches!(
                 self.updater.phase,
                 Phase::Checking | Phase::Downloading | Phase::Preparing | Phase::Ready
@@ -196,6 +315,8 @@ impl ConduitApp {
         self.updater.start_attempt();
         self.updater.check_attempt = self.updater.attempt;
         self.updater.check_origin = origin;
+        self.updater.check_include_beta = self.store.updates.include_beta;
+        self.updater.beta_check_warning = None;
         self.updater.phase = Phase::Checking;
         self.updater.status = conduit::i18n::text_static("update.checking_for_updates").into();
         self.updater.release = None;
@@ -203,19 +324,25 @@ impl ConduitApp {
         self.updater.install_requested = false;
         self.updater.snoozed = false;
         self.updater.download_percent = None;
-        if service::PUBLIC_KEY.is_empty() {
+        if !self.update_check_supported() {
             self.handle_update_event(
                 UpdateEvent::Failed(conduit::i18n::text_static("update.unsupported_build").into()),
                 cx,
             );
         } else {
-            self.updater.task = Some(service::check());
+            let check = service::check;
+            #[cfg(all(test, feature = "ui-tests"))]
+            let check = self.updater.check_task_factory.unwrap_or(check);
+            self.updater.task = Some(check(self.updater.check_include_beta));
         }
         cx.notify();
     }
 
     fn download_update(&mut self, cx: &mut Context<Self>) {
-        if self.closing || self.updater.task.is_some() {
+        if self.closing || self.updater.exiting || self.updater.task.is_some() {
+            return;
+        }
+        if self.reject_disallowed_update(cx) {
             return;
         }
         if let Some(release) = self.updater.release.clone() {
@@ -339,15 +466,17 @@ impl ConduitApp {
     }
 
     fn record_update_check(&mut self, result: CheckResult) {
-        self.updater.repeated_check_failure = matches!(result, CheckResult::Failed { .. })
-            && self
-                .store
-                .updates
-                .last_check
-                .as_ref()
-                .is_some_and(|check| matches!(check.result, CheckResult::Failed { .. }));
+        self.updater.repeated_check_failure = (matches!(result, CheckResult::Failed { .. })
+            || self.updater.beta_check_warning.is_some())
+            && self.store.updates.last_check.as_ref().is_some_and(|check| {
+                check.include_beta == self.updater.check_include_beta
+                    && (matches!(check.result, CheckResult::Failed { .. })
+                        || check.beta_warning.is_some())
+            });
         self.store.updates.last_check = Some(LastCheck {
             checked_at: chrono::Utc::now().timestamp(),
+            include_beta: self.updater.check_include_beta,
+            beta_warning: self.updater.beta_check_warning.clone(),
             result,
         });
         if self.writable {
@@ -367,7 +496,11 @@ impl ConduitApp {
         match event {
             UpdateEvent::Checked(release) => {
                 self.updater.task = None;
+                self.updater.beta_check_warning = None;
                 self.updater.release = release;
+                if self.reject_disallowed_update(cx) {
+                    return false;
+                }
                 if let Some(release) = &self.updater.release {
                     let version = release.manifest.version.clone();
                     self.record_update_check(CheckResult::Available {
@@ -398,6 +531,36 @@ impl ConduitApp {
                     }
                 }
             }
+            UpdateEvent::BetaUnavailable { release, message } => {
+                self.updater.task = None;
+                self.updater.release = release;
+                if self.reject_disallowed_update(cx) {
+                    return false;
+                }
+                self.updater.beta_check_warning = Some(message.clone());
+                let version = self
+                    .updater
+                    .release
+                    .as_ref()
+                    .map(|release| release.manifest.version.clone());
+                self.record_update_check(match &version {
+                    Some(version) => CheckResult::Available {
+                        version: version.clone(),
+                    },
+                    None => CheckResult::Current,
+                });
+                if let Some(version) = version {
+                    self.updater.phase = Phase::Available;
+                    self.updater.status =
+                        conduit::i18n::format("update.new_version_available", &[("arg0", version)]);
+                    download = self.store.updates.auto_download && !self.update_version_skipped();
+                } else {
+                    // The stable check completed, but the requested Beta range
+                    // is unknown. Never present this as a successful latest check.
+                    self.updater.phase = Phase::Idle;
+                    self.updater.status = message;
+                }
+            }
             UpdateEvent::Progress { downloaded, total } => {
                 self.updater.download_percent = (total > 0)
                     .then(|| ((downloaded as f64 / total as f64 * 100.) as u64).min(100));
@@ -414,6 +577,9 @@ impl ConduitApp {
                 );
             }
             UpdateEvent::Downloaded(path) => {
+                if self.reject_disallowed_update(cx) || self.updater.release.is_none() {
+                    return false;
+                }
                 self.updater.package = Some(path);
                 self.updater.task = None;
                 self.updater.phase = Phase::Ready;
@@ -447,6 +613,9 @@ impl ConduitApp {
 
     fn poll_update_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing || self.updater.phase != Phase::Ready {
+            return;
+        }
+        if self.reject_disallowed_update(cx) {
             return;
         }
         if !self.updater.install_requested
@@ -509,6 +678,12 @@ impl ConduitApp {
     }
 
     fn begin_update_install(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing || self.updater.exiting || self.updater.phase != Phase::Ready {
+            return;
+        }
+        if self.reject_disallowed_update(cx) {
+            return;
+        }
         if !self.writable {
             self.updater.fail(
                 conduit::i18n::text_static("update.data_is_read_only_unable_to_restart").into(),
@@ -778,6 +953,27 @@ impl ConduitApp {
                 .text_color(rgb(palette().muted))
                 .child(self.last_update_check_text()),
         );
+        content = content.child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(conduit::i18n::text_static("update.include_beta")),
+                        )
+                        .child(self.beta_updates_switch("about-include-beta", view.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(rgb(palette().muted))
+                        .child(conduit::i18n::text_static("update.include_beta_hint")),
+                ),
+        );
         if let Some(release) = &self.updater.release {
             content = content
                 .child(div().font_semibold().child(conduit::i18n::format(
@@ -829,7 +1025,7 @@ impl ConduitApp {
                     .disabled(
                         busy || self.closing
                             || self.updater.phase == Phase::Ready
-                            || service::PUBLIC_KEY.is_empty(),
+                            || !self.update_check_supported(),
                     )
                     .on_click(move |_, _, cx| {
                         action_view.update(cx, |app, cx| app.check_update(CheckOrigin::Manual, cx))
@@ -843,11 +1039,7 @@ impl ConduitApp {
                     .small()
                     .secondary()
                     .on_click(move |_, _, cx| {
-                        view.update(cx, |app, _| {
-                            if let Some(task) = &app.updater.task {
-                                task.cancel();
-                            }
-                        })
+                        view.update(cx, |app, cx| app.cancel_update_download(cx))
                     }),
             );
         }
@@ -888,9 +1080,15 @@ impl ConduitApp {
                                     })
                                     .on_ok(move |_, _, cx| {
                                         stop_view.update(cx, |app, cx| {
+                                            if app.closing
+                                                || !app.writable
+                                                || app.updater.phase != Phase::Ready
+                                                || !app.update_release_allowed()
+                                            {
+                                                return;
+                                            }
                                             app.terminals.stop_all();
-                                            app.updater.install_requested = true;
-                                            cx.notify();
+                                            app.request_update_install(cx);
                                         });
                                         true
                                     })
@@ -952,7 +1150,8 @@ impl ConduitApp {
         let (phase, level, title) = match self.updater.phase {
             Phase::Available
                 if self.update_version_skipped()
-                    && self.updater.check_origin == CheckOrigin::Automatic =>
+                    && self.updater.check_origin == CheckOrigin::Automatic
+                    && self.updater.beta_check_warning.is_none() =>
             {
                 return;
             }
@@ -965,6 +1164,11 @@ impl ConduitApp {
                 "ready",
                 NoticeLevel::Success,
                 conduit::i18n::text_static("update.update_ready"),
+            ),
+            Phase::Idle if self.updater.beta_check_warning.is_some() => (
+                "partial",
+                NoticeLevel::Warning,
+                conduit::i18n::text_static("update.check_incomplete"),
             ),
             Phase::Failed => (
                 "failed",
@@ -983,6 +1187,7 @@ impl ConduitApp {
                 format!("available/{}", self.updater.check_attempt)
             }
             Phase::Failed => format!("failed/{}", self.updater.attempt),
+            Phase::Idle => format!("partial/{}", self.updater.check_attempt),
             _ => phase.into(),
         };
         let state = format!("{version}/{event}");
@@ -990,15 +1195,10 @@ impl ConduitApp {
             return;
         }
         self.notifications.update_state = Some(state);
-        let mut notice = Notice::new(
-            NoticeSource::Update,
-            level,
-            title,
-            self.updater.status.clone(),
-        )
-        .target(NoticeTarget::Updates)
-        .key(format!("update/{version}"), event);
-        if self.updater.phase == Phase::Available {
+        let mut notice = Notice::new(NoticeSource::Update, level, title, self.update_status())
+            .target(NoticeTarget::Updates)
+            .key(format!("update/{version}"), event);
+        if self.updater.phase == Phase::Available && self.updater.beta_check_warning.is_none() {
             let message = if self.store.updates.auto_download && !self.update_version_skipped() {
                 conduit::i18n::Message::new(
                     "update.new_version_downloading",
@@ -1009,8 +1209,8 @@ impl ConduitApp {
             };
             notice = notice.localized_message(message);
         }
-        if self.updater.phase == Phase::Failed
-            && self.updater.failed_check
+        if ((self.updater.phase == Phase::Failed && self.updater.failed_check)
+            || (self.updater.phase == Phase::Idle && self.updater.beta_check_warning.is_some()))
             && self.updater.repeated_check_failure
             && self.updater.check_origin == CheckOrigin::Automatic
         {
@@ -1025,6 +1225,7 @@ impl ConduitApp {
     ) -> bool {
         self.updater.phase == Phase::Ready
             && self.updater.package.is_some()
+            && self.update_release_allowed()
             && record.source == NoticeSource::Update
             && record.target == Some(NoticeTarget::Updates)
             && record.seen_events.iter().any(|event| event == "ready")
@@ -1035,7 +1236,14 @@ impl ConduitApp {
     }
 
     pub(super) fn request_update_install(&mut self, cx: &mut Context<Self>) {
-        if self.closing || !self.writable || self.updater.phase != Phase::Ready {
+        if self.closing
+            || self.updater.exiting
+            || !self.writable
+            || self.updater.phase != Phase::Ready
+        {
+            return;
+        }
+        if self.reject_disallowed_update(cx) || !self.update_release_allowed() {
             return;
         }
         self.updater.install_requested = true;
@@ -1099,10 +1307,19 @@ impl ConduitApp {
     }
 
     pub(super) fn update_status(&self) -> String {
-        if service::PUBLIC_KEY.is_empty() && self.updater.phase == Phase::Idle {
+        if !self.update_check_supported()
+            && self.updater.phase == Phase::Idle
+            && self.updater.beta_check_warning.is_none()
+        {
             conduit::i18n::text_static("update.unsupported_build").into()
         } else {
-            conduit::i18n::retained(&self.updater.status).to_string()
+            let status = conduit::i18n::retained(&self.updater.status).to_string();
+            match &self.updater.beta_check_warning {
+                Some(warning) if warning != &self.updater.status => {
+                    format!("{status}\n{}", conduit::i18n::retained(warning))
+                }
+                _ => status,
+            }
         }
     }
 
@@ -1119,6 +1336,7 @@ impl ConduitApp {
             })
             .unwrap_or_else(|| conduit::i18n::text_static("update.unknown_time").into());
         let result = match &check.result {
+            CheckResult::Current if check.beta_warning.is_some() => String::new(),
             CheckResult::Current => {
                 conduit::i18n::text_static("update.you_have_the_latest_available_version").into()
             }
@@ -1130,7 +1348,20 @@ impl ConduitApp {
                 &[("error", conduit::i18n::retained(message).to_string())],
             ),
         };
-        conduit::i18n::format("update.last_check", &[("time", time), ("result", result)])
+        let result = match &check.beta_warning {
+            Some(warning) if result.is_empty() => conduit::i18n::retained(warning).to_string(),
+            Some(warning) => format!("{result}\n{}", conduit::i18n::retained(warning)),
+            None => result,
+        };
+        let scope = conduit::i18n::text_static(if check.include_beta {
+            "update.scope_beta"
+        } else {
+            "update.scope_stable"
+        });
+        conduit::i18n::format(
+            "update.last_check_with_scope",
+            &[("time", time), ("scope", scope.into()), ("result", result)],
+        )
     }
 
     fn update_indicator_label(&self) -> String {
@@ -1154,6 +1385,7 @@ impl ConduitApp {
             Phase::Ready => "update.indicator_ready",
             Phase::Preparing => "update.indicator_installing",
             Phase::Failed => "update.indicator_failed",
+            Phase::Idle if self.updater.beta_check_warning.is_some() => "update.check_incomplete",
             _ => "update.indicator_idle",
         };
         conduit::i18n::text_static(key).into()
@@ -1232,6 +1464,383 @@ mod tests {
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
+    }
+
+    fn offline_update_checks(app: &mut ConduitApp) {
+        // Inject before exercising either settings surface. Tests stay offline
+        // even when the build contains the official update public key.
+        app.updater.check_task_factory = Some(|_| conduit::update::Task::pending().0);
+        app.store.ui.system_notifications = false;
+    }
+
+    #[test]
+    fn beta_preferences_and_legacy_check_defaults_roundtrip() {
+        let mut preferences: conduit::update::Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!preferences.include_beta);
+        assert!(!conduit::update::Preferences::default().include_beta);
+        preferences.include_beta = true;
+        preferences.auto_check = false;
+        preferences.auto_download = false;
+        preferences.auto_install = true;
+        let saved = serde_json::to_vec(&preferences).unwrap();
+        let loaded: conduit::update::Preferences = serde_json::from_slice(&saved).unwrap();
+        assert!(loaded.include_beta);
+        assert!(!loaded.auto_check && !loaded.auto_download && loaded.auto_install);
+        let check: super::LastCheck =
+            serde_json::from_str(r#"{"checked_at":1,"result":{"kind":"current"}}"#).unwrap();
+        assert!(!check.include_beta);
+        assert!(check.beta_warning.is_none());
+    }
+
+    #[gpui_kit::test]
+    fn beta_switches_share_saved_preference_and_respect_read_only(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = crate::app::queue::tests::fixture(cx, "beta-switches");
+        cx.simulate_resize(size(px(1100.), px(900.)));
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            app.update(cx, |app, cx| {
+                offline_update_checks(app);
+                app.startup = None;
+                app.connection_settings.syncing = true;
+                app.store.updates.auto_check = false;
+                app.store.updates.auto_download = false;
+                app.store.updates.auto_install = true;
+                assert!(!app.store.updates.include_beta);
+                app.open_about_dialog(window, cx);
+            });
+        });
+        click_update_action(cx, "about-include-beta");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.store.updates.include_beta);
+                assert!(app.updater.check_include_beta);
+                app.persistence.flush();
+                assert!(Store::load().unwrap().updates.include_beta);
+                window.close_all_dialogs(cx);
+                app.settings_ui.page = super::settings::SettingsRoute::Maintenance.index();
+                app.settings_ui.group = Some(1);
+                app.open_settings(window, cx);
+            });
+        });
+        click_update_action(cx, "settings-include-beta");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(!app.store.updates.include_beta);
+                assert!(!app.updater.check_include_beta);
+                assert!(!app.store.updates.auto_check);
+                assert!(!app.store.updates.auto_download);
+                assert!(app.store.updates.auto_install);
+                app.persistence.flush();
+                assert!(!Store::load().unwrap().updates.include_beta);
+                app.writable = false;
+                cx.notify();
+                app.poll_notifications(window, cx);
+            });
+        });
+        click_update_action(cx, "settings-include-beta");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(!app.store.updates.include_beta);
+                app.close_settings(window, cx);
+                app.open_about_dialog(window, cx);
+            });
+        });
+        click_update_action(cx, "about-include-beta");
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| assert!(!app.store.updates.include_beta));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn beta_policy_switch_drops_queued_and_late_worker_events(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "beta-stale-worker");
+        for phase in [Phase::Checking, Phase::Downloading] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    offline_update_checks(app);
+                    app.store.updates.include_beta = true;
+                    app.updater.check_include_beta = true;
+                    app.updater.phase = phase;
+                    app.updater.release = Some(release("9.0.0-beta.1"));
+                    let (task, send) = conduit::update::Task::pending();
+                    app.updater.task = Some(task);
+                    send.send(UpdateEvent::Checked(Some(release("9.0.0-beta.2"))))
+                        .unwrap();
+                    send.send(UpdateEvent::Downloaded(root.join("old-beta.exe")))
+                        .unwrap();
+                    app.set_include_beta(false, cx);
+                    assert!(send.send(UpdateEvent::Checked(None)).is_err());
+                    assert!(
+                        send.send(UpdateEvent::Downloaded(root.join("late-beta.exe")))
+                            .is_err()
+                    );
+                    assert_eq!(app.updater.phase, Phase::Checking);
+                    assert!(!app.updater.check_include_beta);
+                    app.poll_updates(window, cx);
+                    assert!(app.updater.release.is_none());
+                    assert!(app.updater.package.is_none());
+                    assert!(!app.updater.install_requested);
+                    assert!(app.updater.restart_deadline.is_none());
+                });
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_download_discards_cached_completion_and_keeps_manual_retry(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "cancel-cached-update");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                offline_update_checks(app);
+                app.store.updates.include_beta = true;
+                app.store.updates.auto_install = true;
+                app.updater.release = Some(release("9.0.0-beta.1"));
+                app.updater.phase = Phase::Downloading;
+                let (task, send) = conduit::update::Task::pending();
+                app.updater.task = Some(task);
+                send.send(UpdateEvent::Downloaded(root.join("cached-beta.exe")))
+                    .unwrap();
+                app.cancel_update_download(cx);
+                assert!(
+                    send.send(UpdateEvent::Downloaded(root.join("late.exe")))
+                        .is_err()
+                );
+                app.poll_updates(window, cx);
+                app.poll_update_install(window, cx);
+                assert_eq!(app.updater.phase, Phase::Available);
+                assert!(app.updater.release.is_some());
+                assert!(app.updater.task.is_none());
+                assert!(app.updater.package.is_none());
+                assert!(app.updater.restart_deadline.is_none());
+                assert!(!app.updater.install_requested);
+                assert!(!app.closing);
+                assert!(app.update_status().contains("下载已取消"));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn beta_switch_revokes_ready_install_and_restart_notice(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "beta-ready-switch");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                offline_update_checks(app);
+                app.store.updates.include_beta = true;
+                app.store.updates.auto_install = true;
+                app.updater.release = Some(release("9.0.0-beta.1"));
+                app.handle_update_event(UpdateEvent::Downloaded(root.join("beta.exe")), cx);
+                app.updater.install_requested = true;
+                app.updater.restart_deadline = Some(Instant::now() - Duration::from_secs(1));
+                app.poll_notifications(window, cx);
+                let id = app.notifications.center.records()[0].id;
+                assert!(
+                    app.is_ready_update_notification(app.notifications.center.get(id).unwrap())
+                );
+                app.set_include_beta(false, cx);
+                app.poll_updates(window, cx);
+                app.poll_notifications(window, cx);
+                assert!(app.updater.package.is_none());
+                assert!(app.updater.release.is_none());
+                assert!(app.updater.restart_deadline.is_none());
+                assert!(!app.updater.install_requested);
+                assert!(!app.closing);
+                let record = app.notifications.center.get(id).unwrap();
+                assert!(record.read_at.is_some());
+                assert!(!app.is_ready_update_notification(record));
+                app.act_on_update_notification(id, true, window, cx);
+                assert!(!app.updater.install_requested);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn beta_policy_is_locked_during_handoff_and_rechecked_at_install(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "beta-install-guards");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                offline_update_checks(app);
+                app.updater.phase = Phase::Preparing;
+                app.set_include_beta(true, cx);
+                assert!(!app.store.updates.include_beta);
+                app.updater.phase = Phase::Idle;
+                app.updater.exiting = true;
+                app.set_include_beta(true, cx);
+                assert!(!app.store.updates.include_beta);
+                app.updater.exiting = false;
+                app.closing = true;
+                app.set_include_beta(true, cx);
+                assert!(!app.store.updates.include_beta);
+                app.closing = false;
+                for entry in 0..3 {
+                    app.updater.phase = Phase::Ready;
+                    app.updater.release = Some(release("9.0.0-beta.1"));
+                    app.updater.package = Some(root.join("rejected-beta.exe"));
+                    app.updater.restart_deadline = Some(Instant::now() - Duration::from_secs(1));
+                    match entry {
+                        0 => app.request_update_install(cx),
+                        1 => app.begin_update_install(window, cx),
+                        _ => app.poll_update_install(window, cx),
+                    }
+                    assert!(app.updater.package.is_none());
+                    assert!(app.updater.preparation.is_none());
+                    assert!(app.updater.restart_deadline.is_none());
+                    assert!(!app.updater.install_requested && !app.closing);
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn manual_and_automatic_checks_capture_beta_scope(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = crate::app::queue::tests::fixture(cx, "beta-check-scope");
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                for origin in [CheckOrigin::Manual, CheckOrigin::Automatic] {
+                    for include_beta in [false, true] {
+                        offline_update_checks(app);
+                        app.store.updates.include_beta = include_beta;
+                        app.updater.check_task_factory = Some(if include_beta {
+                            |beta| {
+                                assert!(beta);
+                                conduit::update::Task::pending().0
+                            }
+                        } else {
+                            |beta| {
+                                assert!(!beta);
+                                conduit::update::Task::pending().0
+                            }
+                        });
+                        app.check_update(origin, cx);
+                        assert_eq!(app.updater.check_include_beta, include_beta);
+                        app.handle_update_event(UpdateEvent::Checked(None), cx);
+                        assert_eq!(
+                            app.store.updates.last_check.as_ref().unwrap().include_beta,
+                            include_beta
+                        );
+                        assert!(app.last_update_check_text().contains(if include_beta {
+                            "稳定版和 Beta"
+                        } else {
+                            "仅稳定版"
+                        }));
+                    }
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn partial_beta_checks_remain_partial_after_reload_and_deduplicate(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = crate::app::queue::tests::fixture(cx, "beta-partial-check");
+        let warning =
+            conduit::i18n::format("update.beta_check_unavailable", &[("error", "429".into())]);
+        for (origin, visible) in [
+            (CheckOrigin::Automatic, true),
+            (CheckOrigin::Automatic, false),
+            (CheckOrigin::Manual, true),
+        ] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    offline_update_checks(app);
+                    app.store.updates.include_beta = true;
+                    app.check_update(origin, cx);
+                    assert!(!app.handle_update_event(
+                        UpdateEvent::BetaUnavailable {
+                            release: None,
+                            message: warning.clone(),
+                        },
+                        cx
+                    ));
+                    app.poll_notifications(window, cx);
+                    assert_eq!(!window.notifications(cx).is_empty(), visible);
+                    assert_eq!(app.update_status(), warning);
+                    assert!(!app.last_update_check_text().contains("已是最新"));
+                    assert_eq!(app.update_indicator_label(), "更新检查未完成");
+                    app.persistence.flush();
+                    app.store.updates = Store::load().unwrap().updates;
+                    assert!(app.store.updates.last_check.as_ref().unwrap().include_beta);
+                    assert_eq!(
+                        app.store
+                            .updates
+                            .last_check
+                            .as_ref()
+                            .unwrap()
+                            .beta_warning
+                            .as_deref(),
+                        Some(warning.as_str())
+                    );
+                    assert!(app.last_update_check_text().contains("429"));
+                    assert!(!app.last_update_check_text().contains("已是最新"));
+                    assert_eq!(app.notifications.center.records().len(), 1);
+                    app.notifications.center.mark_all_read(super::unix_now());
+                    app.poll_notifications(window, cx);
+                });
+            });
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn partial_beta_check_keeps_stable_update_actionable_with_warning(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, root) = crate::app::queue::tests::fixture(cx, "beta-partial-stable");
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                offline_update_checks(app);
+                app.store.updates.include_beta = true;
+                app.store.updates.auto_download = true;
+                app.check_update(CheckOrigin::Manual, cx);
+                let warning = conduit::i18n::format(
+                    "update.beta_check_unavailable",
+                    &[("error", "offline".into())],
+                );
+                assert!(app.handle_update_event(
+                    UpdateEvent::BetaUnavailable {
+                        release: Some(release("9.0.0")),
+                        message: warning.clone(),
+                    },
+                    cx
+                ));
+                assert_eq!(app.updater.phase, Phase::Available);
+                assert!(app.update_release_allowed());
+                assert!(app.update_status().contains("9.0.0"));
+                assert!(app.update_status().contains(&warning));
+                assert!(app.last_update_check_text().contains(&warning));
+                assert!(
+                    matches!(&app.store.updates.last_check.as_ref().unwrap().result,
+                    CheckResult::Available { version } if version == "9.0.0")
+                );
+                app.handle_update_event(UpdateEvent::Downloaded(root.join("stable.exe")), cx);
+                assert_eq!(app.updater.phase, Phase::Ready);
+                assert!(app.update_status().contains(&warning));
+                app.request_update_install(cx);
+                assert!(app.updater.install_requested);
+                app.updater.install_requested = false;
+                app.updater.phase = Phase::Idle;
+                app.check_update(CheckOrigin::Manual, cx);
+                app.handle_update_event(UpdateEvent::Checked(None), cx);
+                assert!(app.updater.beta_check_warning.is_none());
+                assert!(
+                    app.store
+                        .updates
+                        .last_check
+                        .as_ref()
+                        .unwrap()
+                        .beta_warning
+                        .is_none()
+                );
+                assert!(!app.last_update_check_text().contains("offline"));
+            });
+        });
     }
 
     #[gpui_kit::test]

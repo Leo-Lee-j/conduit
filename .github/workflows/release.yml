@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable tag (vX.Y.Z)
+        description: Existing stable or Beta tag (vX.Y.Z or vX.Y.Z-beta.N)
         required: true
         type: string
 permissions:
@@ -118,7 +118,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RELEASE_TAG -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'A stable vX.Y.Z tag is required.' }
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?\z') { throw 'A vX.Y.Z or vX.Y.Z-beta.N tag is required (positive N, no leading zeros or build metadata).' }
           ./scripts/prepare-release-notes.ps1 -Tag $env:RELEASE_TAG
           if ($env:GITHUB_REPOSITORY -cne 'Leo-Lee-j/conduit') { throw 'Update repository must match src/update.rs before releasing a fork.' }
           $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
@@ -226,21 +226,35 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?\z') { throw 'Invalid stable or Beta release tag.' }
+          $isBeta = $env:RELEASE_TAG.Contains('-beta.')
+          $prerelease = $isBeta.ToString().ToLowerInvariant()
+          function Assert-Draft($Release) {
+            if ($Release.isDraft -isnot [bool] -or -not $Release.isDraft) { throw 'Expected a draft release before changing notes or assets.' }
+            if ($Release.tagName -cne $env:RELEASE_TAG -or $Release.isPrerelease -isnot [bool] -or $Release.isPrerelease -ne $isBeta) {
+              throw 'Release identity or channel does not match the tag.'
+            }
+            if ("$($Release.databaseId)" -notmatch '^[1-9][0-9]*\z') { throw 'Missing draft release ID.' }
+          }
           $existing = gh release list --json tagName,isDraft --limit 100 | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Cannot inspect releases.' }
           if (-not ($existing | Where-Object tagName -eq $env:RELEASE_TAG)) {
-            gh release create $env:RELEASE_TAG --verify-tag --draft --title "Conduit $env:RELEASE_TAG" --notes-file target/dist/release-notes.md
+            gh release create $env:RELEASE_TAG --verify-tag --draft "--prerelease=$prerelease" --latest=false --title "Conduit $env:RELEASE_TAG" --notes-file target/dist/release-notes.md
             if ($LASTEXITCODE) { throw 'Cannot create draft release.' }
           }
-          $release = gh release view $env:RELEASE_TAG --json isDraft | ConvertFrom-Json
-          if ($LASTEXITCODE -or $release.isDraft -ne $true) { throw 'Expected a draft release before changing notes or assets.' }
+          $release = gh release view $env:RELEASE_TAG --json tagName,isDraft,isPrerelease,databaseId | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot inspect draft release.' }
+          Assert-Draft $release
+          $draftId = $release.databaseId
           gh release edit $env:RELEASE_TAG --notes-file target/dist/release-notes.md
           if ($LASTEXITCODE) { throw 'Cannot update draft release notes.' }
           $installer = "target/dist/Conduit-$($env:RELEASE_TAG.Substring(1))-windows-x64-setup.exe"
           gh release upload $env:RELEASE_TAG $installer "$installer.sha256" target/dist/update.json target/dist/update.json.sig --clobber
           if ($LASTEXITCODE) { throw 'Release upload failed; draft retained.' }
-          $release = gh release view $env:RELEASE_TAG --json assets,isDraft,databaseId | ConvertFrom-Json
-          if ($LASTEXITCODE -or $release.isDraft -ne $true) { throw 'Expected a draft release.' }
+          $release = gh release view $env:RELEASE_TAG --json assets,tagName,isDraft,isPrerelease,databaseId | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot inspect uploaded draft assets.' }
+          Assert-Draft $release
+          if ($release.databaseId -ne $draftId) { throw 'Draft release ID changed during upload.' }
           foreach ($file in @($installer, "$installer.sha256", 'target/dist/update.json', 'target/dist/update.json.sig')) {
             $local = Get-Item -LiteralPath $file
             $asset = $release.assets | Where-Object name -eq $local.Name
@@ -254,7 +268,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          if ($env:RELEASE_ID -notmatch '^\d+$') { throw 'Missing verified draft release ID.' }
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?\z') { throw 'Invalid stable or Beta release tag.' }
+          if ($env:RELEASE_ID -notmatch '^[1-9][0-9]*\z') { throw 'Missing verified draft release ID.' }
+          $isBeta = $env:RELEASE_TAG.Contains('-beta.')
+          $prerelease = $isBeta.ToString().ToLowerInvariant()
+          $makeLatest = (-not $isBeta).ToString().ToLowerInvariant()
           $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
           $latestEndpoint = "repos/$env:GITHUB_REPOSITORY/releases/latest"
           function Invoke-ReleaseApi([string[]]$Arguments) {
@@ -263,8 +281,8 @@ jobs:
             return ($response -join "`n") | ConvertFrom-Json
           }
           function Assert-Release($Release) {
-            if ($Release.tag_name -cne $env:RELEASE_TAG -or $Release.prerelease -ne $false -or $Release.draft -isnot [bool]) {
-              throw 'Release identity or stability does not match the verified draft.'
+            if ("$($Release.id)" -cne $env:RELEASE_ID -or $Release.tag_name -cne $env:RELEASE_TAG -or $Release.prerelease -isnot [bool] -or $Release.prerelease -ne $isBeta -or $Release.draft -isnot [bool]) {
+              throw 'Release identity or channel does not match the verified draft.'
             }
           }
           $published = $false
@@ -275,20 +293,25 @@ jobs:
               $release = Invoke-ReleaseApi @($endpoint)
               Assert-Release $release
               if ($release.draft) {
-                $null = Invoke-ReleaseApi @('--method', 'PATCH', $endpoint, '-F', 'draft=false', '-f', "tag_name=$env:RELEASE_TAG", '-f', 'make_latest=true')
+                $null = Invoke-ReleaseApi @('--method', 'PATCH', $endpoint, '-F', 'draft=false', '-F', "prerelease=$prerelease", '-f', "tag_name=$env:RELEASE_TAG", '-f', "make_latest=$makeLatest")
                 $release = Invoke-ReleaseApi @($endpoint)
                 Assert-Release $release
                 if ($release.draft) { throw 'Release is still a draft after publication.' }
               }
-              $latest = Invoke-ReleaseApi @($latestEndpoint)
-              if ($latest.id -ne $release.id) {
-                # Publication may have succeeded without the Latest update.
-                $null = Invoke-ReleaseApi @('--method', 'PATCH', $endpoint, '-f', "tag_name=$env:RELEASE_TAG", '-f', 'make_latest=true')
+              if (-not $isBeta) {
                 $latest = Invoke-ReleaseApi @($latestEndpoint)
+                if ($latest.id -ne $release.id) {
+                  # Stable publication may have succeeded without the Latest update.
+                  $null = Invoke-ReleaseApi @('--method', 'PATCH', $endpoint, '-f', "tag_name=$env:RELEASE_TAG", '-f', 'make_latest=true')
+                  $latest = Invoke-ReleaseApi @($latestEndpoint)
+                }
+                if ($latest.id -ne $release.id) { throw 'Release is not yet Latest.' }
+                Assert-Release $latest
+                if ($latest.draft) { throw 'Release is still a draft in Latest.' }
               }
-              if ($latest.id -ne $release.id) { throw 'Release is not yet Latest.' }
               $published = $true
-              Write-Host "Published $env:RELEASE_TAG and verified Latest."
+              if ($isBeta) { Write-Host "Published $env:RELEASE_TAG and verified Beta prerelease (Latest unchanged)." }
+              else { Write-Host "Published $env:RELEASE_TAG and verified Latest." }
               break
             }
             catch {

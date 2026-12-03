@@ -36,11 +36,16 @@ function Assert-Installer($Condition, [string]$Message) {
 
 function Invoke-TestInstaller([string]$Path) {
     $taskProcess = Start-Process -FilePath $Path -ArgumentList "/S /D=$taskInstall" -WindowStyle Hidden -PassThru
-    if (-not $taskProcess.WaitForExit(30000)) {
-        $taskProcess.Kill()
-        throw 'Test installer timed out.'
+    try {
+        if (-not $taskProcess.WaitForExit(30000)) {
+            $taskProcess.Kill()
+            $taskProcess.WaitForExit()
+            throw "Test installer timed out: $Path"
+        }
+        Assert-Installer ($taskProcess.ExitCode -eq 0) "Installer failed ($($taskProcess.ExitCode)): $Path"
+    } finally {
+        $taskProcess.Dispose()
     }
-    Assert-Installer ($taskProcess.ExitCode -eq 0) "Installer failed: $($taskProcess.ExitCode)"
     foreach ($taskLegalFile in @('LICENSE', 'NOTICE')) {
         $taskInstalledLegalFile = Join-Path $taskInstall $taskLegalFile
         Assert-Installer (Test-Path -LiteralPath $taskInstalledLegalFile) "Missing installed notice: $taskLegalFile"
@@ -83,7 +88,7 @@ try {
         Pop-Location
     }
     $taskPackages = @{}
-    foreach ($taskVersion in @('0.1.0', '0.2.0', '0.3.0')) {
+    foreach ($taskVersion in @('0.1.0', '0.2.0', '0.3.0-beta.1', '0.3.0-beta.2', '0.3.0')) {
         # Tiny inert payloads keep the check independent of the full GUI build.
         $taskPayload = Join-Path $taskTestRoot "payload-$taskVersion.exe"
         $taskPayloadScript = Join-Path $taskTestRoot "payload-$taskVersion.nsi"
@@ -113,9 +118,14 @@ SectionEnd
             $taskLegacySource = $taskLegacySource.Replace('File /oname=conduit.exe "${LAUNCHER_EXE}"', '')
             [IO.File]::WriteAllText($taskVersionScript, $taskLegacySource)
         }
-        $taskPackage = Join-Path $taskTestRoot "setup-$taskVersion.exe"
-        & $MakeNsis /V2 /INPUTCHARSET UTF8 "/DAPP_VERSION=$taskVersion" "/DAPP_EXE=$taskPayload" "/DUPDATER_EXE=$taskPayload" "/DLAUNCHER_EXE=$taskLauncher" "/DAPP_ICON=$taskIcon" "/DAPP_LICENSE=$(Join-Path $taskRoot 'LICENSE')" "/DAPP_NOTICE=$(Join-Path $taskRoot 'NOTICE')" "/DOUTPUT_FILE=$taskPackage" $taskVersionScript
+        $taskNumericVersion = "$($taskVersion.Split('-')[0]).0"
+        $taskPackage = Join-Path $taskTestRoot "Conduit-$taskVersion-windows-x64-setup.exe"
+        & $MakeNsis /V2 /INPUTCHARSET UTF8 "/DAPP_VERSION=$taskVersion" "/DAPP_NUMERIC_VERSION=$taskNumericVersion" "/DAPP_EXE=$taskPayload" "/DUPDATER_EXE=$taskPayload" "/DLAUNCHER_EXE=$taskLauncher" "/DAPP_ICON=$taskIcon" "/DAPP_LICENSE=$(Join-Path $taskRoot 'LICENSE')" "/DAPP_NOTICE=$(Join-Path $taskRoot 'NOTICE')" "/DOUTPUT_FILE=$taskPackage" $taskVersionScript
         if ($LASTEXITCODE -ne 0) { throw 'Cannot compile test installer.' }
+        $taskInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($taskPackage)
+        Assert-Installer ($taskInfo.ProductVersion -ceq $taskVersion -and $taskInfo.FileVersion -ceq $taskVersion) 'Installer display version lost its prerelease suffix.'
+        $taskActualNumericVersion = "$($taskInfo.ProductMajorPart).$($taskInfo.ProductMinorPart).$($taskInfo.ProductBuildPart).$($taskInfo.ProductPrivatePart)"
+        Assert-Installer ($taskActualNumericVersion -ceq $taskNumericVersion) 'Installer numeric version does not match X.Y.Z.0.'
         $taskPackages[$taskVersion] = $taskPackage
     }
 
@@ -144,10 +154,6 @@ SectionEnd
     Remove-Item -LiteralPath $taskLinkPath
     Invoke-TestInstaller $taskPackages['0.2.0']
     Assert-Installer (-not (Test-Path -LiteralPath $taskLinkPath)) 'Upgrade recreated a deleted desktop shortcut.'
-    Invoke-TestInstaller $taskPackages['0.3.0']
-    Assert-Installer (-not (Test-Path -LiteralPath $taskVersionedExe)) 'Upgrade left the obsolete versioned executable behind.'
-    Assert-Installer (Test-Path -LiteralPath (Join-Path $taskInstall 'conduit-updater.exe')) 'Upgrade removed the update helper.'
-
     # Run the real launcher against a small probe, without loading user data or GUI.
     $taskProbeSource = Join-Path $taskTestRoot 'probe.rs'
     [IO.File]::WriteAllText($taskProbeSource, @'
@@ -161,30 +167,45 @@ fn main() {
     std::thread::sleep(std::time::Duration::from_secs(30));
 }
 '@)
-    $taskVersionedExe = Join-Path $taskInstall 'conduit-0.3.0.exe'
     $taskProbeExe = Join-Path $taskTestRoot 'probe.exe'
     & rustc --edition 2024 $taskProbeSource -o $taskProbeExe
     if ($LASTEXITCODE -ne 0) { throw 'Cannot compile launch probe.' }
-    Copy-Item -LiteralPath $taskProbeExe -Destination $taskVersionedExe
-    $env:CONDUIT_DATA_DIR = $taskTestRoot
-    $taskLauncherProcess = $null
-    $taskProbeProcess = $null
-    try {
-        $taskLauncherProcess = Start-Process -FilePath $taskExpectedExe -ArgumentList '--updated "参数 with spaces"' -WorkingDirectory $taskTestRoot -WindowStyle Hidden -PassThru
-        Assert-Installer ($taskLauncherProcess.WaitForExit(10000)) 'Stable launcher stayed running.'
-        Assert-Installer ($taskLauncherProcess.ExitCode -eq 0) 'Stable launcher failed.'
+    # Cover stable -> Beta -> next Beta -> stable using one shared installation.
+    foreach ($taskVersion in @('0.3.0-beta.1', '0.3.0-beta.2', '0.3.0')) {
+        Invoke-TestInstaller $taskPackages[$taskVersion]
+        Assert-Installer (-not (Test-Path -LiteralPath $taskVersionedExe)) 'Upgrade left the obsolete versioned executable behind.'
+        Assert-Installer (Test-Path -LiteralPath (Join-Path $taskInstall 'conduit-updater.exe')) 'Upgrade removed the update helper.'
+        Assert-Installer ((Get-Content -LiteralPath (Join-Path $taskInstall 'conduit.install') -Raw) -ceq $taskVersion) 'Installed marker lost the full version.'
+        $taskInstalledVersion = (Get-ItemProperty -LiteralPath "HKCU:\$taskUninstallRegistry" -Name DisplayVersion).DisplayVersion
+        Assert-Installer ($taskInstalledVersion -ceq $taskVersion) 'Uninstall DisplayVersion lost the full version.'
+        $taskVersionedExe = Join-Path $taskInstall "conduit-$taskVersion.exe"
+        Assert-Installer ((Get-FileHash -LiteralPath $taskVersionedExe).Hash -eq (Get-FileHash -LiteralPath (Join-Path $taskTestRoot "payload-$taskVersion.exe")).Hash) 'Installed payload does not match the versioned package.'
+        Copy-Item -LiteralPath $taskProbeExe -Destination $taskVersionedExe
+        $env:CONDUIT_DATA_DIR = $taskTestRoot
         $taskReport = Join-Path $taskTestRoot 'launch.txt'
-        $taskDeadline = [DateTime]::UtcNow.AddSeconds(10)
-        while (-not (Test-Path -LiteralPath $taskReport) -and [DateTime]::UtcNow -lt $taskDeadline) { Start-Sleep -Milliseconds 50 }
-        $taskLines = @(Get-Content -LiteralPath $taskReport -Encoding utf8)
-        $taskProbeProcess = Get-Process -Id ([int]$taskLines[0])
-        Assert-Installer ($taskProbeProcess.ProcessName -eq 'conduit-0.3.0') 'Running process does not include the installed version.'
-        Assert-Installer ($taskLines[1] -eq $taskVersionedExe) 'Launcher started the wrong executable.'
-        Assert-Installer ($taskLines[2] -eq $taskTestRoot) 'Launcher changed the working directory.'
-        Assert-Installer (($taskLines[3..4] -join '|') -eq '--updated|参数 with spaces') 'Launcher changed update flags or quoted Unicode arguments.'
-    } finally {
-        foreach ($taskChild in @($taskLauncherProcess, $taskProbeProcess)) {
-            if ($taskChild -and -not $taskChild.HasExited) { $taskChild.Kill(); $taskChild.WaitForExit() }
+        # Each launch must supply a fresh PID/report, never a previous iteration's.
+        if (Test-Path -LiteralPath $taskReport) { Remove-Item -LiteralPath $taskReport }
+        $taskLauncherProcess = $null
+        $taskProbeProcess = $null
+        try {
+            $taskLauncherProcess = Start-Process -FilePath $taskExpectedExe -ArgumentList '--updated "参数 with spaces"' -WorkingDirectory $taskTestRoot -WindowStyle Hidden -PassThru
+            Assert-Installer ($taskLauncherProcess.WaitForExit(10000)) 'Stable launcher stayed running.'
+            Assert-Installer ($taskLauncherProcess.ExitCode -eq 0) 'Stable launcher failed.'
+            $taskDeadline = [DateTime]::UtcNow.AddSeconds(10)
+            while (-not (Test-Path -LiteralPath $taskReport) -and [DateTime]::UtcNow -lt $taskDeadline) { Start-Sleep -Milliseconds 50 }
+            $taskLines = @(Get-Content -LiteralPath $taskReport -Encoding utf8)
+            $taskProbeProcess = Get-Process -Id ([int]$taskLines[0])
+            Assert-Installer ($taskProbeProcess.ProcessName -eq "conduit-$taskVersion") 'Running process does not include the installed version.'
+            Assert-Installer ($taskLines[1] -eq $taskVersionedExe) 'Launcher started the wrong executable.'
+            Assert-Installer ($taskLines[2] -eq $taskTestRoot) 'Launcher changed the working directory.'
+            Assert-Installer (($taskLines[3..4] -join '|') -eq '--updated|参数 with spaces') 'Launcher changed update flags or quoted Unicode arguments.'
+        } finally {
+            foreach ($taskChild in @($taskLauncherProcess, $taskProbeProcess)) {
+                if ($taskChild) {
+                    if (-not $taskChild.HasExited) { $taskChild.Kill(); $taskChild.WaitForExit() }
+                    $taskChild.Dispose()
+                }
+            }
         }
     }
 
@@ -195,7 +216,8 @@ fn main() {
     Assert-Installer ($taskProcess.WaitForExit(30000)) 'Test uninstaller timed out.'
     Assert-Installer ($taskProcess.ExitCode -eq 0) 'Test uninstaller failed.'
     Assert-Installer (-not (Test-Path -LiteralPath $taskInstall)) 'Uninstall left application files behind.'
-    Write-Output 'PASS: legacy migration, versioned upgrade/process, launcher exit/arguments/environment, rollback-compatible shortcuts, uninstall, notices, Unicode/spaced path.'
+    Write-Output 'PASS: legacy migration, stable -> Beta -> Beta -> stable, full display/marker versions, numeric resources, obsolete executable cleanup, shortcuts, uninstall, notices, Unicode/spaced path.'
+    Write-Output 'PASS: stable/Beta launcher process, exit, arguments, environment and working directory.'
 } finally {
     $env:CARGO_PKG_VERSION = $taskOriginalCargoVersion
     $env:CONDUIT_DATA_DIR = $taskOriginalDataDir

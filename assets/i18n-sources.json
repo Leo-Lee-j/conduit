@@ -1738,7 +1738,7 @@
   "标签名称无效": "git.invalid_tag_name",
   "标签名称无效：{tag}": "git.invalid_tag_name_fa4f16",
   "标签 {tag} 已存在，请选择新的标签": "git.tag_already_exists_choose_a_new_tag",
-  "Conduit 发布标签必须采用稳定版 vX.Y.Z 格式": "git.conduit_release_tags_must_use_stable_vx",
+  "Conduit 发布标签必须采用 vX.Y.Z 或 vX.Y.Z-beta.N 格式（N 为正整数）": "git.conduit_release_tags_must_use_supported_version",
   "无法解析暂存区 Cargo.toml": "git.unable_to_parse_staged_cargo_toml",
   "暂存区 Cargo.toml 缺少 package": "git.staged_cargo_toml_is_missing_package",
   "暂存区 Cargo.toml 缺少版本号": "git.staged_cargo_toml_is_missing_version",

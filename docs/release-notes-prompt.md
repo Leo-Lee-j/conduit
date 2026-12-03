@@ -5,23 +5,31 @@ GitHub Actions 只校验和读取该文件，再用于 Release 和签名更新�
 
 ## 可直接使用的提示词
 
-> 为 Conduit 本次发布生成 `release-notes/vX.Y.Z.md`。从目标 Cargo 版本、上一个
-> 已发布版本和本次实际发布的代码变更出发，使用 `release-notes/TEMPLATE.md`
+> 为 Conduit 本次发布生成 `release-notes/<完整标签>.md`（稳定版 `vX.Y.Z`，
+> Beta 为 `vX.Y.Z-beta.N`）。从目标 Cargo 版本、相应渠道的已发布基线和本次
+> 实际发布的代码变更出发，使用 `release-notes/TEMPLATE.md`
 > 的结构撰写中文更新说明。先给出一句话概述，再按新增、改进、修复及必要的升级
 > 提示组织详情。每条说明具体功能或操作发生了什么变化，对用户有什么帮助；合并
 > 相关提交，省略纯重构、测试、构建及维护记录。
 > 不编造功能、性能数字或测试结论，不把 commit 标题和哈希直接作为更新说明。
 > 保留已有的人工文案，移除空分类和模板占位符。生成后校验文件，并确保文件包含
 > 在将被打标签的发布提交中；不要自行扩大用户授权的发布范围。
+> Beta 相对同一基础版本的上一 Beta 描述增量；正式版相对上一正式版汇总，
+> 包含整个 Beta 周期内最终保留的用户变化，不只罗列最后一次 Beta 之后的提交。
 
 ## 确定变更范围
 
-1. 根据用户指定版本和 `Cargo.toml` 确定目标 `vX.Y.Z`；真正发布前同时更新
-   `Cargo.lock` 中的应用版本。不要为普通功能开发任务提前创建版本说明或标签。
-2. 查询已经发布的稳定版本，例如
+1. 根据用户指定版本和 `Cargo.toml` 确定目标 `vX.Y.Z` 或 `vX.Y.Z-beta.N`；真正
+   发布前同时更新 `Cargo.lock` 中的应用版本。`N` 必须为无前导零的正整数，
+   不接受其他预发布格式或 build metadata。不要为普通功能开发任务提前创建版本说明或标签。
+2. 正式版查询已经发布的稳定版本，例如
    `gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,publishedAt`。
-   选择小于目标版本、且属于本次发布历史的最近已发布版本作为基线。
-   不把失败构建遗留的标签或 draft 当成已发布版本。
+   选择小于目标版本、且属于本次发布历史的最近已发布稳定版作为基线，即使存在 Beta
+   也不以它作为正式版的汇总基线。Beta 查询包含预发布版本的列表，例如
+   `gh release list --exclude-drafts --limit 100 --json tagName,isPrerelease,publishedAt`，
+   选择同一 `X.Y.Z` 且小于目标 N 的最近已发布 Beta；首个 Beta 以最近已发布稳定版
+   为基线。按 SemVer 比较（`beta.10` 大于 `beta.2`），核对标签与 prerelease 一致，
+   必要时继续分页查找，不把列表首项、失败构建遗留标签或 draft 直接当成基线。
 3. 若已存在目标标签，查看基线到该标签的提交和 diff；若在准备新标签，查看基线
    到 HEAD 的提交，以及准备纳入本次发布的未提交变更。不要把无关并行修改写进说明。
    例如使用 `git log --no-merges --format='%s%n%b' vBASE..HEAD`、
@@ -34,10 +42,14 @@ GitHub Actions 只校验和读取该文件，再用于 Release 和签名更新�
 
 ## 文案与格式
 
-- UTF-8 Markdown，文件名为 `vX.Y.Z.md`，首行严格为 `# Conduit vX.Y.Z`。
+- UTF-8 Markdown，文件名为 `<完整标签>.md`，首行严格为 `# Conduit <完整标签>`。
+  Beta 必须保留完整后缀，例如 `v1.2.3-beta.2.md` 与 `# Conduit v1.2.3-beta.2`。
 - 标题下用一句话概括本次更新，使用自然、具体的中文。
 - `## 新增`、`## 改进`、`## 修复` 只保留有内容的分类，同一改动合并成一条。
 - `## 升级提示` 只用于确有必要的配置迁移、兼容性变化或用户操作；没有则删除。
+- 首个 Beta 说明接收 Beta 更新的入口、可能存在的不稳定行为和已知问题；关闭 Beta
+  只停止后续 Beta 更新，不自动降级。首次启用该能力前先发布支持它的稳定过渡版。
+  正式版汇总时结合 Beta 文案与实际 diff 合并去重，删除已撤回功能和已解决的临时限制。
 - 不显示 commit 哈希、PR 编号、内部文件路径、测试日志或 AI 生成过程。
   若构建或基础设施修改确实改变用户安装、更新或使用行为，可以描述它的用户影响。
 - 示例：将 `fix(updater): preserve composer draft on restart` 改写为
@@ -50,6 +62,8 @@ GitHub Actions 只校验和读取该文件，再用于 Release 和签名更新�
 
 ```powershell
 ./scripts/prepare-release-notes.ps1 -Tag vX.Y.Z
+# Beta 使用完整标签，例如：
+./scripts/prepare-release-notes.ps1 -Tag v1.2.3-beta.2
 git diff --check
 ```
 

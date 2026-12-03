@@ -28,6 +28,22 @@ if ($LASTEXITCODE -ne 0 -or "$taskNsisVersion" -notmatch '^v?3\.') {
 Write-Host "NSIS compiler: $MakeNsis ($taskNsisVersion)"
 Push-Location $taskRoot
 try {
+    $taskVersionMatch = Get-Content -LiteralPath (Join-Path $taskRoot 'Cargo.toml') |
+        Select-String '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if (-not $taskVersionMatch) { throw 'Cannot read package version from Cargo.toml.' }
+    $taskVersion = $taskVersionMatch.Matches.Groups[1].Value
+    if ($taskVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?\z') {
+        throw 'Package version must be X.Y.Z or X.Y.Z-beta.N (N must be positive, without leading zeros or build metadata).'
+    }
+    # Match build.rs: Windows numeric resources use X.Y.Z.0, while all visible
+    # versions, filenames and update identities retain the complete SemVer.
+    $taskBaseVersion = $taskVersion.Split('-')[0]
+    foreach ($taskPart in $taskBaseVersion.Split('.')) {
+        if ([System.Numerics.BigInteger]::Parse($taskPart) -gt 65535) {
+            throw 'Windows version components must fit in 16 bits (0..65535).'
+        }
+    }
+    $taskNumericVersion = "$taskBaseVersion.0"
     if (-not $SkipBuild) {
         & cargo build --release --locked --bin conduit --bin conduit-updater --bin conduit-launcher
         if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
@@ -43,12 +59,8 @@ try {
     if ([BitConverter]::ToUInt16($taskImage, $taskPeOffset + 4) -ne 0x8664) {
         throw 'This installer requires an x64 executable.'
     }
-    $taskVersion = (Get-Content -LiteralPath (Join-Path $taskRoot 'Cargo.toml') |
-        Select-String '^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"' |
-        Select-Object -First 1).Matches.Groups[1].Value
-    if (-not $taskVersion) { throw 'Cannot read package version from Cargo.toml.' }
     foreach ($taskBinary in @($taskExe, $taskLauncher)) {
-        if ([Diagnostics.FileVersionInfo]::GetVersionInfo($taskBinary).ProductVersion -ne $taskVersion) {
+        if ([Diagnostics.FileVersionInfo]::GetVersionInfo($taskBinary).ProductVersion -cne $taskVersion) {
             throw "Executable version does not match Cargo.toml; rebuild before packaging: $taskBinary"
         }
     }
@@ -75,6 +87,7 @@ try {
     $taskArguments = @(
         '/V3', '/INPUTCHARSET', 'UTF8',
         "/DAPP_VERSION=$taskVersion",
+        "/DAPP_NUMERIC_VERSION=$taskNumericVersion",
         "/DAPP_EXE=$taskExe",
         "/DUPDATER_EXE=$taskUpdater",
         "/DLAUNCHER_EXE=$taskLauncher",
