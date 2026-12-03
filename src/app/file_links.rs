@@ -241,6 +241,7 @@ impl ConduitApp {
         &mut self,
         key: FileKey,
         position: Option<SourcePosition>,
+        target: Option<files::Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -273,7 +274,7 @@ impl ConduitApp {
                 find_workspace(&path.canonicalize().ok()?, true)
             })
             .unwrap_or(key);
-        self.open_file_preview(key.clone(), false, window, cx);
+        self.open_file_preview_in_pane(key.clone(), false, target, window, cx);
         if let Some(position) = position {
             self.reveal_file_position(&key, position, cx);
         }
@@ -297,6 +298,27 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_chat_file_in_pane(session, path, None, window, cx);
+    }
+
+    pub(super) fn open_chat_file_beside(
+        &mut self,
+        session: u64,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_chat_file_in_pane(session, path, Some(files::Pane::Reference), window, cx);
+    }
+
+    fn open_chat_file_in_pane(
+        &mut self,
+        session: u64,
+        path: &str,
+        target: Option<files::Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self
             .store
             .workspaces
@@ -306,7 +328,7 @@ impl ConduitApp {
             return;
         };
         match resolve_file(&workspace.path, path) {
-            Ok(key) => self.open_chat_preview(key, None, window, cx),
+            Ok(key) => self.open_chat_preview(key, None, target, window, cx),
             Err(error) => self.chat_file_error(session, error, cx),
         }
     }
@@ -328,7 +350,7 @@ impl ConduitApp {
         };
         match resolve_link(&workspace.path, href) {
             Ok(LinkTarget::File(key, position)) => {
-                self.open_chat_preview(key, position, window, cx)
+                self.open_chat_preview(key, position, None, window, cx)
             }
             Ok(LinkTarget::External) => cx.open_url(href),
             Ok(LinkTarget::Anchor) => {}

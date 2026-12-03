@@ -1,6 +1,9 @@
 //! A derived view of durable tool records. Restarting needs no second file store.
 use super::*;
-use crate::app::tools::{EditFileDiff, EditFileStatus, edit_tool_diffs_with_limit};
+use crate::app::tools::{
+    EditFileDiff, EditFileStatus, edit_file_name, edit_file_preview_button,
+    edit_tool_diffs_with_limit,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak},
@@ -252,7 +255,13 @@ pub(super) fn render(
                 format!("+{} -{}", change.added, change.removed)
             };
             let path = path.clone();
-            let display_path = path.clone();
+            let name = edit_file_name(&path);
+            let preview = edit_file_preview_button(
+                format!("session-data-file-preview-{session}-{index}").into(),
+                session,
+                &path,
+                cx.entity().downgrade(),
+            );
             rows = rows.child(
                 Button::new(("session-data-file", index))
                     .debug_selector(move || format!("session-data-file-{index}"))
@@ -297,7 +306,7 @@ pub(super) fn render(
                                     .truncate()
                                     .text_left()
                                     .text_size(ui_text_size(12.))
-                                    .child(display_path),
+                                    .child(name),
                             )
                             .child(
                                 caption(label)
@@ -325,7 +334,8 @@ pub(super) fn render(
                                         .text_color(rgb(palette().diff_remove_text))
                                         .flex_shrink_0(),
                                 )
-                            }),
+                            })
+                            .child(preview),
                     ),
             );
         }

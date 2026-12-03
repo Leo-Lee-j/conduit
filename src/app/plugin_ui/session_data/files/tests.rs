@@ -352,22 +352,26 @@ fn session_files_and_diff_survive_restart_without_workspace_files() {
 fn session_files_double_click_opens_latest_diff_without_edit_navigation(
     cx: &mut gpui_kit::TestAppContext,
 ) {
+    use crate::app::files::{DocumentTab, Pane};
     use conduit::plugins::{builtins, ids::ViewId};
     use gpui_kit::{Modifiers, MouseButton, MouseUpEvent, VisualTestContext, px, size};
 
     let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "session-files");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "session-files");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.txt"), "current contents\n").unwrap();
     let draw = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
     };
-    cx.simulate_resize(size(px(1400.), px(1100.)));
+    cx.simulate_resize(size(px(1600.), px(1100.)));
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.startup = None;
             app.writable = false;
+            app.store.ui.files_open_beside = false;
             app.session_mut(1).unwrap().messages = vec![
                 edit("first", "src/a.txt", "add", "@@ -0,0 +1 @@\n+first\n"),
                 serde_json::from_value(json!({"key":"next", "kind":"User", "text":"Next turn"}))
@@ -384,6 +388,36 @@ fn session_files_double_click_opens_latest_diff_without_edit_navigation(
         });
     });
     draw(cx);
+    draw(cx);
+    let preview_position = cx
+        .debug_bounds("session-data-file-preview-1-0")
+        .expect("file preview button")
+        .center();
+    cx.simulate_mouse_down(preview_position, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(preview_position, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("turn-diff-preview").is_none());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let preview = app
+                .pane_file(Pane::Reference)
+                .expect("preview in right column");
+            assert_eq!(app.pane_document(Pane::Main), Some(DocumentTab::Chat(1)));
+            assert!(app.main_pane_visible());
+            assert!(app.reference_pane_visible());
+            assert!(!app.store.ui.files_open_beside);
+            app.open_file_preview(
+                crate::workspace_files::FileKey {
+                    workspace: root.clone(),
+                    relative: "src/a.txt".into(),
+                },
+                false,
+                window,
+                cx,
+            );
+            assert_eq!(app.pane_file(Pane::Reference), Some(preview));
+        });
+    });
     draw(cx);
     let position = cx
         .debug_bounds("session-data-file-0")

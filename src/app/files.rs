@@ -1061,6 +1061,17 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_file_preview_in_pane(key, pinned, None, window, cx);
+    }
+
+    pub(super) fn open_file_preview_in_pane(
+        &mut self,
+        key: FileKey,
+        pinned: bool,
+        target: Option<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(id) = self
             .files
             .documents
@@ -1071,18 +1082,26 @@ impl ConduitApp {
             if pinned {
                 self.pin_file(id);
             }
-            self.select_document(DocumentTab::File(id), window, cx);
+            if let Some(target) = target
+                && self.document_pane(DocumentTab::File(id)) != target
+            {
+                self.move_file_to_pane(id, target, window, cx);
+            } else {
+                self.select_document(DocumentTab::File(id), window, cx);
+            }
             return;
         }
-        let pane = if self.store.ui.files_open_beside
-            && (self.selected_session.is_some()
-                || self.active_file.is_some()
-                || self.active_diff.is_some())
-        {
-            Pane::Reference
-        } else {
-            Pane::Main
-        };
+        let pane = target.unwrap_or_else(|| {
+            if self.store.ui.files_open_beside
+                && (self.selected_session.is_some()
+                    || self.active_file.is_some()
+                    || self.active_diff.is_some())
+            {
+                Pane::Reference
+            } else {
+                Pane::Main
+            }
+        });
         let mut preview_position = None;
         if !pinned && let Some(old) = self.pane_preview(pane) {
             self.set_pane_preview(pane, None);

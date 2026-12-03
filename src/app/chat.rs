@@ -1889,24 +1889,19 @@ impl ConduitApp {
                                                 .child(title),
                                         )
                                     })
-                                    .children(edit_paths.iter().take(2).map(|path| {
-                                        let name = Path::new(path)
-                                            .file_name()
-                                            .map(|name| name.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| path.clone());
-                                        div()
-                                            .min_w_0()
-                                            .flex_shrink_1()
-                                            .max_w(px(180.))
-                                            .truncate()
-                                            .px_1p5()
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .bg(rgb(palette().surface_strong))
-                                            .text_size(px(10.))
-                                            .text_color(rgb(palette().muted))
-                                            .child(name)
-                                    }))
+                                    .children(edit_paths.iter().take(2).enumerate().map(
+                                        |(file_index, path)| {
+                                            edit_file_badge(
+                                                format!(
+                                                    "edit-preview-{session_id}-{index}-{file_index}"
+                                                )
+                                                .into(),
+                                                session_id,
+                                                path,
+                                                cx.entity().downgrade(),
+                                            )
+                                        },
+                                    ))
                                     .when(edit_paths.len() > 2, |row| {
                                         row.child(
                                             div()

@@ -1601,6 +1601,7 @@
   "tools.replace_all": "Replace all",
   "tools.change_fc68b6": "@@ Change @@",
   "tools.reading_changes": "Reading changes…",
+  "tools.preview_file": "Preview file: %{name}",
   "tools.truncated": "Truncated",
   "tools.input_output_result": "Input\n%{input}\n\nOutput / Result\n%{output}",
   "tools.input": "Input",

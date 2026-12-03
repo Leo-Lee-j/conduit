@@ -1601,6 +1601,7 @@
   "tools.replace_all": "全部替换",
   "tools.change_fc68b6": "@@ 修改 @@",
   "tools.reading_changes": "正在读取变更…",
+  "tools.preview_file": "预览文件：%{name}",
   "tools.truncated": "已截断",
   "tools.input_output_result": "输入\n%{input}\n\n输出 / 结果\n%{output}",
   "tools.input": "输入",

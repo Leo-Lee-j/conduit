@@ -1,4 +1,5 @@
 use super::{ChatItem, status};
+use crate::app::files::{DocumentTab, Pane};
 use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 
 fn edit(index: usize) -> ChatItem {
@@ -20,7 +21,14 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn toggle(cx: &mut VisualTestContext) {
-    let center = cx.debug_bounds("edit-group-toggle-1-0").unwrap().center();
+    click(cx, "edit-group-toggle-1-0");
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let center = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing control: {selector}"))
+        .center();
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -31,12 +39,15 @@ fn edit_group_disclosure_shows_every_patch_and_keeps_its_choice_when_appended(
     cx: &mut TestAppContext,
 ) {
     let _locale = crate::test_support::chinese();
-    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "edit-group");
-    cx.simulate_resize(size(px(1100.), px(900.)));
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "edit-group");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/file-0.rs"), "current file contents\n").unwrap();
+    cx.simulate_resize(size(px(1600.), px(900.)));
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.startup = None;
             app.writable = false;
+            app.store.ui.files_open_beside = false;
             app.session_mut(1).unwrap().messages = (0..16).map(edit).collect();
             app.sync_chat_rows();
             cx.notify();
@@ -46,8 +57,60 @@ fn edit_group_disclosure_shows_every_patch_and_keeps_its_choice_when_appended(
     assert!(cx.debug_bounds("edit-group-toggle-1-0").is_some());
     assert!(cx.debug_bounds("edit-group-body-1-0").is_none());
     assert!(cx.debug_bounds("message-row-1").is_none());
+    click(cx, "edit-group-preview-1-0-0");
+    assert!(cx.debug_bounds("edit-group-body-1-0").is_none());
+    let preview = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let id = app.pane_file(Pane::Reference).unwrap();
+            // Opening the exact expected path must reuse the preview from the badge.
+            app.open_file_preview(
+                crate::workspace_files::FileKey {
+                    workspace: root.clone(),
+                    relative: "src/file-0.rs".into(),
+                },
+                false,
+                window,
+                cx,
+            );
+            assert_eq!(app.pane_file(Pane::Reference), Some(id));
+            assert_eq!(app.selected_session, Some(1));
+            assert!(app.main_pane_visible());
+            assert!(app.reference_pane_visible());
+            assert!(!app.store.ui.files_open_beside);
+            id
+        })
+    });
     toggle(cx);
     assert!(cx.debug_bounds("edit-group-body-1-0").is_some());
+    click(cx, "edit-file-preview-1-edit-0-src/file-0.rs");
+    assert!(cx.debug_bounds("edit-group-body-1-0").is_some());
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.pane_file(Pane::Reference), Some(preview));
+        assert_eq!(
+            app.open_tabs
+                .iter()
+                .filter(|tab| matches!(tab, DocumentTab::File(_)))
+                .count(),
+            1
+        );
+    });
+    // A file already opened in Main must also return to the preview column.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.move_file_to_pane(preview, Pane::Main, window, cx);
+            app.select_document(DocumentTab::Chat(1), window, cx);
+        });
+    });
+    draw(cx);
+    click(cx, "edit-group-preview-1-0-0");
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.pane_file(Pane::Reference), Some(preview));
+        assert!(app.main_pane_visible());
+        assert!(app.reference_pane_visible());
+        assert!(!app.store.ui.files_open_beside);
+    });
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             let items = app.session(1).unwrap().messages.clone();

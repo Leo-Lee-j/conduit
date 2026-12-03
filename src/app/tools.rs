@@ -808,6 +808,65 @@ fn opencode_edit_diffs(detail: &str, preview_files: usize) -> Option<Vec<EditFil
 /// Upper bound for one expanded edit card; the diff viewer scrolls inside it.
 const MAX_EDIT_DIFF_HEIGHT: f32 = 320.;
 
+pub(super) fn edit_file_name(path: &str) -> SharedString {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_owned()
+        .into()
+}
+
+pub(super) fn edit_file_preview_button(
+    id: SharedString,
+    session: u64,
+    path: &str,
+    app: WeakEntity<ConduitApp>,
+) -> Button {
+    let path = path.to_owned();
+    let label = conduit::i18n::format(
+        "tools.preview_file",
+        &[("name", edit_file_name(&path).to_string())],
+    );
+    Button::new(id.clone())
+        .debug_selector(move || id.to_string())
+        .ghost()
+        .small()
+        .compact()
+        .size(px(24.))
+        .flex_shrink_0()
+        .icon(FullIconName::Eye)
+        .tooltip(label.clone())
+        .accessibility_label(label)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let _ = app.update(cx, |app, cx| {
+                app.open_chat_file_beside(session, &path, window, cx);
+            });
+        })
+}
+
+pub(super) fn edit_file_badge(
+    id: SharedString,
+    session: u64,
+    path: &str,
+    app: WeakEntity<ConduitApp>,
+) -> AnyElement {
+    h_flex()
+        .min_w_0()
+        .flex_shrink_1()
+        .max_w(px(180.))
+        .gap_1()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(rgb(palette().surface_strong))
+        .text_size(px(10.))
+        .text_color(rgb(palette().muted))
+        .child(div().min_w_0().truncate().child(edit_file_name(path)))
+        .child(edit_file_preview_button(id, session, path, app))
+        .into_any_element()
+}
+
 pub(super) fn edit_diff_content(
     detail_key: &(u64, String),
     item: &ChatItem,
@@ -870,6 +929,9 @@ pub(super) fn edit_files_content(
     };
     let rows = patch.lines().count() + files.len();
     let height = edit_diff_height(rows, cx);
+    let session = detail_key.0;
+    let tool = detail_key.1.clone();
+    let app = cx.entity().downgrade();
     let diff = Diff::new(&state)
         .line_number(true)
         .syntax_highlight(false)
@@ -877,32 +939,74 @@ pub(super) fn edit_files_content(
         .hunk_separator(DiffHunkSeparator::LineInfo)
         .hover_highlight(DiffHoverHighlight::Line)
         .soft_wrap(true)
-        .header_title_suffix(move |file, _, _| {
-            let Some((note, truncated)) = headers.get(file.path()) else {
-                return div().into_any_element();
+        .render_header(move |file, _, _| {
+            let header = headers.get(file.path());
+            let status = if file.original_path().is_none() {
+                Some("git_state.added")
+            } else if file.modified_path().is_none() {
+                Some("git_state.deleted")
+            } else {
+                None
             };
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap(px(4.))
                 .items_center()
-                .when(!note.is_empty(), |row| {
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_medium()
+                        .child(edit_file_name(file.path())),
+                )
+                .when_some(
+                    header.filter(|(note, _)| !note.is_empty()),
+                    |row, (note, _)| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .bg(rgb(palette().surface_strong))
+                                .text_size(px(9.))
+                                .text_color(rgb(palette().faint))
+                                .child(note.clone()),
+                        )
+                    },
+                )
+                .when(header.is_some_and(|(_, truncated)| *truncated), |row| {
                     row.child(
                         div()
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .bg(rgb(palette().surface_strong))
-                            .text_size(px(9.))
-                            .text_color(rgb(palette().faint))
-                            .child(note.clone()),
-                    )
-                })
-                .when(*truncated, |row| {
-                    row.child(
-                        div()
+                            .flex_shrink_0()
                             .text_size(px(9.))
                             .text_color(rgb(palette().warning_text))
                             .child(conduit::i18n::text_static("tools.truncated")),
                     )
                 })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(rgb(palette().muted))
+                        .child(format!("+{} −{}", file.additions(), file.deletions())),
+                )
+                .when_some(status, |row, status| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(rgb(palette().muted))
+                            .child(conduit::i18n::text_static(status)),
+                    )
+                })
+                .child(edit_file_preview_button(
+                    format!("edit-file-preview-{session}-{tool}-{}", file.path()).into(),
+                    session,
+                    file.path(),
+                    app.clone(),
+                ))
                 .into_any_element()
         });
     div()

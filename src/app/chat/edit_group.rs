@@ -94,17 +94,13 @@ pub(super) fn card(
                     .text_size(px(13.))
                     .child(title),
             )
-            .children(paths.iter().take(2).map(|path| {
-                div()
-                    .min_w_0()
-                    .max_w(px(180.))
-                    .truncate()
-                    .px_1p5()
-                    .rounded(px(4.))
-                    .bg(rgb(palette().surface_strong))
-                    .text_size(px(10.))
-                    .text_color(rgb(palette().muted))
-                    .child(file_ref::display_path(Path::new(path)))
+            .children(paths.iter().take(2).enumerate().map(|(file_index, path)| {
+                edit_file_badge(
+                    format!("edit-group-preview-{session}-{index}-{file_index}").into(),
+                    session,
+                    path,
+                    cx.entity().downgrade(),
+                )
             }))
             .when(paths.len() > 2, |header| {
                 header.child(format!("+{}", paths.len() - 2))
