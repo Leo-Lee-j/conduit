@@ -314,6 +314,7 @@
   "files.read_only_preview_unavailable": "Read-only · Preview unavailable",
   "files.read_only_lines": "Read-only · %{arg0} · Lines: %{arg1}",
   "files.read_only_image": "Read-only image · %{arg0} × %{arg1} · %{arg2}",
+  "files.image_navigation_hint": "Ctrl + mouse wheel to zoom · Right-drag to pan · Double-click to reset",
   "files.back_to_chat": "Back to chat",
   "files.markdown_previews_always_wrap": "Markdown previews always wrap",
   "files.word_wrap_on_click_to_disable": "Word wrap on · Click to disable",

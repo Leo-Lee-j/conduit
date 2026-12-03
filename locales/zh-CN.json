@@ -314,6 +314,7 @@
   "files.read_only_preview_unavailable": "只读 · 预览不可用",
   "files.read_only_lines": "只读 · %{arg0} · %{arg1} 行",
   "files.read_only_image": "只读图片 · %{arg0} × %{arg1} · %{arg2}",
+  "files.image_navigation_hint": "Ctrl + 鼠标滚轮缩放 · 按住右键拖动平移 · 双击恢复默认显示",
   "files.back_to_chat": "返回聊天",
   "files.markdown_previews_always_wrap": "Markdown 预览始终自动换行",
   "files.word_wrap_on_click_to_disable": "自动换行已开启 · 点击关闭",

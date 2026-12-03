@@ -7,6 +7,7 @@ use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
 use std::ops::Range;
 
 mod browser;
+mod image_preview;
 mod observations;
 mod panes;
 mod proposals;
@@ -88,6 +89,7 @@ struct Document {
     is_image: bool,
     text: SharedString,
     image: Option<Arc<RenderImage>>,
+    image_preview: Option<Entity<image_preview::ImagePreview>>,
     image_dimensions: Option<(u32, u32)>,
     highlights: Arc<Vec<(Range<usize>, &'static str)>>,
     stamp: Option<Stamp>,
@@ -1114,6 +1116,7 @@ impl ConduitApp {
                 is_image,
                 text: "".into(),
                 image: None,
+                image_preview: None,
                 image_dimensions: None,
                 highlights: Arc::new(Vec::new()),
                 stamp: None,
@@ -1262,6 +1265,7 @@ impl ConduitApp {
                         }
                         document.text = file.text.into();
                         document.image = None;
+                        document.image_preview = None;
                         document.image_dimensions = None;
                         document.highlights = Arc::new(highlights);
                         document.stamp = Some(file.stamp);
@@ -1277,6 +1281,12 @@ impl ConduitApp {
                         document.updated = document.stamp.as_ref().is_some_and(|old| old != &stamp);
                         document.revision += 1;
                         document.text = "".into();
+                        if let Some(preview) = &document.image_preview {
+                            preview.update(cx, |preview, cx| preview.set_image(image.clone(), cx));
+                        } else {
+                            document.image_preview =
+                                Some(cx.new(|_| image_preview::ImagePreview::new(image.clone())));
+                        }
                         document.image = Some(image);
                         document.image_dimensions = Some(dimensions);
                         document.highlights = Arc::default();
@@ -1891,7 +1901,7 @@ impl ConduitApp {
         let text = document.text.clone();
 
         let wrap = document.wrap;
-        let image = document.image.clone();
+        let image_preview = document.image_preview.clone();
         let status = if document.loading {
             conduit::i18n::text_static("files.reading").to_string()
         } else if document.error.is_some() {
@@ -2258,21 +2268,8 @@ impl ConduitApp {
         } else if text.is_empty()
             && (is_image || (!document.updated && !document.preview.read(cx).has_proposal()))
         {
-            if let Some(image) = image {
-                page = page.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .bg(rgb(palette().canvas))
-                        .child(
-                            gpui_kit::img(image)
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                );
+            if let Some(preview) = image_preview {
+                page = page.child(preview);
             } else {
                 page = page.child(
                     v_flex()
