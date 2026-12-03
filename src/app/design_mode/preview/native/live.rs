@@ -109,9 +109,9 @@ impl Preview {
                 for group in &mut live.groups {
                     let paths = group.watch.take_paths();
                     // Reconcile saves between the first page load and watcher registration.
-                    // Keep this pending until the trusted canvas can queue frame refreshes.
+                    // On initial refresh, only update if watcher detected actual changes.
                     let paths = if std::mem::take(&mut group.initial_refresh) {
-                        Some(None)
+                        paths
                     } else {
                         paths
                     };

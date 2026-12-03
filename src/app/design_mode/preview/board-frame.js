@@ -7,6 +7,8 @@
     let cancelPick, pickId, reloading = false;
     function used(paths) {
         if (!Array.isArray(paths)) return true;
+        // Increase buffer size to avoid missing resources in large pages.
+        try { performance.setResourceTimingBufferSize(1000); } catch {}
         const urls = [location.href, ...performance.getEntriesByType('resource').map(r => r.name)];
         const changed = new Set(paths.map(p => p.toLowerCase()));
         return urls.some(raw => {

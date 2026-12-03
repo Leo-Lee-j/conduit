@@ -25,17 +25,24 @@ impl ConduitApp {
             return;
         }
         let existing = self.input.read(cx).value().to_string();
-        let revision = self
+        let revision = if let Some(id) = self
             .design_project()
-            .and_then(|p| p.viewed_revision.clone())
-            .or_else(|| {
-                self.design_project().and_then(|p| {
+            .and_then(|p| p.viewed_revision.as_ref())
+        {
+            // Convert internal revision ID to user-visible version number.
+            self.design_project()
+                .and_then(|p| p.revisions.iter().position(|r| &r.id == id))
+                .map(|index| format!("v{}", index + 1))
+                .unwrap_or_else(|| id.clone())
+        } else {
+            self.design_project()
+                .and_then(|p| {
                     p.artboards()
                         .get(p.selected_artboard())
                         .map(|b| b.name.clone())
                 })
-            })
-            .unwrap_or_else(|| label("design.working_copy").into());
+                .unwrap_or_else(|| label("design.working_copy").into())
+        };
         let text = format!("{existing}\n[Design {revision} · {annotation}]\n");
         self.input.update(cx, |input, cx| {
             input.set_value(text.clone(), window, cx);

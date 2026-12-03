@@ -142,6 +142,16 @@ impl Surface {
         view: &ICoreWebView2,
         state: &Weak<RefCell<State>>,
     ) -> windows::core::Result<()> {
+        // Disable cache for both snapshot and canvas modes to prevent stale resources.
+        unsafe {
+            let callback =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = view.CallDevToolsProtocolMethod(
+                &HSTRING::from("Network.setCacheDisabled"),
+                &HSTRING::from(r#"{"cacheDisabled":true}"#),
+                &callback,
+            );
+        }
         match self {
             Self::Snapshot { url, .. } => unsafe { view.Navigate(&HSTRING::from(url)) },
             Self::Canvas {
@@ -166,9 +176,9 @@ impl Surface {
                 // Give the trusted shell a fixed top-level identity. NavigateToString
                 // navigates via a data: URL, which the local-navigation policy rejects.
                 let html = serde_json::to_string(&shell).expect("serializing shell HTML");
-                let script = RefCell::new(Some(HSTRING::from(format!(
+                let script = HSTRING::from(format!(
                     "document.open();document.write({html});document.close()"
-                ))));
+                ));
                 let gate = state.clone();
                 let completed =
                     NavigationCompletedEventHandler::create(Box::new(move |view, args| {
@@ -177,10 +187,9 @@ impl Surface {
                         {
                             let mut ok = windows::core::BOOL::default();
                             unsafe { args.IsSuccess(&mut ok)? };
-                            if ok.as_bool()
-                                && let Some(script) = script.borrow_mut().take()
-                            {
+                            if ok.as_bool() {
                                 let error_handle = gate.clone();
+                                let script_copy = script.clone();
                                 let callback = ExecuteScriptCompletedHandler::create(Box::new(
                                     move |result, _| {
                                         if let Err(e) = result {
@@ -189,7 +198,7 @@ impl Surface {
                                         Ok(())
                                     },
                                 ));
-                                unsafe { view.ExecuteScript(&script, &callback)? };
+                                unsafe { view.ExecuteScript(&script_copy, &callback)? };
                             }
                         }
                         Ok(())
@@ -209,16 +218,7 @@ impl Surface {
                         Ok(())
                     },
                 ));
-                unsafe {
-                    let callback =
-                        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-                    let _ = view.CallDevToolsProtocolMethod(
-                        &HSTRING::from("Network.setCacheDisabled"),
-                        &HSTRING::from(r#"{"cacheDisabled":true}"#),
-                        &callback,
-                    );
-                    view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(runtime), &done)
-                }
+                unsafe { view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(runtime), &done) }
             }
         }
     }

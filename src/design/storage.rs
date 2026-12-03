@@ -83,29 +83,60 @@ pub(crate) fn prepare(project: &DesignProject, data: &Path) -> DesignResult<Desi
         return Ok(candidate);
     }
     let selected = project.selected_artboard();
+    let imports_dir = working.join("imports");
+    // Record initial state for rollback on partial failure.
+    let initial_imports = if imports_dir.exists() {
+        std::fs::read_dir(&imports_dir)
+            .ok()
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut copied: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut sources = Vec::new();
-    for board in &boards {
-        let root = paths::directory(&board.root, false)?.path;
-        let destination = if root.starts_with(&working) {
-            super::resolve_artwork_entry(&root, &board.entry)?;
-            root.clone()
-        } else if let Some((_, target)) = copied.iter().find(|(source, _)| source == &root) {
-            target.clone()
-        } else {
-            let entries = boards
-                .iter()
-                .filter(|b| b.root == board.root)
-                .map(|b| b.entry.clone())
-                .collect::<Vec<_>>();
-            let target = capture::import_artwork(&root, &entries, &working.join("imports"))?;
-            copied.push((root, target.clone()));
-            target
-        };
-        sources.push(BoardSource {
-            root: destination,
-            entry: board.entry.clone(),
-        });
+    let prepare_result = (|| {
+        for board in &boards {
+            let root = paths::directory(&board.root, false)?.path;
+            let destination = if root.starts_with(&working) {
+                super::resolve_artwork_entry(&root, &board.entry)?;
+                root.clone()
+            } else if let Some((_, target)) = copied.iter().find(|(source, _)| source == &root) {
+                target.clone()
+            } else {
+                let entries = boards
+                    .iter()
+                    .filter(|b| b.root == board.root)
+                    .map(|b| b.entry.clone())
+                    .collect::<Vec<_>>();
+                let target = capture::import_artwork(&root, &entries, &imports_dir)?;
+                copied.push((root, target.clone()));
+                target
+            };
+            sources.push(BoardSource {
+                root: destination,
+                entry: board.entry.clone(),
+            });
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(e) = prepare_result {
+        // Rollback: remove any imports created during this call.
+        if imports_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(&imports_dir) {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let path = entry.path();
+                    if !initial_imports.contains(&path) {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                }
+            }
+        }
+        return Err(e);
     }
     candidate.source_root = Some(sources[selected].root.clone());
     candidate.entry = Some(sources[selected].entry.clone());

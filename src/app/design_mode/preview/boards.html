@@ -413,6 +413,9 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
             picking = {index: selected, id: ++nextPick};
             send(entry, {type: 'conduit-annotate', id: picking.id});
         },
+        cancelAnnotate() {
+            cancelAnnotation();
+        },
         refresh(indices, paths = null) {
             if (!Array.isArray(indices) || (paths !== null && !Array.isArray(paths))) return;
             for (const index of new Set(indices)) {

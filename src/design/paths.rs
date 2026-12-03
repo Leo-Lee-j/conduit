@@ -219,6 +219,13 @@ pub(super) fn open_file(path: &Path) -> DesignResult<File> {
 }
 
 pub(super) fn contained(root: &Path, path: &Path) -> DesignResult<()> {
+    // Check symlink metadata first to avoid TOCTOU where the path is replaced
+    // with a symlink between metadata() and canonicalize().
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| io_error("Cannot read artwork path metadata", path, e))?;
+    if metadata.is_symlink() {
+        return Err("Symbolic links are not allowed in design snapshots.".into());
+    }
     let actual =
         fs::canonicalize(path).map_err(|e| io_error("Cannot resolve artwork path", path, e))?;
     if !actual.starts_with(root) {

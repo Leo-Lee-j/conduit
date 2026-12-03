@@ -97,6 +97,8 @@ impl Preview {
                 {
                     return Ok(());
                 }
+                // Decode on STA callback thread. Consider moving to background if profiling
+                // shows blocking, but would need message passing back to main thread.
                 if let Some(image) = decode_frame(&json) {
                     let mut state = state.borrow_mut();
                     state.overlay.image = Some(image);

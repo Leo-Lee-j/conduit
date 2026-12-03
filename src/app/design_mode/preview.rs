@@ -87,6 +87,7 @@ impl Preview {
     pub fn select_board(&self, _: usize) {}
     pub fn viewport(&self, _: bool) {}
     pub fn select_element(&self) {}
+    pub fn cancel_selection(&self) {}
 }
 
 fn local_url(entry: &Path) -> Result<String, String> {

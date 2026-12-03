@@ -221,7 +221,7 @@ impl Preview {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
     pub fn error(&self) -> Option<String> {
-        self.0.borrow().error.clone()
+        self.0.borrow_mut().error.take()
     }
     pub fn annotation(&self) -> Option<String> {
         self.0.borrow_mut().annotation.take()
@@ -234,6 +234,15 @@ impl Preview {
             self.script(SELECT_ELEMENT);
         }
     }
+    pub fn cancel_selection(&self) {
+        let mut state = self.0.borrow_mut();
+        if state.selecting {
+            state.selecting = false;
+            if state.board_count > 0 {
+                self.script("window.conduitBoards?.cancelAnnotate()");
+            }
+        }
+    }
     pub fn discovered(&self) -> Vec<std::path::PathBuf> {
         std::mem::take(&mut self.0.borrow_mut().discovered)
     }
@@ -241,9 +250,11 @@ impl Preview {
         self.0.borrow_mut().board_request.take()
     }
     pub fn select_board(&self, index: usize) {
+        self.0.borrow_mut().selecting = false;
         self.script(&format!("window.conduitBoards?.select({index})"));
     }
     pub fn viewport(&self, mobile: bool) {
+        self.0.borrow_mut().selecting = false;
         self.script(&format!("window.conduitBoards?.viewport({mobile})"));
     }
     fn script(&self, script: &str) {
@@ -273,6 +284,9 @@ unsafe fn configure(
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsStatusBarEnabled(false)?;
         settings.SetIsBuiltInErrorPageEnabled(false)?;
+        if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+            settings3.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        }
         let mapped: ICoreWebView2_3 = view.cast()?;
         surface.map(&mapped)?;
         let mut token = 0;
@@ -306,6 +320,44 @@ unsafe fn configure(
                 &mut token,
             )?;
         }
+        let state_for_crash = state.clone();
+        view.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(state) = state_for_crash.upgrade() {
+                    let mut state = state.borrow_mut();
+                    if !state.closed {
+                        let reason = if let Some(args) = args {
+                            unsafe {
+                                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                                if args.ProcessFailedKind(&mut kind).is_ok() {
+                                    Some(if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                                        "Browser process crashed"
+                                    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                                        "Render process crashed"
+                                    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                                        "Render process unresponsive"
+                                    } else {
+                                        "WebView2 process failed"
+                                    })
+                                } else {
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        state.error = Some(
+                            reason
+                                .unwrap_or("WebView2 process failed")
+                                .to_string(),
+                        );
+                        state.changed = true;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         let state_for_navigation = state.clone();
         let canvas = matches!(surface, Surface::Canvas { .. });
         view.add_WebMessageReceived(

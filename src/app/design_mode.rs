@@ -420,6 +420,7 @@ impl ConduitApp {
                 match project.append_artboards(&files) {
                     Ok(true) => {
                         self.persist();
+                        // TODO: Incremental board updates instead of full preview rebuild.
                         self.open_design_preview(window, cx);
                     }
                     Ok(false) => {}
