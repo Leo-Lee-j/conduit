@@ -3417,6 +3417,7 @@
   "protocol.activity_tool": "正在执行：%{name}",
   "protocol.activity_file_change": "正在准备文件变更",
   "protocol.compaction_failed": "对话上下文压缩失败",
+  "protocol.recovering_model_switch": "旧模型已不可用，正在使用当前模型压缩历史并恢复此会话。",
   "protocol.hook_failed": "CLI 钩子执行失败：%{name}",
   "protocol.hook_blocked": "CLI 钩子阻止了操作：%{name}",
   "protocol.auth_failed": "CLI 认证失败",

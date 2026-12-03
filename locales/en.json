@@ -3417,6 +3417,7 @@
   "protocol.activity_tool": "Working: %{name}",
   "protocol.activity_file_change": "Preparing file changes",
   "protocol.compaction_failed": "Conversation context compaction failed",
+  "protocol.recovering_model_switch": "The previous model is unavailable. Compacting history with the selected model to resume this conversation.",
   "protocol.hook_failed": "CLI hook failed: %{name}",
   "protocol.hook_blocked": "CLI hook blocked the operation: %{name}",
   "protocol.auth_failed": "CLI authentication failed",

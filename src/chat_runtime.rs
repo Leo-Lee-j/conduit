@@ -31,6 +31,8 @@ mod claude_subagent_tests;
 #[cfg(test)]
 mod claude_tests;
 #[cfg(test)]
+mod codex_tests;
+#[cfg(test)]
 mod gemini_tests;
 #[cfg(test)]
 mod local_http;
@@ -407,7 +409,29 @@ impl ChatRuntime {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            execute(adapter.as_mut(), &command, stop, rx, tx, child)
+            loop {
+                execute(adapter.as_mut(), &command, stop.clone(), &rx, tx, child)?;
+                if stop.load(Ordering::Acquire) || !adapter.restart_after_completion() {
+                    return Ok(());
+                }
+                if let Some(previous) = child.as_ref() {
+                    let mut finished = Event::Finished {
+                        error: None,
+                        cancelled: false,
+                    };
+                    cleanup_process(previous, tx, &mut finished, PROCESS_CLEANUP_TIMEOUT);
+                    if let Event::Finished {
+                        error: Some(error), ..
+                    } = finished
+                    {
+                        bail!("{error}");
+                    }
+                }
+                *child = None;
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+            }
         })
     }
 
@@ -604,7 +628,7 @@ fn execute(
     protocol: &mut dyn CliAdapter,
     command: &LaunchCommand,
     cancel: Arc<AtomicBool>,
-    controls: Receiver<Control>,
+    controls: &Receiver<Control>,
     events: &crate::event_queue::Sender,
     owned_child: &mut Option<Child>,
 ) -> Result<()> {

@@ -15,6 +15,8 @@ struct FixtureAdapter {
     ready_signal: Option<Sender<()>>,
     panic_on_ready: bool,
     fail_launch: bool,
+    restart_once: bool,
+    launches: usize,
 }
 
 impl Drop for FixtureAdapter {
@@ -28,6 +30,12 @@ impl Drop for FixtureAdapter {
 
 impl CliAdapter for FixtureAdapter {
     fn launch(&mut self) -> Result<LaunchSpec> {
+        if self.restart_once && self.launches > 0 {
+            // The first process holds this file with FileShare::None. A relaunch
+            // must wait for its entire process tree to release the handle.
+            std::fs::remove_file(&self.resource).expect("previous process still owns its resource");
+        }
+        self.launches += 1;
         self.started.store(true, Ordering::Release);
         std::fs::write(&self.resource, b"owned by fixture")?;
         if self.fail_launch {
@@ -88,6 +96,9 @@ impl CliAdapter for FixtureAdapter {
     fn startup_pending(&self) -> bool {
         !self.ready
     }
+    fn restart_after_completion(&mut self) -> bool {
+        self.restart_once && self.launches == 1
+    }
     fn cancel_message(&self) -> Option<Value> {
         self.ready.then(|| json!({"stop":true}))
     }
@@ -129,9 +140,50 @@ fn fixture(script: &str) -> (FixtureAdapter, Receiver<bool>) {
             ready_signal: None,
             panic_on_ready: false,
             fail_launch: false,
+            restart_once: false,
+            launches: 0,
         },
         receiver,
     )
+}
+
+#[test]
+fn adapter_restart_waits_for_cleanup_and_cancellation_prevents_the_second_launch() {
+    let _locale = crate::test_support::chinese();
+    for cancel in [false, true] {
+        let (mut adapter, released) = fixture(
+            r#"
+            $hello = [Console]::ReadLine()
+            $held = [IO.File]::Open($env:CONDUIT_ADAPTER_RESOURCE, 'Open', 'ReadWrite', 'None')
+            [Console]::WriteLine('{"fixture":"ready"}')
+            [Console]::WriteLine('{"fixture":"reply","text":"completed stage"}')
+            Start-Sleep -Seconds 60
+            "#,
+        );
+        adapter.restart_once = true;
+        let runtime = run(adapter, None);
+        if cancel {
+            loop {
+                match runtime
+                    .events
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                {
+                    Event::Text { .. } => {
+                        runtime.cancel();
+                        break;
+                    }
+                    Event::Finished { .. } => panic!("finished before cancellation boundary"),
+                    _ => {}
+                }
+            }
+        }
+        let (error, cancelled, texts) = finished(&runtime, false);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(cancelled, cancel);
+        assert_eq!(texts.len(), if cancel { 0 } else { 2 });
+        assert!(released.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
 }
 
 fn run(adapter: FixtureAdapter, gate: Option<Receiver<()>>) -> ChatRuntime {

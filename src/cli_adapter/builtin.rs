@@ -69,6 +69,9 @@ impl CliAdapter for StdioAdapter {
     fn startup_pending(&self) -> bool {
         self.protocol.startup_pending()
     }
+    fn restart_after_completion(&mut self) -> bool {
+        self.protocol.restart_after_model_switch()
+    }
     fn cancel_message(&self) -> Option<Value> {
         self.protocol.cancel_message()
     }

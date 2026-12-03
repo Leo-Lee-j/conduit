@@ -109,6 +109,11 @@ pub trait CliAdapter: Send {
     fn launch(&mut self) -> anyhow::Result<LaunchSpec>;
     fn accept(&mut self, value: Value) -> Step;
     fn startup_pending(&self) -> bool;
+    /// Continue the same logical request in a fresh process after a successful
+    /// terminal boundary. The runtime verifies cleanup before launching again.
+    fn restart_after_completion(&mut self) -> bool {
+        false
+    }
     fn cancel_message(&self) -> Option<Value> {
         None
     }

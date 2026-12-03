@@ -12,6 +12,7 @@ mod codex_async_input;
 mod codex_commands;
 mod codex_fork;
 mod codex_items;
+mod codex_model_switch;
 #[cfg(windows)]
 mod codex_windows;
 #[cfg(all(test, windows))]
@@ -232,6 +233,7 @@ pub struct Protocol {
     codex_reasoning: reasoning::CodexReasoning,
     codex_async_input: Option<codex_async_input::PendingInput>,
     codex_fork_id: Option<String>,
+    codex_model_switch: codex_model_switch::Recovery,
     agents: subagents::Agents,
     route: crate::providers::RuntimeRoute,
     text_only: bool,
@@ -318,6 +320,7 @@ impl Protocol {
             codex_reasoning: Default::default(),
             codex_async_input: None,
             codex_fork_id: None,
+            codex_model_switch: Default::default(),
             agents: Default::default(),
             route: Default::default(),
             permission: PermissionLevel::default(),
@@ -846,6 +849,10 @@ impl Protocol {
                     return step;
                 }
                 let mut params = json!({"threadId":id,"input":[{"type":"text","text":self.prompt,"text_elements":[]}]});
+                if self.codex_model_switch.resume_saved_input() {
+                    // The failed pre-turn compaction already persisted this prompt.
+                    params["input"] = json!([]);
+                }
                 if let Some(model) = &self.model {
                     params["model"] = json!(model);
                 }
@@ -910,6 +917,9 @@ impl Protocol {
             && let (Some(expected), Some(actual)) = (self.turn_id.as_deref(), notification_turn)
             && expected != actual
         {
+            return step;
+        }
+        if self.recover_codex_model_switch(&v, &mut step) {
             return step;
         }
         match method {

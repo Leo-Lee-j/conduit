@@ -98,6 +98,8 @@ cargo test --locked --lib update:: -- --test-threads=1
 
 新增回归放进所属模块，不按审查批次另建测试文件。更新实现约束和验收清单即可，无需将每次命令输出追加到长期文档。
 
+Codex 模型切换恢复回归：`protocol::codex_model_switch::` 覆盖旧模型压缩失败后的单次恢复、原会话身份、已保存输入不重复发送、执行后的错误不重试，以及修复失败和过期事件隔离。`chat_runtime::adapter_tests::adapter_restart_waits_for_cleanup_and_cancellation_prevents_the_second_launch` 验证重连前进程清理及取消屏障。设置 `CONDUIT_CODEX_EXE` 为原生可执行文件绝对路径后，显式运行 `cargo test --locked --features ui-tests --bin conduit chat_runtime::codex_tests::installed_codex_recovers_removed_model_without_duplicate_input -- --exact --ignored --nocapture --test-threads=1`，使用独立配置和本地模拟模型复现 A → B、删除 A 后的历史压缩错误，并检查 B 恢复续聊、原生会话 ID 与用户消息唯一性。产物保存在 `target/model-switch-native/`，不连接真实模型服务。
+
 子代理导航与编辑回归：`cargo test --locked --features ui-tests --bin conduit app::subagents:: -- --test-threads=1`。覆盖主任务持续输出、任务行/详情/返回的键盘操作、根草稿与输入选区保留、错误目标与重复原生 ID 拒绝关联、读取失败返回、标签路由恢复及主记录缺失时禁止误发。同时覆盖独立子草稿、附件恢复、来源身份隔离、发送前保存、定向控制回执和根记录删除保护；真实 CLI 的子会话写入或停止能力由下述原生探针验证。
 
 
