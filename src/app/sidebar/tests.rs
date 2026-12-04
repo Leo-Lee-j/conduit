@@ -803,7 +803,7 @@ fn workspace_highlights_cover_guides_in_normal_and_sticky_headers(cx: &mut TestA
                                 .into_iter().all(|(a, b)| (a.0 - b.0).abs() <= 0.5)
                         };
                         let tint =
-                            super::workspace_tint(Some(color), if hovered { 0.24 } else { 0.18 })
+                            super::workspace_tint(Some(color), if hovered { 0.36 } else { 0.28 })
                                 .unwrap();
                         let expected = super::opaque_fading_background(
                             tint,

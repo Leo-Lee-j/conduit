@@ -129,8 +129,9 @@ impl DesignProject {
             let source = BoardSource::picked(path)?;
             if !boards.iter().any(|b| b.path() == path.as_path()) {
                 if boards.len() >= MAX_ARTBOARDS {
-                    // Truncate to max instead of rejecting all.
-                    break;
+                    return Err(format!(
+                        "A design project supports up to {MAX_ARTBOARDS} artboards."
+                    ));
                 }
                 boards.push(source);
             }
