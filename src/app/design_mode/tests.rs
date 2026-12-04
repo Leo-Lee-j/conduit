@@ -480,6 +480,8 @@ fn coding_startup_uses_the_snapshot_target_or_leaves_the_home_unbound(cx: &mut T
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "mode-startup-coding");
     let other = root.join("other");
     std::fs::create_dir_all(&other).unwrap();
+    // Match Store::load even when Windows TEMP uses an 8.3 short path.
+    let other = other.canonicalize().unwrap();
     let snapshot = crate::store::Store::path().with_file_name("draft-recovery.json");
     std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
     cx.update(|window, cx| {

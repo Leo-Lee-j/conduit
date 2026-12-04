@@ -23,6 +23,8 @@ fn setup<'a>(
     cx.simulate_resize(size(px(1400.), px(900.)));
     let source = root.join("prototype");
     fs::create_dir_all(&source).unwrap();
+    // Capture stores a canonical root; TEMP may contain Windows 8.3 aliases.
+    let source = source.canonicalize().unwrap();
     // Both entries already exist in the snapshot. Choosing either one changes no file bytes.
     fs::write(source.join(ENTRY), "checkout").unwrap();
     fs::write(source.join(OTHER_ENTRY), "receipt").unwrap();
