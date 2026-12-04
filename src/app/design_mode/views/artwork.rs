@@ -344,13 +344,15 @@ impl ConduitApp {
         let mut body = v_flex()
             .id("design-artwork-panel")
             .debug_selector(|| "design-artwork-panel".into())
-            .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, _window, _cx| {
-                if event.keystroke.key == "escape" {
-                    if let Some(preview) = &app.design_ui.preview {
-                        preview.cancel_selection();
+            .on_key_down(
+                cx.listener(|app, event: &gpui::KeyDownEvent, _window, _cx| {
+                    if event.keystroke.key == "escape" {
+                        if let Some(preview) = &app.design_ui.preview {
+                            preview.cancel_selection();
+                        }
                     }
-                }
-            }))
+                }),
+            )
             .size_full()
             .min_w_0()
             .min_h_0()
