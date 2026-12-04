@@ -25,6 +25,7 @@ PATCHED = {
     "crates/component/src/theme/mod.rs",
     "crates/component/src/color_picker.rs",
     "crates/component/src/tab/tab.rs",
+    "crates/component/src/diff/mod.rs",
     "crates/component/src/highlighter/mod.rs",
     "crates/component/src/highlighter/syntect_backend.rs",
     "crates/component/src/window_ext.rs",

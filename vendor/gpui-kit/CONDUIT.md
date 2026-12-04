@@ -65,6 +65,8 @@ checkout without changing Cargo's cache or running a preparation script.
   the same rounded/concave contour as the selected tab's fill. A thin open
   stroke fades vertically to transparent at the content edge; inactive tabs
   are dimmer. Other variants and tabs without a border color are unchanged.
+- `crates/component/src/diff/mod.rs`: increases changed-line background opacity
+  for clearer added and removed code in Diff views.
 - `Cargo.toml`: trims the upstream workspace to these two crates and pins
   references to the remaining Kit crates to the original Git revision.
 - `crates/component/src/highlighter/mod.rs` and

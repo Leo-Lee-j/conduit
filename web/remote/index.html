@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111820" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101418" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon.png">
   <link rel="stylesheet" href="/app.css">
@@ -12,16 +12,17 @@
   <title>Conduit · Web 远控</title>
 </head>
 <body>
-  <header class="masthead">
-    <a class="brand" href="/" aria-label="Conduit 首页"><img src="/icon.png" width="24" height="24" alt="">Conduit <span>远控</span></a>
-    <span class="connection" id="connection" role="status">正在连接</span>
-  </header>
   <nav id="workspace-bar" class="workspace-bar" aria-label="工作空间" hidden><div id="workspace" class="workspace-tabs"></div></nav>
   <main>
-    <p id="notice" class="notice" role="status" hidden></p>
+    <p id="notice" class="notice" role="status" title="轻触关闭" popover="manual" hidden></p>
     <section id="pairing" class="pairing" hidden>
+      <div class="pairing-brand"><img src="/icon.png" width="56" height="56" alt=""><span>Conduit <em>远控</em></span></div>
       <h1>连接电脑</h1>
-      <p class="muted">点击电脑右侧手机图标生成配对链接，在此浏览器打开。一次配对即可访问所有工作空间。</p>
+      <ol class="pairing-steps">
+        <li>在电脑上点击 Conduit 右侧功能栏的手机图标</li>
+        <li>复制配对链接，在这个浏览器中打开</li>
+        <li>一次配对即可访问所有工作空间</li>
+      </ol>
       <form id="pair-form" hidden>
         <label for="device">设备名称</label>
         <input id="device" maxlength="80" value="手机浏览器" required>
@@ -31,7 +32,7 @@
     <div id="home-slot" hidden><section id="home" hidden>
       <div class="heading">
         <div><h1 id="space-title">会话</h1><span id="session-count" class="muted"></span></div>
-        <button class="primary new-session-button" id="new-session"><span aria-hidden="true">+</span>新建会话</button>
+        <button class="primary new-session-button" id="new-session"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建</button>
       </div>
       <div class="list-heading"><nav class="tabs" aria-label="会话分类">
         <button id="active-tab" aria-pressed="true">未归档</button>
@@ -39,26 +40,35 @@
       </nav><span id="sync-time" class="muted" role="status"></span></div>
       <div id="sessions" class="sessions"></div>
       <button id="more-sessions" class="load" hidden>更多会话</button>
-      <button id="logout" class="quiet logout">断开配对</button>
+      <footer class="home-footer">
+        <div class="instance"><span class="connection" id="connection" role="status">正在连接</span><span id="instance" class="muted"></span></div>
+        <button id="logout" class="quiet logout">断开配对</button>
+      </footer>
     </section></div>
     <section id="chat" hidden>
-      <div class="chat-header">
-        <button id="back" class="quiet icon-button" aria-label="切换会话" aria-haspopup="dialog" title="切换会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <header class="chat-header">
+        <button id="back" class="quiet icon-button menu-button" aria-label="切换会话" aria-haspopup="dialog" title="切换会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span id="menu-badge" class="menu-badge" hidden></span></button>
         <div class="chat-title"><span id="chat-workspace" class="sr-only"></span><h1 id="title"></h1><div class="run-status"><span id="state" role="status"></span><span id="activity" class="muted"></span><span id="elapsed" class="muted"></span></div></div>
         <button id="manage" class="quiet icon-button" aria-label="管理会话" title="管理会话"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
-      </div>
+      </header>
       <div id="messages-scroll" class="transcript" tabindex="0" aria-label="消息记录">
         <button id="older" class="load" hidden>更早消息</button>
         <div id="messages"></div>
       </div>
       <section id="approval" class="approval" aria-live="polite" hidden></section>
-      <div class="compose-panel"><div class="model-toolbar"><button id="choose-model" class="quiet" type="button" aria-haspopup="dialog">切换模型</button><span id="model-context" class="muted"></span><button id="stop" type="button" class="quiet danger" hidden>停止本轮</button></div>
-      <form id="composer">
-        <label for="draft" class="sr-only">消息</label>
-        <textarea id="draft" rows="1" placeholder="继续这段会话…"></textarea>
-        <button id="send" class="primary icon-button" aria-label="发送消息" title="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
-      </form>
-      <span id="hint" class="compose-hint muted" role="status"></span></div>
+      <div class="compose-panel">
+        <span id="hint" class="compose-hint" role="status"></span>
+        <form id="composer">
+          <label for="draft" class="sr-only">消息</label>
+          <textarea id="draft" rows="1" placeholder="继续这段会话…"></textarea>
+          <div class="composer-bar">
+            <button id="choose-model" class="model-chip" type="button" aria-haspopup="dialog">切换模型</button>
+            <span id="model-context" class="muted"></span>
+            <button id="stop" type="button" class="icon-button stop-button" aria-label="停止本轮" title="停止本轮" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+            <button id="send" class="primary icon-button send-button" aria-label="发送消息" title="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+          </div>
+        </form>
+      </div>
     </section>
   </main>
   <dialog id="session-dialog" class="session-drawer" aria-label="切换会话">
@@ -66,25 +76,28 @@
     <nav class="workspace-bar" aria-label="工作空间"><div id="drawer-workspace" class="workspace-tabs"></div></nav>
     <div id="session-dialog-body"></div>
   </dialog>
-  <dialog id="create-dialog">
+  <dialog id="create-dialog" class="sheet">
     <form id="create-form">
       <h2>新建会话</h2>
+      <p class="muted">会话归属当前工作空间，并继承该空间的默认设置。</p>
       <label for="engine">引擎</label>
       <select id="engine" required></select>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button class="primary">新建</button></div>
     </form>
   </dialog>
-  <dialog id="manage-dialog">
+  <dialog id="manage-dialog" class="sheet">
     <form id="manage-form">
       <h2>会话管理</h2>
       <label for="session-title">名称</label>
       <input id="session-title" maxlength="80" required>
-      <label class="check"><input type="checkbox" id="pinned">置顶</label>
-      <label class="check"><input type="checkbox" id="archived">归档</label>
+      <div class="switch-group">
+        <label class="check"><span>置顶</span><input type="checkbox" id="pinned" role="switch"></label>
+        <label class="check"><span>归档<small>归档后需取消归档才能发送</small></span><input type="checkbox" id="archived" role="switch"></label>
+      </div>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button class="primary">保存</button></div>
     </form>
   </dialog>
-  <dialog id="model-dialog">
+  <dialog id="model-dialog" class="sheet">
     <form id="model-form">
       <h2>切换模型</h2>
       <p class="muted">使用电脑上已配置的模型。保存后从下一条消息生效。</p>
