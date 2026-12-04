@@ -327,7 +327,6 @@ unsafe fn configure(
                     let mut state = state.borrow_mut();
                     if !state.closed {
                         let reason = if let Some(args) = args {
-                            unsafe {
                                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                                 if args.ProcessFailedKind(&mut kind).is_ok() {
                                     Some(if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
@@ -342,7 +341,6 @@ unsafe fn configure(
                                 } else {
                                     None
                                 }
-                            }
                         } else {
                             None
                         };

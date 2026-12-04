@@ -346,10 +346,10 @@ impl ConduitApp {
             .debug_selector(|| "design-artwork-panel".into())
             .on_key_down(
                 cx.listener(|app, event: &gpui::KeyDownEvent, _window, _cx| {
-                    if event.keystroke.key == "escape" {
-                        if let Some(preview) = &app.design_ui.preview {
-                            preview.cancel_selection();
-                        }
+                    if event.keystroke.key == "escape"
+                        && let Some(preview) = &app.design_ui.preview
+                    {
+                        preview.cancel_selection();
                     }
                 }),
             )

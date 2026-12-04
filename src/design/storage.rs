@@ -126,13 +126,13 @@ pub(crate) fn prepare(project: &DesignProject, data: &Path) -> DesignResult<Desi
     })();
     if let Err(e) = prepare_result {
         // Rollback: remove any imports created during this call.
-        if imports_dir.exists() {
-            if let Ok(entries) = std::fs::read_dir(&imports_dir) {
-                for entry in entries.filter_map(|e| e.ok()) {
-                    let path = entry.path();
-                    if !initial_imports.contains(&path) {
-                        let _ = std::fs::remove_dir_all(&path);
-                    }
+        if imports_dir.exists()
+            && let Ok(entries) = std::fs::read_dir(&imports_dir)
+        {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if !initial_imports.contains(&path) {
+                    let _ = std::fs::remove_dir_all(&path);
                 }
             }
         }

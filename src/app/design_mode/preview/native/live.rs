@@ -10,7 +10,6 @@ struct Group {
     source: PathBuf,
     manifest: Option<mpsc::Receiver<std::result::Result<Vec<PathBuf>, String>>>,
     rescan: bool,
-    initial_refresh: bool,
 }
 
 struct Registration {
@@ -54,7 +53,6 @@ impl Live {
                             watch,
                             manifest: None,
                             rescan: true,
-                            initial_refresh: true,
                         }),
                         Err(error) => registration
                             .errors
@@ -108,13 +106,7 @@ impl Preview {
             if visible {
                 for group in &mut live.groups {
                     let paths = group.watch.take_paths();
-                    // Reconcile saves between the first page load and watcher registration.
-                    // On initial refresh, only update if watcher detected actual changes.
-                    let paths = if std::mem::take(&mut group.initial_refresh) {
-                        paths
-                    } else {
-                        paths
-                    };
+                    // Only refresh when the watcher detects actual changes.
                     if let Some(paths) = paths {
                         group.rescan |= paths.as_ref().is_none_or(|p| {
                             p.iter().any(|p| {
