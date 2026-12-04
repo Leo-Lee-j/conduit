@@ -14,6 +14,8 @@
 
 停止聊天不终止手工终端。移除工作区、退出应用和安装更新均检查活动终端；只有进程树清理完成才允许相应流程继续。
 
+有活动终端时退出应用，会显示确认对话框，概览工作空间与活动终端数量，并按工作空间分组列出终端名称、编号与当前状态。长路径单行省略，悬停可查看完整路径。取消或 Esc 返回应用，终端继续运行；「强制关闭」取消待重启操作，终止所有终端及其子进程，清理完成并保存草稿后退出。重复请求关闭不会叠加对话框；列表可滚动，底部操作保持可见。
+
 ## 进程与线程模型
 
 ![终端架构](diagrams/terminal-architecture.svg)
@@ -36,5 +38,7 @@
 ## 验证
 
 后端测试使用真实 ConPTY 和临时工作区，覆盖 Shell cwd、空格/中文路径、启动取消、Job 失败、子进程存活、阻塞输入、大量输出、resize、UTF-8/ANSI 分块及清理重试。UI 回归覆盖工作区隔离、容量、二次关闭确认、未选中标签、按键路由和更新屏障。
+
+退出对话框回归：`cargo test --locked --features ui-tests --bin conduit terminal:: -- --test-threads=1`。真实渲染截图可单独运行 `cargo test --locked --features ui-tests --bin conduit app::terminal::tests::terminal_exit_dialog_native_snapshots -- --exact --ignored --nocapture --test-threads=1`，输出到 `target/terminal-exit-acceptance/`；使用临时工作空间与隔离终端，不连接模型服务。
 
 真实 Windows 仍需验证微软拼音及其他常用输入法、候选窗位置、100%/125%/150%/200% DPI、明暗主题、窄矮窗口、PSReadLine 与实际 TUI。压力测量应包含可见/隐藏输出、4 个空闲/8 个混合标签、连续开关和大粘贴；不要将模拟事件测试写成实机验收。统一命令见[测试与验收](testing.md)。
