@@ -169,6 +169,25 @@ impl ConduitApp {
         }
 
         let artwork = self.render_design_artwork(project, window, cx);
+        let brief_panel = self.render_brief_panel(cx);
+        let artwork_pane = match brief_panel {
+            None => artwork,
+            Some(panel) => h_flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(div().flex_1().min_w_0().min_h_0().child(artwork))
+                .child(
+                    div()
+                        .w(px(280.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .border_l_1()
+                        .border_color(rgb(palette().border))
+                        .child(panel),
+                )
+                .into_any_element(),
+        };
         let chat = self.render_design_chat(window, cx);
         let chat_width = (f32::from(width) * 0.25).clamp(285., 480.);
         div()
@@ -183,7 +202,7 @@ impl ConduitApp {
                             .size_range(px(280.)..px(560.))
                             .child(chat),
                     )
-                    .child(resizable_panel().child(artwork)),
+                    .child(resizable_panel().child(artwork_pane)),
             )
             .into_any_element()
     }

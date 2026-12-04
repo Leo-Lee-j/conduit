@@ -34,6 +34,80 @@ impl Brief {
 }
 
 impl ConduitApp {
+    /// Non-modal brief beside the canvas; follows the working copy or viewed revision.
+    pub(in crate::app::design_mode) fn render_brief_panel(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.design_ui.brief_panel_visible {
+            return None;
+        }
+        let brief = Brief::for_project(self.design_project()?, &self.store.workflow)?;
+        let done = brief.requirements.criteria.iter().filter(|c| c.done).count();
+        let total = brief.requirements.criteria.len();
+        let version = brief.version.map_or_else(
+            || label("design.working_copy").to_owned(),
+            |n| format!("v{n}"),
+        );
+        Some(
+            v_flex()
+                .id("design-brief-panel")
+                .debug_selector(|| "design-brief-panel".into())
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .bg(rgb(palette().canvas))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(palette().border))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_semibold()
+                                .child(format!("{} · {version}", label("design.brief"))),
+                        )
+                        .when(total > 0, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette().muted))
+                                    .child(format!("{done}/{total}")),
+                            )
+                        })
+                        .child(
+                            Button::new("design-brief-panel-close")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .accessibility_label(label("design.hide_brief_panel"))
+                                .tooltip(label("design.hide_brief_panel"))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.design_ui.brief_panel_visible = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("design-brief-panel-body")
+                        .flex_1()
+                        .min_h_0()
+                        .p_3()
+                        .overflow_y_scroll()
+                        .child(requirements_body(&brief.requirements)),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn open_design_brief(
         &self,
         project_id: u64,

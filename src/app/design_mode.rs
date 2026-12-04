@@ -47,6 +47,7 @@ pub(super) struct DesignUi {
     storage_attempt: Option<(u64, u64)>,
     discovery_pending: bool,
     discovery_at: Option<std::time::Instant>,
+    brief_panel_visible: bool,
 }
 
 struct PendingSave {
