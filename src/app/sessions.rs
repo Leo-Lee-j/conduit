@@ -3,6 +3,7 @@
 use super::*;
 
 mod auto_archive;
+mod welcome;
 
 const EMPTY_SESSION_RETENTION_SECS: u64 = 24 * 60 * 60;
 
@@ -1983,138 +1984,6 @@ impl ConduitApp {
             }
         }
         (today, counts)
-    }
-
-    pub(super) fn heatmap_cell_color(count: u32, max: u32) -> u32 {
-        if count == 0 || max == 0 {
-            return palette().surface;
-        }
-        let base = palette().surface_hover;
-        let accent = palette().diff_add_text;
-        let ratio = 0.25 + 0.75 * (count as f32 / max as f32);
-        let mix = |a: u32, b: u32, t: f32| -> u8 { (a as f32 + (b as f32 - a as f32) * t) as u8 };
-        let r = mix(base >> 16 & 0xff, accent >> 16 & 0xff, ratio);
-        let g = mix(base >> 8 & 0xff, accent >> 8 & 0xff, ratio);
-        let b = mix(base & 0xff, accent & 0xff, ratio);
-        ((r as u32) << 16) | ((g as u32) << 8) | b as u32
-    }
-
-    /// Activity heatmap shown in place of the chat while no workspace is
-    /// selected: 7 rows (weekdays) by trailing weeks, newest column last.
-    pub(super) fn session_heatmap(&self, weeks: usize, cx: &mut Context<Self>) -> AnyElement {
-        const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
-        let (today, counts) = self.session_activity(weeks);
-        let start_day = today - chrono::Duration::days((weeks * 7 - 1) as i64);
-        let total: u32 = counts.iter().sum();
-        let max = counts.iter().copied().max().unwrap_or(0);
-
-        let mut grid = h_flex().gap(px(3.));
-        for week in 0..weeks {
-            let mut column = v_flex().gap(px(3.));
-            for weekday in 0..7 {
-                let index = week * 7 + weekday;
-                let count = counts[index];
-                let day = start_day + chrono::Duration::days(index as i64);
-                let label: SharedString = conduit::i18n::format(
-                    "sessions.sessions",
-                    &[
-                        ("arg0", format!("{}", day.format("%Y-%m-%d"))),
-                        ("arg1", format!("{}", count)),
-                    ],
-                )
-                .into();
-                column = column.child(
-                    div()
-                        .id(("heatmap-cell", index))
-                        .w(px(24.))
-                        .h(px(12.))
-                        .rounded(px(3.))
-                        .bg(rgb(Self::heatmap_cell_color(count, max)))
-                        .border_1()
-                        .border_color(rgb(palette().border))
-                        .when(day > today, |cell| cell.opacity(0.25))
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(label.clone())
-                                .build(window, cx)
-                        }),
-                );
-            }
-            grid = grid.child(column);
-        }
-
-        let mut weekday_labels = v_flex().gap(px(3.)).pt(px(0.));
-        for weekday in WEEKDAYS {
-            weekday_labels = weekday_labels.child(
-                div()
-                    .h(px(12.))
-                    .text_size(ui_text_size(9.))
-                    .text_color(rgb(palette().faint))
-                    .child(conduit::i18n::source(weekday)),
-            );
-        }
-
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_5()
-            .py_20()
-            .child(
-                div()
-                    .text_size(ui_text_size(30.))
-                    .font_semibold()
-                    .text_color(rgb(palette().text))
-                    .child(conduit::i18n::text_static(
-                        "sessions.connect_a_local_workspace",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("welcome-add-workspace")
-                            .label(conduit::i18n::text_static("sessions.add_workspace"))
-                            .primary()
-                            .disabled(!self.writable || self.closing)
-                            .on_click(cx.listener(Self::add_workspace)),
-                    )
-                    .child(
-                        Button::new("welcome-engine-settings")
-                            .label(conduit::i18n::text_static("sessions.check_ai_engines"))
-                            .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_engine_settings(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(conduit::i18n::format(
-                                "sessions.sessions_in_the_last_weeks",
-                                &[
-                                    ("weeks", format!("{}", weeks)),
-                                    ("total", format!("{}", total)),
-                                ],
-                            )),
-                    )
-                    .child(h_flex().gap_2().child(weekday_labels).child(grid)),
-            )
-            .child(
-                div()
-                    .text_size(ui_text_size(11.))
-                    .text_color(rgb(palette().faint))
-                    .child(conduit::i18n::text_static(
-                        "sessions.the_selected_directory_is_used_as_the",
-                    )),
-            )
-            .into_any_element()
     }
 }
 

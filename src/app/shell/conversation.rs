@@ -234,7 +234,7 @@ impl ConduitApp {
                     ),
             );
         } else {
-            messages = messages.child(self.session_heatmap(13, cx));
+            messages = messages.child(self.workspace_welcome(cx));
         }
         // Both columns use the same rail, outside the scrolling transcript and
         // balanced on the other side so it stays aligned with the composer.
