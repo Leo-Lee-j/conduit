@@ -15,6 +15,8 @@ pub(in crate::app) fn fixture<'a>(
         std::process::id()
     ));
     std::fs::create_dir_all(&root).unwrap();
+    // Match Store::load even when Windows TEMP uses an 8.3 short path.
+    let root = root.canonicalize().unwrap();
     let shim = root.join("offline.cmd");
     // Offline launcher: never invokes an installed model or accesses the network.
     std::fs::write(&shim, "@echo off\r\nexit /b 0\r\n").unwrap();
