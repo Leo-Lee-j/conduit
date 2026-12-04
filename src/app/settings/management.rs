@@ -96,39 +96,39 @@ impl RenderOnce for ManagementToolbar {
                 .flex_1()
                 .min_w_0()
                 .child(
-                    settings_dropdown("management-engine-picker")
+                    settings_choice("management-engine-picker")
                         .debug_selector(|| "management-engine-picker".into())
                         .w(ui_text_size(192.))
                         .max_w_full()
                         .label(engine.label())
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for (index, candidate) in Provider::ALL.into_iter().enumerate() {
                                 let view = view.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::element(move |_, _| {
-                                        h_flex()
-                                            .gap_2()
-                                            .debug_selector(move || {
-                                                format!(
-                                                    "{}-engine-{index}",
-                                                    if extensions {
-                                                        "extensions"
-                                                    } else {
-                                                        "settings"
-                                                    }
-                                                )
-                                            })
-                                            .child(provider_icon(candidate))
-                                            .child(candidate.label())
-                                    })
-                                    .checked(candidate == engine)
-                                    .on_click(
-                                        move |_, window, cx| {
+                                    ChoiceItem::new(candidate.label())
+                                        .render(move |_, _| {
+                                            h_flex()
+                                                .gap_2()
+                                                .debug_selector(move || {
+                                                    format!(
+                                                        "{}-engine-{index}",
+                                                        if extensions {
+                                                            "extensions"
+                                                        } else {
+                                                            "settings"
+                                                        }
+                                                    )
+                                                })
+                                                .child(provider_icon(candidate))
+                                                .child(candidate.label())
+                                                .into_any_element()
+                                        })
+                                        .checked(candidate == engine)
+                                        .on_select(move |window, cx| {
                                             view.update(cx, |app, cx| {
                                                 app.select_settings_engine(candidate, window, cx)
                                             });
-                                        },
-                                    ),
+                                        }),
                                 );
                             }
                             menu

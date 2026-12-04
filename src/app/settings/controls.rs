@@ -34,12 +34,10 @@ pub(in crate::app) fn settings_textarea(state: &Entity<TextareaState>) -> Textar
         .rounded(px(4.))
 }
 
-pub(in crate::app) fn settings_dropdown(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
+pub(in crate::app) fn settings_choice(id: impl Into<ElementId>) -> ChoicePicker {
+    ChoicePicker::new(id)
         .settings_control()
         .min_w(ui_text_size(28.))
-        .outline()
-        .dropdown_caret(true)
 }
 
 pub(super) fn settings_stepper_frame(cx: &App) -> Div {

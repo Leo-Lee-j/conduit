@@ -352,19 +352,20 @@ impl WorkflowPanel {
                 .gap_2()
                 .flex_wrap()
                 .child(
-                    Button::new("native-fork-points")
+                    ChoicePicker::new("native-fork-points")
                         .small()
                         .ghost()
                         .label(label("branching.points"))
                         .disabled(points.is_empty())
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for (count, preview) in &points {
                                 let count = *count;
                                 let owner = owner.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(preview.clone())
+                                    ChoiceItem::new(preview.clone())
+                                        .value(count.to_string())
                                         .checked(count == through)
-                                        .on_click(move |_, window, cx| {
+                                        .on_select(move |window, cx| {
                                             let _ = owner.update(cx, |this, cx| {
                                                 this.through.update(cx, |input, cx| {
                                                     input.set_value(count.to_string(), window, cx)

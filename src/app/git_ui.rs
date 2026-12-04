@@ -1921,45 +1921,43 @@ impl ConduitApp {
                 ),
             )
             .child(
-                Button::new("git-tag-list")
+                ChoicePicker::new("git-tag-list")
                     .debug_selector(|| "git-tag-list".into())
                     .ghost()
-                    .small()
-                    .compact()
-                    .icon(IconName::ChevronDown)
+                    .w(px(32.))
+                    .h(px(28.))
+                    .menu_width(px(320.))
                     .tooltip(conduit::i18n::text_static(
                         "git_ui.view_existing_tags_up_to_100_type",
                     ))
                     .accessibility_label(conduit::i18n::text_static("git_ui.view_tags"))
                     .disabled(busy || self.closing || !self.writable)
-                    .dropdown_menu(move |mut menu, window, _| {
-                        menu = menu
-                            .scrollable(true)
-                            .max_h((window.viewport_size().height - px(48.)).min(px(320.)));
+                    .choices(move |mut list, _, cx| {
                         if filtered_tags.is_empty() {
-                            menu = menu.item(
-                                PopupMenuItem::new(if refreshing_tags {
-                                    conduit::i18n::text_static("git_ui.loading_tags")
+                            list = list.item(
+                                ChoiceItem::new(conduit::i18n::text_static(if refreshing_tags {
+                                    "git_ui.loading_tags"
                                 } else {
-                                    conduit::i18n::text_static("git_ui.no_tags_yet_enter_a_new_tag")
-                                })
+                                    "git_ui.no_tags_yet_enter_a_new_tag"
+                                }))
                                 .disabled(true),
                             );
                         }
-                        for (tag, status) in &filtered_tags {
+                        for (tag, status) in filtered_tags {
                             let input = tag_menu_input.clone();
-                            let selected = tag.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{tag}  ·  {status}")).on_click(
-                                    move |_, window, cx| {
+                            list = list.item(
+                                ChoiceItem::new(tag.clone())
+                                    .selector(format!("git-tag-option-{tag}"))
+                                    .description(status)
+                                    .checked(input.read(cx).value().as_str() == tag)
+                                    .on_select(move |window, cx| {
                                         input.update(cx, |input, cx| {
-                                            input.set_value(selected.clone(), window, cx)
-                                        });
-                                    },
-                                ),
+                                            input.set_value(tag.clone(), window, cx)
+                                        })
+                                    }),
                             );
                         }
-                        menu
+                        list
                     }),
             )
             .child(

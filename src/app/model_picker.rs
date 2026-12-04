@@ -1,7 +1,7 @@
 //! Provider, permission, and model selection controls.
 
 use super::generation::GenerationKind;
-use super::settings::settings_dropdown;
+use super::settings::settings_choice;
 use super::*;
 
 #[cfg(all(test, feature = "ui-tests"))]
@@ -182,87 +182,31 @@ impl Render for SessionModelPicker {
         let count = models.len();
         let show_default = native_provider.is_none();
         let picker = cx.entity();
-        let channel_picker = Popover::new("session-channel-picker")
-            .anchor(Anchor::TopLeft)
-            .trigger(
-                Button::new("session-channel-trigger")
-                    .ghost()
-                    .w_full()
-                    .h(px(34.))
-                    .px_2()
-                    .disabled(disabled)
-                    .accessibility_label(conduit::i18n::text_static("model_picker.select_provider"))
-                    .cursor_pointer()
-                    .child(
-                        h_flex()
-                            .debug_selector(|| "session-channel-control".into())
-                            .w_full()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().faint))
-                                    .child(conduit::i18n::text_static("common.provider")),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().text))
-                                    .child(channel_label),
-                            )
-                            .child(Icon::new(IconName::ChevronDown).small()),
-                    ),
-            )
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex()
-                    .id("session-channel-list")
-                    .w(px(300.))
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .gap_1();
-                for (index, (option, native_model, label)) in channels.iter().enumerate() {
-                    let active = *option == channel
-                        && match native_model {
+        let channel_picker = ChoicePicker::new("session-channel-picker")
+            .debug_selector(|| "session-channel-control".into())
+            .ghost()
+            .w_full()
+            .h(px(34.))
+            .label(channel_label)
+            .disabled(disabled)
+            .accessibility_label(conduit::i18n::text_static("model_picker.select_provider"))
+            .menu_width(px(300.))
+            .choices(move |mut list, _, _| {
+                for (index, (option, native_model, label)) in channels.into_iter().enumerate() {
+                    let active = option == channel
+                        && match &native_model {
                             Some(model) => {
                                 native_provider.as_deref() == model.split_once('/').map(|(p, _)| p)
                             }
                             None => native_provider.is_none(),
                         };
-                    let option = option.clone();
-                    let native_model = native_model.clone();
                     let picker = picker.clone();
-                    let popover = popover.clone();
-                    list = list.child(
-                        Button::new(("session-channel", index))
-                            .ghost()
-                            .w_full()
-                            .h(px(34.))
-                            .px_2()
-                            .disabled(disabled)
-                            .accessibility_label(format!("Provider {label}"))
-                            .cursor_pointer()
-                            .when(active, |b| b.bg(rgb(palette().surface_hover)))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("session-provider-option-{index}")
-                                            })
-                                            .flex_1()
-                                            .truncate()
-                                            .child(label.clone()),
-                                    )
-                                    .when(active, |r| r.child(Icon::new(IconName::Check).small())),
-                            )
-                            .on_click(move |_, window, cx| {
+                    list = list.item(
+                        ChoiceItem::new(label)
+                            .value(format!("{option:?}:{native_model:?}"))
+                            .checked(active)
+                            .selector(format!("session-provider-option-{index}"))
+                            .on_select(move |window, cx| {
                                 picker.update(cx, |this, cx| {
                                     this.update_app(cx, |app, cx| {
                                         app.update_composer_selection(this.session_id, cx, |s| {
@@ -280,9 +224,6 @@ impl Render for SessionModelPicker {
                                     this.search.update(cx, |s, cx| s.set_value("", window, cx));
                                     cx.notify();
                                 });
-                                if let Some(p) = popover.upgrade() {
-                                    p.update(cx, |p, cx| p.dismiss(window, cx));
-                                }
                             }),
                     );
                 }
@@ -640,18 +581,18 @@ impl SessionModelPicker {
         let provider = app.composer_provider_for(&self.binding);
         let disabled = !app.writable || app.closing;
         let view = cx.entity();
-        let trigger = Button::new("engine-picker-trigger")
+        ChoicePicker::new("engine-picker-trigger")
+            .debug_selector(|| "session-engine-control".into())
             .ghost()
             .w_full()
             .h(px(34.))
-            .px_2()
+            .label(provider.label())
             .disabled(disabled)
-            .cursor_pointer()
+            .searchable(false)
+            .menu_width(px(300.))
             .accessibility_label(conduit::i18n::text_static("model_picker.select_cli_engine"))
-            .child(
+            .render_trigger(move |_, _| {
                 h_flex()
-                    .debug_selector(|| "session-engine-control".into())
-                    .w_full()
                     .gap_2()
                     .items_center()
                     .child(
@@ -661,81 +602,42 @@ impl SessionModelPicker {
                             .child(conduit::i18n::text_static("model_picker.engine")),
                     )
                     .child(provider_icon(provider))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().text))
-                            .child(provider.label()),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .small()
-                            .text_color(rgb(palette().faint)),
-                    ),
-            );
-        Popover::new("engine-picker")
-            .anchor(Anchor::TopLeft)
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex().w(px(300.)).gap_1();
+                    .child(provider.label())
+                    .into_any_element()
+            })
+            .choices(move |mut list, _, cx| {
                 for (index, option) in Provider::ALL.into_iter().enumerate() {
                     let enabled = view.read(cx).app.read(cx).store.cli.enabled(option);
                     let picker = view.clone();
-                    let popover = popover.clone();
-                    let active = option == provider;
-                    list = list.child(
-                        Button::new(match option {
-                            Provider::Claude => "engine-option-claude",
-                            Provider::Codex => "engine-option-codex",
-                            Provider::OpenCode => "engine-option-opencode",
-                            Provider::Qoder => "engine-option-qoder",
-                            Provider::Gemini => "engine-option-gemini",
-                        })
-                        .ghost()
-                        .h(px(34.))
-                        .w_full()
-                        .px_2()
-                        .cursor_pointer()
-                        .accessibility_label(option.label())
-                        .disabled(!enabled)
-                        .child(
-                            h_flex()
-                                .debug_selector(move || format!("session-engine-option-{index}"))
-                                .w_full()
-                                .gap_2()
-                                .items_center()
-                                .child(provider_icon(option))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(palette().muted))
-                                        .child(if enabled {
-                                            option.label().to_owned()
-                                        } else {
-                                            conduit::i18n::format(
-                                                "model_picker.disabled",
-                                                &[("arg0", option.label().to_string())],
-                                            )
-                                        }),
-                                )
-                                .when(active, |row| row.child(Icon::new(IconName::Check).small())),
-                        )
-                        .when(active, |button| button.bg(rgb(palette().surface_hover)))
-                        .on_click(move |_, window, cx| {
-                            picker.update(cx, |this, cx| {
-                                this.update_app(cx, |app, cx| {
-                                    app.select_composer_engine(option, cx)
+                    list = list.item(
+                        ChoiceItem::new(option.label())
+                            .checked(option == provider)
+                            .disabled(!enabled)
+                            .selector(format!("session-engine-option-{index}"))
+                            .render(move |_, _| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(provider_icon(option))
+                                    .child(if enabled {
+                                        option.label().to_owned()
+                                    } else {
+                                        conduit::i18n::format(
+                                            "model_picker.disabled",
+                                            &[("arg0", option.label().to_string())],
+                                        )
+                                    })
+                                    .into_any_element()
+                            })
+                            .on_select(move |window, cx| {
+                                picker.update(cx, |this, cx| {
+                                    this.update_app(cx, |app, cx| {
+                                        app.select_composer_engine(option, cx)
+                                    });
+                                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                    cx.notify();
                                 });
-                                this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                cx.notify();
-                            });
-                            if let Some(popover) = popover.clone().upgrade() {
-                                popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                            }
-                        }),
+                            }),
                     );
                 }
                 list
@@ -951,32 +853,24 @@ impl ConduitApp {
             .map(|session| session.permission)
             .unwrap_or(self.composer_permission());
         let warning = permission == PermissionLevel::FullAccess;
-        let trigger = Button::new("permission-picker-trigger")
+        ChoicePicker::new("permission-picker-trigger")
             .ghost()
-            .small()
+            .w(ui_text_size(150.))
             .h(px(28.))
-            .px_1()
-            .cursor_pointer()
-            .tooltip(match permission {
-                PermissionLevel::ReadOnly => {
-                    conduit::i18n::text_static("model_picker.session_permissions_read_only")
-                }
-                PermissionLevel::WorkspaceWrite => {
-                    conduit::i18n::text_static("model_picker.session_permissions_workspace_write")
-                }
-                PermissionLevel::FullAccess => conduit::i18n::text_static(
-                    "model_picker.session_permissions_full_access_warning_no_sandbox",
-                ),
-            })
-            .child(
+            .label(permission.label())
+            .searchable(false)
+            .menu_width(px(260.))
+            .disabled(!self.writable || self.closing)
+            .tooltip(permission.description_for(provider))
+            .render_trigger(move |_, _| {
                 h_flex()
                     .gap_1()
                     .items_center()
                     .child(
                         Icon::new(if warning {
-                            gpui_kit::assets::IconName::TriangleAlert
+                            FullIconName::TriangleAlert
                         } else {
-                            gpui_kit::assets::IconName::Shield
+                            FullIconName::Shield
                         })
                         .small()
                         .text_color(rgb(if warning {
@@ -995,20 +889,9 @@ impl ConduitApp {
                             }))
                             .child(permission.label()),
                     )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .small()
-                            .text_color(rgb(palette().faint)),
-                    ),
-            );
-        Popover::new("permission-picker")
-            .anchor(Anchor::BottomLeft)
-            .offset(px(6.))
-            .p_1()
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex().w(px(220.)).gap(px(1.));
+                    .into_any_element()
+            })
+            .choices(move |mut list, _, _| {
                 for option in [
                     PermissionLevel::ReadOnly,
                     PermissionLevel::WorkspaceWrite,
@@ -1016,40 +899,25 @@ impl ConduitApp {
                 ] {
                     let app = view.clone();
                     let binding = binding.clone();
-                    let popover = popover.clone();
-                    let active = option == permission;
-                    list = list.child(
-                        Button::new(match option {
-                            PermissionLevel::ReadOnly => "permission-option-readonly",
-                            PermissionLevel::WorkspaceWrite => "permission-option-workspace",
-                            PermissionLevel::FullAccess => "permission-option-full",
-                        })
-                        .ghost()
-                        .h(ui_text_size(34.))
-                        .w_full()
-                        .px(px(5.))
-                        .cursor_pointer()
-                        .accessibility_label(format!(
-                            "{}. {}",
-                            option.label(),
-                            option.description_for(provider)
-                        ))
-                        .child(Self::permission_option_with_description(
-                            option,
-                            active,
-                            option.description_for(provider),
-                        ))
-                        .when(active, |button| button.bg(rgb(palette().surface_hover)))
-                        .on_click(move |_, window, cx| {
-                            app.update(cx, |this, cx| {
-                                this.with_composer(binding.clone(), cx, |this, cx| {
-                                    this.set_session_permission(option, window, cx)
+                    list = list.item(
+                        ChoiceItem::new(option.label())
+                            .checked(option == permission)
+                            .description(option.description_for(provider))
+                            .render(move |_, _| {
+                                Self::permission_option_with_description(
+                                    option,
+                                    false,
+                                    option.description_for(provider),
+                                )
+                                .into_any_element()
+                            })
+                            .on_select(move |window, cx| {
+                                app.update(cx, |this, cx| {
+                                    this.with_composer(binding.clone(), cx, |this, cx| {
+                                        this.set_session_permission(option, window, cx)
+                                    });
                                 });
-                            });
-                            if let Some(popover) = popover.clone().upgrade() {
-                                popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                            }
-                        }),
+                            }),
                     );
                 }
                 list
@@ -1472,93 +1340,83 @@ impl ConduitApp {
 
     /// Picker for the CLI engine used to auto-name sessions.
     pub(super) fn naming_provider_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
-        let current = self.store.ui.naming_provider;
-        let label = current
-            .map(|provider| provider.label())
-            .unwrap_or(conduit::i18n::text_static(
-                "generation.follow_current_session",
-            ));
-        let trigger = settings_dropdown("naming-provider-trigger")
+        self.generation_engine_picker(GenerationKind::Naming, view, disabled)
+    }
+
+    pub(super) fn git_provider_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
+        self.generation_engine_picker(GenerationKind::Git, view, disabled)
+    }
+
+    fn generation_engine_picker(
+        &self,
+        kind: GenerationKind,
+        view: Entity<Self>,
+        disabled: bool,
+    ) -> AnyElement {
+        let current = self.generation_settings(kind).0;
+        let scope = match kind {
+            GenerationKind::Naming => "naming-provider",
+            GenerationKind::Git => "git-provider",
+        };
+        settings_choice(SharedString::from(format!("{scope}-trigger")))
             .w(ui_text_size(192.))
-            .label(label)
+            .label(
+                current
+                    .map(Provider::label)
+                    .unwrap_or(conduit::i18n::text_static(
+                        "generation.follow_current_session",
+                    )),
+            )
             .disabled(disabled)
-            .when(!disabled, |button| button.cursor_pointer())
-            .accessibility_label(conduit::i18n::text_static(
-                "model_picker.select_naming_engine",
-            ));
-        Popover::new("naming-provider-popover")
-            .anchor(Anchor::BottomRight)
-            .offset(px(6.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex().w(px(220.)).gap(px(1.));
-                let options: [(Option<Provider>, &str); 6] = [
-                    (
-                        None,
-                        conduit::i18n::text_static("generation.follow_current_session"),
-                    ),
-                    (Some(Provider::Claude), Provider::Claude.label()),
-                    (Some(Provider::Codex), Provider::Codex.label()),
-                    (Some(Provider::OpenCode), Provider::OpenCode.label()),
-                    (Some(Provider::Qoder), Provider::Qoder.label()),
-                    (Some(Provider::Gemini), Provider::Gemini.label()),
-                ];
-                for (index, (option, name)) in options.into_iter().enumerate() {
+            .searchable(false)
+            .menu_width(px(240.))
+            .accessibility_label(conduit::i18n::text_static(match kind {
+                GenerationKind::Naming => "model_picker.select_naming_engine",
+                GenerationKind::Git => "model_picker.select_generation_cli",
+            }))
+            .choices(move |mut list, _, _| {
+                for option in std::iter::once(None).chain(Provider::ALL.into_iter().map(Some)) {
                     let view = view.clone();
-                    let popover = popover.clone();
-                    let active = current == option;
-                    list = list.child(
-                        Button::new(("naming-provider-option", index))
-                            .ghost()
-                            .h(px(32.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .when(active, |button| button.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    if !this.writable || this.closing {
-                                        return;
-                                    }
-                                    this.store.ui.naming_provider = option;
-                                    this.store.ui.naming_channel = None;
-                                    this.store.ui.naming_model = None;
-                                    this.persist();
-                                    cx.notify();
-                                });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                }
-                            })
-                            .child(
+                    let name = option
+                        .map(Provider::label)
+                        .unwrap_or(conduit::i18n::text_static(
+                            "generation.follow_current_session",
+                        ));
+                    list = list.item(
+                        ChoiceItem::new(name)
+                            .value(format!("{option:?}"))
+                            .checked(option == current)
+                            .render(move |_, _| {
                                 h_flex()
-                                    .w_full()
                                     .gap_2()
                                     .items_center()
-                                    .when_some(option, |row, provider| {
-                                        row.child(provider_icon(provider))
+                                    .when_some(option, |row, engine| {
+                                        row.child(provider_icon(engine))
                                     })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(ui_text_size(12.))
-                                            .text_color(rgb(if active {
-                                                palette().text
-                                            } else {
-                                                palette().muted
-                                            }))
-                                            .child(name),
-                                    )
-                                    .when(active, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Check)
-                                                .small()
-                                                .text_color(rgb(palette().muted)),
-                                        )
-                                    }),
-                            ),
+                                    .child(name)
+                                    .into_any_element()
+                            })
+                            .on_select(move |_, cx| {
+                                view.update(cx, |app, cx| {
+                                    if !app.writable || app.closing {
+                                        return;
+                                    }
+                                    match kind {
+                                        GenerationKind::Naming => {
+                                            app.store.ui.naming_provider = option;
+                                            app.store.ui.naming_channel = None;
+                                            app.store.ui.naming_model = None;
+                                        }
+                                        GenerationKind::Git => {
+                                            app.store.git.generation_provider = option;
+                                            app.store.git.generation_channel = None;
+                                            app.store.git.generation_model = None;
+                                        }
+                                    }
+                                    app.persist();
+                                    cx.notify();
+                                });
+                            }),
                     );
                 }
                 list
@@ -1566,103 +1424,45 @@ impl ConduitApp {
             .into_any_element()
     }
 
-    /// Picker for what automatic session titling reacts to.
     pub(super) fn naming_mode_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
         let current = self.store.ui.naming_mode;
-        let label = naming_mode_label(current);
-        let trigger = settings_dropdown("naming-mode-trigger")
+        settings_choice("naming-mode-trigger")
             .w(ui_text_size(192.))
-            .label(label)
+            .label(naming_mode_label(current))
             .disabled(disabled)
-            .when(!disabled, |button| button.cursor_pointer())
+            .searchable(false)
+            .menu_width(px(300.))
             .accessibility_label(conduit::i18n::text_static(
                 "model_picker.select_automatic_renaming_mode",
-            ));
-        Popover::new("naming-mode-popover")
-            .anchor(Anchor::BottomRight)
-            .offset(px(6.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex().w(px(240.)).gap(px(1.));
-                for (index, (mode, name, detail)) in [
+            ))
+            .choices(move |mut list, _, _| {
+                for (mode, title, detail) in [
                     (
                         NamingMode::Latest,
-                        conduit::i18n::text_static("model_picker.rename_from_the_latest_content"),
-                        conduit::i18n::text_static(
-                            "model_picker.update_the_title_after_each_turn_using",
-                        ),
+                        "model_picker.rename_from_the_latest_content",
+                        "model_picker.update_the_title_after_each_turn_using",
                     ),
                     (
                         NamingMode::FirstMessage,
-                        conduit::i18n::text_static("model_picker.rename_from_the_first_message"),
-                        conduit::i18n::text_static(
-                            "model_picker.generate_a_title_once_after_the_first",
-                        ),
+                        "model_picker.rename_from_the_first_message",
+                        "model_picker.generate_a_title_once_after_the_first",
                     ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                ] {
                     let view = view.clone();
-                    let popover = popover.clone();
-                    let active = current == mode;
-                    list = list.child(
-                        Button::new(("naming-mode-option", index))
-                            .ghost()
-                            .h(px(44.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .when(active, |button| button.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    if !this.writable || this.closing {
+                    list = list.item(
+                        ChoiceItem::new(conduit::i18n::text_static(title))
+                            .checked(mode == current)
+                            .description(conduit::i18n::text_static(detail))
+                            .on_select(move |_, cx| {
+                                view.update(cx, |app, cx| {
+                                    if !app.writable || app.closing {
                                         return;
                                     }
-                                    this.store.ui.naming_mode = mode;
-                                    this.persist();
+                                    app.store.ui.naming_mode = mode;
+                                    app.persist();
                                     cx.notify();
                                 });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                }
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_size(ui_text_size(12.))
-                                                    .text_color(rgb(if active {
-                                                        palette().text
-                                                    } else {
-                                                        palette().muted
-                                                    }))
-                                                    .child(name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(ui_text_size(12.))
-                                                    .text_color(rgb(palette().faint))
-                                                    .child(detail),
-                                            ),
-                                    )
-                                    .when(active, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Check)
-                                                .small()
-                                                .text_color(rgb(palette().muted)),
-                                        )
-                                    }),
-                            ),
+                            }),
                     );
                 }
                 list
@@ -1670,389 +1470,99 @@ impl ConduitApp {
             .into_any_element()
     }
 
-    /// Picker for the model used to auto-name sessions.
     pub(super) fn naming_model_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
-        let (default_label, allow_default) = self.generation_model_defaults(GenerationKind::Naming);
-        let provider = self
-            .store
-            .ui
-            .naming_provider
-            .or_else(|| {
-                self.selected_session
-                    .and_then(|id| self.session(id))
-                    .map(|session| session.provider)
-            })
-            .unwrap_or(self.new_session_provider);
-        let merged = self.generation_catalog(GenerationKind::Naming);
-        let selected_model = self.store.ui.naming_model.clone();
-        let trigger_label = selected_model
-            .as_deref()
-            .map(|id| merged.label(id))
-            .unwrap_or_else(|| default_label.to_string());
-        let models = merged.models;
-        let provider_label = provider.label();
-        let trigger = settings_dropdown("naming-model-trigger")
-            .w(ui_text_size(192.))
-            .tooltip(trigger_label.clone())
-            .label(trigger_label)
-            .disabled(disabled)
-            .when(!disabled, |button| button.cursor_pointer())
-            .accessibility_label(conduit::i18n::text_static(
-                "model_picker.select_naming_model",
-            ));
-        Popover::new("naming-model-popover")
-            .anchor(Anchor::BottomRight)
-            .offset(px(8.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex()
-                    .id("naming-model-list")
-                    .w(px(320.))
-                    .gap(px(1.))
-                    .max_h(px(320.))
-                    .overflow_y_scroll();
-                let options: Vec<(Option<String>, String, String)> = allow_default
-                    .then(|| (None, default_label.to_string(), String::new()))
-                    .into_iter()
-                    .chain(models.iter().map(|model| {
-                        (
-                            Some(model.id.clone()),
-                            model.label.clone(),
-                            model.note.clone(),
-                        )
-                    }))
-                    .collect();
-                for (index, (id, label, note)) in options.into_iter().enumerate() {
-                    let view = view.clone();
-                    let popover = popover.clone();
-                    let selected = selected_model == id;
-                    let mark = model_mark(provider, id.as_deref());
-                    list = list.child(
-                        Button::new(("naming-model-option", index))
-                            .ghost()
-                            .h(px(38.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .accessibility_label(conduit::i18n::format(
-                                "model_picker.model",
-                                &[("label", label.to_string())],
-                            ))
-                            .when(selected, |button| button.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                view.update(cx, |this, cx| {
-                                    if !this.writable || this.closing {
-                                        return;
-                                    }
-                                    this.set_generation_model(GenerationKind::Naming, id);
-                                    this.persist();
-                                    cx.notify();
-                                });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                }
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(mark)
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(1.))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(ui_text_size(12.))
-                                                    .text_color(rgb(if selected {
-                                                        palette().text
-                                                    } else {
-                                                        palette().muted
-                                                    }))
-                                                    .child(label),
-                                            )
-                                            .when(!note.is_empty(), |column| {
-                                                column.child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(ui_text_size(12.))
-                                                        .text_color(rgb(palette().faint))
-                                                        .child(note),
-                                                )
-                                            }),
-                                    )
-                                    .when(selected, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Check)
-                                                .small()
-                                                .text_color(rgb(palette().muted)),
-                                        )
-                                    }),
-                            ),
-                    );
-                }
-                list = list.child(
-                    div()
-                        .px_2()
-                        .pt_1()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().faint))
-                        .child(conduit::i18n::format(
-                            "model_picker.models",
-                            &[
-                                ("provider_label", provider_label.to_string()),
-                                ("arg0", format!("{}", models.len())),
-                            ],
-                        )),
-                );
-                list
-            })
-            .into_any_element()
+        self.generation_model_picker(GenerationKind::Naming, view, disabled)
     }
 
-    /// Settings picker for the CLI used to generate commit messages.
-    pub(super) fn git_provider_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
-        let current = self.store.git.generation_provider;
-        let label = current
-            .map(|provider| provider.label())
-            .unwrap_or(conduit::i18n::text_static(
-                "generation.follow_current_session",
-            ));
-        let trigger = settings_dropdown("git-provider-trigger")
+    pub(super) fn git_model_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
+        self.generation_model_picker(GenerationKind::Git, view, disabled)
+    }
+
+    fn generation_model_picker(
+        &self,
+        kind: GenerationKind,
+        view: Entity<Self>,
+        disabled: bool,
+    ) -> AnyElement {
+        let (default_label, allow_default) = self.generation_model_defaults(kind);
+        let (provider, _, _) = self.generation_selection(kind, self.selected_session);
+        let selected = self.generation_settings(kind).2;
+        let catalog = self.generation_catalog(kind);
+        let label = selected
+            .as_deref()
+            .map(|id| catalog.label(id))
+            .unwrap_or_else(|| default_label.to_string());
+        let scope = match kind {
+            GenerationKind::Naming => "naming-model",
+            GenerationKind::Git => "git-model",
+        };
+        settings_choice(SharedString::from(format!("{scope}-trigger")))
             .w(ui_text_size(192.))
+            .tooltip(label.clone())
             .label(label)
             .disabled(disabled)
-            .when(!disabled, |button| button.cursor_pointer())
-            .accessibility_label(conduit::i18n::text_static(
-                "model_picker.select_generation_cli",
-            ));
-        Popover::new("git-provider-popover")
-            .anchor(Anchor::BottomRight)
-            .offset(px(6.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex().w(px(220.)).gap(px(1.));
-                let options: [(Option<Provider>, &str); 6] = [
-                    (
-                        None,
-                        conduit::i18n::text_static("generation.follow_current_session"),
-                    ),
-                    (Some(Provider::Claude), Provider::Claude.label()),
-                    (Some(Provider::Codex), Provider::Codex.label()),
-                    (Some(Provider::OpenCode), Provider::OpenCode.label()),
-                    (Some(Provider::Qoder), Provider::Qoder.label()),
-                    (Some(Provider::Gemini), Provider::Gemini.label()),
-                ];
-                for (index, (option, name)) in options.into_iter().enumerate() {
-                    let view = view.clone();
-                    let popover = popover.clone();
-                    let active = current == option;
-                    list = list.child(
-                        Button::new(("git-provider-option", index))
-                            .ghost()
-                            .h(px(32.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .when(active, |button| button.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    if !this.writable || this.closing {
-                                        return;
-                                    }
-                                    this.store.git.generation_provider = option;
-                                    this.store.git.generation_channel = None;
-                                    this.store.git.generation_model = None;
-                                    this.persist();
-                                    cx.notify();
-                                });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                }
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .when_some(option, |row, provider| {
-                                        row.child(provider_icon(provider))
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(ui_text_size(12.))
-                                            .text_color(rgb(if active {
-                                                palette().text
-                                            } else {
-                                                palette().muted
-                                            }))
-                                            .child(name),
-                                    )
-                                    .when(active, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Check)
-                                                .small()
-                                                .text_color(rgb(palette().muted)),
-                                        )
-                                    }),
-                            ),
-                    );
-                }
-                list
-            })
-            .into_any_element()
-    }
-
-    /// Settings picker for the model used to generate commit messages.
-    pub(super) fn git_model_picker(&self, view: Entity<Self>, disabled: bool) -> AnyElement {
-        let (default_label, allow_default) = self.generation_model_defaults(GenerationKind::Git);
-        let provider = self
-            .store
-            .git
-            .generation_provider
-            .or_else(|| {
-                self.selected_session
-                    .and_then(|id| self.session(id))
-                    .map(|session| session.provider)
-            })
-            .unwrap_or(self.new_session_provider);
-        let merged = self.generation_catalog(GenerationKind::Git);
-        let selected_model = self.store.git.generation_model.clone();
-        let trigger_label = selected_model
-            .as_deref()
-            .map(|id| merged.label(id))
-            .unwrap_or_else(|| default_label.to_string());
-        let models = merged.models;
-        let provider_label = provider.label();
-        let trigger = settings_dropdown("git-model-trigger")
-            .w(ui_text_size(192.))
-            .tooltip(trigger_label.clone())
-            .label(trigger_label)
-            .disabled(disabled)
-            .when(!disabled, |button| button.cursor_pointer())
-            .accessibility_label(conduit::i18n::text_static(
-                "model_picker.select_generation_model",
-            ));
-        Popover::new("git-model-popover")
-            .anchor(Anchor::BottomRight)
-            .offset(px(8.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex()
-                    .id("git-model-list")
-                    .w(px(320.))
-                    .gap(px(1.))
-                    .max_h(px(320.))
-                    .overflow_y_scroll();
-                let options: Vec<(Option<String>, String, String)> = allow_default
+            .menu_width(px(320.))
+            .search_placeholder(conduit::i18n::text_static(
+                "model_picker.search_model_names_or_ids",
+            ))
+            .accessibility_label(conduit::i18n::text_static(match kind {
+                GenerationKind::Naming => "model_picker.select_naming_model",
+                GenerationKind::Git => "model_picker.select_generation_model",
+            }))
+            .choices(move |mut list, _, _| {
+                let options = allow_default
                     .then(|| (None, default_label.to_string(), String::new()))
                     .into_iter()
-                    .chain(models.iter().map(|model| {
-                        (
-                            Some(model.id.clone()),
-                            model.label.clone(),
-                            model.note.clone(),
-                        )
-                    }))
-                    .collect();
-                for (index, (id, label, note)) in options.into_iter().enumerate() {
+                    .chain(
+                        catalog
+                            .models
+                            .into_iter()
+                            .map(|model| (Some(model.id), model.label, model.note)),
+                    );
+                for (id, title, note) in options {
                     let view = view.clone();
-                    let popover = popover.clone();
-                    let selected = selected_model == id;
-                    let mark = model_mark(provider, id.as_deref());
-                    list = list.child(
-                        Button::new(("git-model-option", index))
-                            .ghost()
-                            .h(px(38.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .accessibility_label(conduit::i18n::format(
-                                "model_picker.model",
-                                &[("label", label.to_string())],
-                            ))
-                            .when(selected, |button| button.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                view.update(cx, |this, cx| {
-                                    if !this.writable || this.closing {
-                                        return;
-                                    }
-                                    this.set_generation_model(GenerationKind::Git, id);
-                                    this.persist();
-                                    cx.notify();
-                                });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                }
-                            })
-                            .child(
+                    let mark_id = id.clone();
+                    let row_title = title.clone();
+                    let row_note = note.clone();
+                    list = list.item(
+                        ChoiceItem::new(title)
+                            .value(format!("{id:?}"))
+                            .checked(selected == id)
+                            .description(note)
+                            .render(move |_, _| {
                                 h_flex()
-                                    .w_full()
                                     .gap_2()
                                     .items_center()
-                                    .child(mark)
+                                    .min_w_0()
+                                    .child(model_mark(provider, mark_id.as_deref()))
                                     .child(
                                         v_flex()
-                                            .flex_1()
                                             .min_w_0()
-                                            .gap(px(1.))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(ui_text_size(12.))
-                                                    .text_color(rgb(if selected {
-                                                        palette().text
-                                                    } else {
-                                                        palette().muted
-                                                    }))
-                                                    .child(label),
-                                            )
-                                            .when(!note.is_empty(), |column| {
-                                                column.child(
+                                            .child(div().truncate().child(row_title.clone()))
+                                            .when(!row_note.is_empty(), |row| {
+                                                row.child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(ui_text_size(12.))
-                                                        .text_color(rgb(palette().faint))
-                                                        .child(note),
+                                                        .text_size(ui_text_size(11.))
+                                                        .text_color(rgb(palette().muted))
+                                                        .child(row_note.clone()),
                                                 )
                                             }),
                                     )
-                                    .when(selected, |row| {
-                                        row.child(
-                                            Icon::new(IconName::Check)
-                                                .small()
-                                                .text_color(rgb(palette().muted)),
-                                        )
-                                    }),
-                            ),
+                                    .into_any_element()
+                            })
+                            .on_select(move |_, cx| {
+                                view.update(cx, |app, cx| {
+                                    if !app.writable || app.closing {
+                                        return;
+                                    }
+                                    app.set_generation_model(kind, id.clone());
+                                    app.persist();
+                                    cx.notify();
+                                });
+                            }),
                     );
                 }
-                list = list.child(
-                    div()
-                        .px_2()
-                        .pt_1()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().faint))
-                        .child(conduit::i18n::format(
-                            "model_picker.models",
-                            &[
-                                ("provider_label", provider_label.to_string()),
-                                ("arg0", format!("{}", models.len())),
-                            ],
-                        )),
-                );
                 list
             })
             .into_any_element()

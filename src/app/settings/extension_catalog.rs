@@ -496,10 +496,10 @@ impl ConduitApp {
                         .gap_2()
                         .flex_wrap()
                         .child(
-                            settings_dropdown("catalog-source")
+                            settings_choice("catalog-source")
                                 .min_w(ui_text_size(32.))
                                 .label(state.source.label())
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .choices(move |mut menu, _, _| {
                                     let sources = if index == 1 {
                                         vec![Source::McpRegistry]
                                     } else {
@@ -508,8 +508,8 @@ impl ConduitApp {
                                     for source in sources {
                                         let view = source_view.clone();
                                         menu =
-                                            menu.item(PopupMenuItem::new(source.label()).on_click(
-                                                move |_, window, cx| {
+                                            menu.item(ChoiceItem::new(source.label()).on_select(
+                                                move |window, cx| {
                                                     view.update(cx, |app, cx| {
                                                         let state =
                                                             &mut app.extensions_ui.discovery[index];
@@ -540,27 +540,34 @@ impl ConduitApp {
                                 }),
                         )
                         .child(
-                            settings_dropdown("catalog-scope")
+                            settings_choice("catalog-scope")
                                 .debug_selector(|| "catalog-scope".into())
                                 .min_w(ui_text_size(32.))
                                 .max_w(px(280.))
                                 .accessibility_label(scope.clone())
                                 .tooltip(scope.clone())
-                                .child(div().min_w_0().truncate().child(scope))
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .label(scope)
+                                .choices(move |mut menu, _, cx| {
                                     for (path, name) in &choices {
                                         let path = path.clone();
                                         let view = scope_view.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                                move |_, window, cx| {
+                                        menu = menu.item(
+                                            ChoiceItem::new(name.clone())
+                                                .value(format!("{path:?}"))
+                                                .checked(
+                                                    path == scope_view
+                                                        .read(cx)
+                                                        .extensions_ui
+                                                        .workspace,
+                                                )
+                                                .on_select(move |window, cx| {
                                                     view.update(cx, |app, cx| {
                                                         app.extensions_ui.workspace = path.clone();
                                                         app.ensure_extensions(window, cx, false);
                                                         cx.notify();
                                                     });
-                                                },
-                                            ));
+                                                }),
+                                        );
                                     }
                                     menu
                                 }),

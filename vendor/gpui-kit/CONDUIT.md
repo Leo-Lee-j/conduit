@@ -12,6 +12,14 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/base/src/combobox.rs` and `crates/component/src/combobox.rs`: forward
+  accessible names and committed selection values to the native control, and
+  allow a stable component ID when migrating single-value selectors from Select.
+  Selection changes compare values across filtered rows; reselecting the current
+  single value closes the popup without emitting a spurious Change.
+  Reopening clears the prior search and restores the cursor by committed value;
+  programmatic selection also updates the cursor after catalog replacement.
+
 - `crates/component/src/window_ext.rs`: exposes the active dialog count so a
   settings dialog can distinguish itself from a nested editor or confirmation.
 - `crates/component/src/dialog/dialog.rs`: centers dialogs by default and fades

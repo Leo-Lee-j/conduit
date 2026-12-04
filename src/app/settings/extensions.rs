@@ -481,7 +481,7 @@ impl ConduitApp {
             .unwrap_or_else(|| conduit::i18n::text_static("settings.extensions.global").into());
         let scope_view = view.clone();
         controls = controls.child(
-            settings_dropdown("extensions-scope")
+            settings_choice("extensions-scope")
                 .debug_selector(|| "extensions-scope".into())
                 .when_some(self.extensions_ui.workspace.as_ref(), |button, path| {
                     button.tooltip(display_path(path))
@@ -491,24 +491,27 @@ impl ConduitApp {
                     &[("current", current.to_string())],
                 ))
                 .max_w(px(240.))
-                .child(div().truncate().child(conduit::i18n::format(
+                .label(conduit::i18n::format(
                     "settings.extensions.scope",
                     &[("current", current.to_string())],
-                )))
-                .dropdown_menu(move |mut menu, _, _| {
+                ))
+                .choices(move |mut menu, _, cx| {
                     for (path, name) in &choices {
                         let path = path.clone();
                         let view = scope_view.clone();
-                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                            move |_, window, cx| {
-                                view.update(cx, |app, cx| {
-                                    app.extensions_ui.workspace = path.clone();
-                                    app.extensions_ui.feedback = None;
-                                    app.ensure_extensions(window, cx, false);
-                                    cx.notify();
-                                });
-                            },
-                        ));
+                        menu = menu.item(
+                            ChoiceItem::new(name.clone())
+                                .value(format!("{path:?}"))
+                                .checked(path == scope_view.read(cx).extensions_ui.workspace)
+                                .on_select(move |window, cx| {
+                                    view.update(cx, |app, cx| {
+                                        app.extensions_ui.workspace = path.clone();
+                                        app.extensions_ui.feedback = None;
+                                        app.ensure_extensions(window, cx, false);
+                                        cx.notify();
+                                    });
+                                }),
+                        );
                     }
                     menu
                 }),
@@ -631,14 +634,14 @@ impl ConduitApp {
         let toolbar = controls
             .when(!narrow, |row| row.child(search()))
             .child(
-                settings_dropdown("extensions-filter-trigger")
+                settings_choice("extensions-filter-trigger")
                     .debug_selector(|| "extensions-filter-trigger".into())
                     .label(filter.label())
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for option in Filter::ALL {
                             let view = filter_view.clone();
-                            menu = menu.item(PopupMenuItem::new(option.label()).on_click(
-                                move |_, _, cx| {
+                            menu = menu.item(ChoiceItem::new(option.label()).on_select(
+                                move |_, cx| {
                                     view.update(cx, |app, cx| {
                                         app.extensions_ui.filters[selected] = option;
                                         app.extensions_ui.lists = new_lists();

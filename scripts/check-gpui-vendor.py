@@ -9,6 +9,8 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "vendor" / "gpui-kit"
 PATCHED = {
+    "crates/base/src/combobox.rs",
+    "crates/component/src/combobox.rs",
     "crates/base/src/root.rs",
     "crates/base/src/accordion.rs",
     "crates/base/src/text/style.rs",

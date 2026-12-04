@@ -249,7 +249,7 @@ impl ConduitApp {
                     (&self.dark_theme_select, &self.store.ui.dark_theme),
                 ] {
                     select.update(cx, |state, cx| {
-                        state.set_selected_value(&SharedString::from(name.clone()), window, cx)
+                        state.set_selected_values(&[SharedString::from(name.clone())], window, cx)
                     });
                 }
                 self.apply_appearance(window, cx);
@@ -382,22 +382,22 @@ impl ConduitApp {
             .border_b_1()
             .border_color(rgb(palette().border))
             .child(
-                settings_dropdown("appearance-group-filter")
+                settings_choice("appearance-group-filter")
                     .label(self.settings_ui.appearance_group.map_or(
                         conduit::i18n::text_static("settings.appearance.all_groups"),
                         AppearanceGroup::label,
                     ))
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for group in
                             std::iter::once(None).chain(AppearanceGroup::ALL.into_iter().map(Some))
                         {
                             let view = groups.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(group.map_or(
+                                ChoiceItem::new(group.map_or(
                                     conduit::i18n::text_static("settings.appearance.all_groups"),
                                     AppearanceGroup::label,
                                 ))
-                                .on_click(move |_, _, cx| {
+                                .on_select(move |_, cx| {
                                     view.update(cx, |app, cx| {
                                         app.settings_ui.appearance_group = group;
                                         app.settings_ui.group = None;

@@ -668,17 +668,17 @@ impl GitDiffDialog {
                                 })),
                         )
                         .child(
-                            Button::new(("review-status", id))
+                            ChoicePicker::new(("review-status", id))
                                 .label(comment.status.label())
                                 .small()
                                 .ghost()
                                 .disabled(!writable)
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .choices(move |mut menu, _, _| {
                                     for status in Status::ALL {
                                         let owner = owner.clone();
                                         menu =
-                                            menu.item(PopupMenuItem::new(status.label()).on_click(
-                                                move |_, _, cx| {
+                                            menu.item(ChoiceItem::new(status.label()).on_select(
+                                                move |_, cx| {
                                                     let _ = owner.update(cx, |this, cx| {
                                                         this.set_review_status(id, status, cx)
                                                     });

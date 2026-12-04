@@ -80,17 +80,17 @@ impl ConduitApp {
             .unwrap_or_else(|| "English".into());
         let language_field = SettingField::render(move |_, _, _| {
             let view = language_view.clone();
-            settings_dropdown("application-language")
+            settings_choice("application-language")
                 .debug_selector(|| "application-language".into())
                 .w(ui_text_size(192.))
                 .label(language_label.clone())
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for entry in conduit::i18n::languages() {
                         let view = view.clone();
                         let locale = conduit::i18n::Locale::from(entry.id.clone());
-                        menu = menu.item(PopupMenuItem::new(entry.name.clone()).on_click(
-                            move |_, window, cx| {
+                        menu = menu.item(ChoiceItem::new(entry.name.clone()).on_select(
+                            move |window, cx| {
                                 view.update(cx, |app, cx| {
                                     app.select_language(locale.clone(), window, cx)
                                 });
@@ -382,7 +382,7 @@ impl ConduitApp {
         let tag_increment = self.store.git.tag_increment;
         let tag_strategy = SettingField::render(move |_, _, _| {
             let app = tag_settings_view.clone();
-            settings_dropdown("git-tag-strategy")
+            settings_choice("git-tag-strategy")
                 .w(ui_text_size(104.))
                 .label(match tag_increment {
                     crate::store::TagIncrement::Patch => "Patch +1",
@@ -390,7 +390,7 @@ impl ConduitApp {
                     crate::store::TagIncrement::Major => "Major +1",
                 })
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for (strategy, label) in [
                         (crate::store::TagIncrement::Patch, "Patch +1"),
                         (crate::store::TagIncrement::Minor, "Minor +1"),
@@ -398,9 +398,9 @@ impl ConduitApp {
                     ] {
                         let app = app.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(label)
+                            ChoiceItem::new(label)
                                 .checked(strategy == tag_increment)
-                                .on_click(move |_, _, cx| {
+                                .on_select(move |_, cx| {
                                     app.update(cx, |this, cx| {
                                         if this.writable && !this.closing {
                                             this.store.git.tag_increment = strategy;

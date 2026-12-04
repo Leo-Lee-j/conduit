@@ -184,7 +184,7 @@ impl ConduitApp {
             conduit::i18n::source(section),
             conduit::i18n::source(title)
         );
-        settings_dropdown("settings-category-selector")
+        settings_choice("settings-category-selector")
             .debug_selector(|| "settings-category-selector".into())
             .accessibility_label(conduit::i18n::text_static(
                 "settings.workspace.choose_category",
@@ -192,7 +192,7 @@ impl ConduitApp {
             .w_full()
             .min_w_0()
             .label(label)
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for index in PAGE_ORDER {
                     let select = view.clone();
                     let (section, title, _) = PAGES[index];
@@ -201,7 +201,7 @@ impl ConduitApp {
                         conduit::i18n::source(section),
                         conduit::i18n::source(title)
                     );
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    menu = menu.item(ChoiceItem::new(label).on_select(move |window, cx| {
                         select.update(cx, |app, cx| app.select_settings_page(index, window, cx));
                     }));
                 }

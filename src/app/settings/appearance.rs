@@ -195,7 +195,7 @@ fn theme_select_field(
             .max_w(relative(1.))
             .min_w_0()
             .child(
-                Select::new(select)
+                Combobox::new(select)
                     .settings_control()
                     .w_full()
                     .menu_width(px(280.))
@@ -266,7 +266,7 @@ fn font_select_item(view: Entity<ConduitApp>, target: FontTarget, disabled: bool
                     .max_w(relative(1.))
                     .min_w_0()
                     .child(
-                        Select::new(select)
+                        Combobox::new(select)
                             .settings_control()
                             .w_full()
                             .menu_width(px(260.))
@@ -557,7 +557,7 @@ impl ConduitApp {
         self.store.ui.ui_font_family = None;
         self.store.ui.ui_font_size = DEFAULT_UI_FONT_SIZE;
         self.ui_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.apply_ui_font(cx);
         self.persist();
@@ -577,7 +577,7 @@ impl ConduitApp {
         self.store.ui.chat_font_size = defaults.chat_font_size;
         self.store.ui.chat_line_height = defaults.chat_line_height;
         self.chat_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.persist();
         cx.notify();
@@ -598,7 +598,7 @@ impl ConduitApp {
         self.store.ui.code_syntax_highlight = defaults.code_syntax_highlight;
         self.store.ui.code_line_numbers = defaults.code_line_numbers;
         self.code_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.apply_code_font(cx);
         self.persist();

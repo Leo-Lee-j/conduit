@@ -70,7 +70,7 @@ impl ConduitApp {
             let view = view.clone();
             let policy = &view.read(cx).store.ui.auto_archive;
             let selected = policy.after;
-            settings_dropdown("session-auto-archive-days")
+            settings_choice("session-auto-archive-days")
                 .debug_selector(|| "session-auto-archive-days".into())
                 .w(ui_text_size(224.))
                 .label(selected.label())
@@ -78,13 +78,13 @@ impl ConduitApp {
                     "settings.sessions.auto_archive_after",
                 ))
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for after in crate::store::AutoArchiveDays::ALL {
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(after.label())
+                            ChoiceItem::new(after.label())
                                 .checked(after == selected)
-                                .on_click(move |_, _, cx| {
+                                .on_select(move |_, cx| {
                                     view.update(cx, |app, cx| app.set_auto_archive_days(after, cx));
                                 }),
                         );
@@ -160,11 +160,11 @@ impl ConduitApp {
         let permission = self.store.ui.default_session_permission;
         let permission_field = SettingField::render(move |_, _, _| {
             let view = permission_view.clone();
-            settings_dropdown("default-session-permission")
+            settings_choice("default-session-permission")
                 .w(ui_text_size(224.))
                 .label(permission.label())
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for option in [
                         PermissionLevel::ReadOnly,
                         PermissionLevel::WorkspaceWrite,
@@ -172,21 +172,25 @@ impl ConduitApp {
                     ] {
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                Self::permission_option_content(option, option == permission)
-                                    .w(px(220.))
-                            })
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |app, cx| {
-                                    if !app.writable || app.closing {
-                                        return;
-                                    }
-                                    app.store.ui.default_session_permission = option;
-                                    app.pending_permission = option;
-                                    app.persist();
-                                    cx.notify();
-                                });
-                            }),
+                            ChoiceItem::new(option.label())
+                                .checked(option == permission)
+                                .description(option.description())
+                                .render(move |_, _| {
+                                    Self::permission_option_content(option, false)
+                                        .w(px(220.))
+                                        .into_any_element()
+                                })
+                                .on_select(move |_, cx| {
+                                    view.update(cx, |app, cx| {
+                                        if !app.writable || app.closing {
+                                            return;
+                                        }
+                                        app.store.ui.default_session_permission = option;
+                                        app.pending_permission = option;
+                                        app.persist();
+                                        cx.notify();
+                                    });
+                                }),
                         );
                     }
                     menu

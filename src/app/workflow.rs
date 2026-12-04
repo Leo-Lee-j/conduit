@@ -830,15 +830,15 @@ impl WorkflowPanel {
                     .gap_1()
                     .flex_wrap()
                     .child(
-                        Button::new(("task-status", id))
+                        ChoicePicker::new(("task-status", id))
                             .small()
                             .label(task.status.label())
                             .disabled(!writable || task.archived)
-                            .dropdown_menu(move |mut menu, _, _| {
+                            .choices(move |mut menu, _, _| {
                                 for status in TaskStatus::ALL {
                                     let owner = owner.clone();
-                                    menu = menu.item(PopupMenuItem::new(status.label()).on_click(
-                                        move |_, _, cx| {
+                                    menu = menu.item(ChoiceItem::new(status.label()).on_select(
+                                        move |_, cx| {
                                             let _ = owner.update(cx, |this, cx| {
                                                 this.update_task(id, |t| t.set_status(status), cx)
                                             });

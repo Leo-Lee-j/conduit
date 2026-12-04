@@ -112,7 +112,7 @@ fn grouped(choices: &[ProviderChoice]) -> ProviderItems {
 }
 
 struct PickerState {
-    select: Entity<SelectState<ProviderItems>>,
+    select: Entity<ComboboxState<ProviderItems>>,
     choices: Vec<ProviderChoice>,
     _subscription: Subscription,
 }
@@ -127,10 +127,15 @@ impl PickerState {
     ) -> Self {
         let items = grouped(&choices);
         let index = selected.and_then(|id| items.position(id));
-        let select = cx.new(|cx| SelectState::new(items, index, window, cx).searchable(true));
+        let select = cx.new(|cx| {
+            ComboboxState::new(items, index.into_iter().collect(), window, cx).searchable(true)
+        });
         let app = app.downgrade();
         let subscription = cx.subscribe(&select, move |_, _, event, cx| {
-            let SelectEvent::Confirm(Some(id)) = event else {
+            let ComboboxEvent::Change(values) = event else {
+                return;
+            };
+            let Some(id) = values.first() else {
                 return;
             };
             let _ = app.update(cx, |app, cx| {
@@ -205,21 +210,18 @@ impl RenderOnce for ProviderPicker {
                 .as_ref()
                 .filter(|id| self.choices.iter().any(|choice| &choice.id == *id));
             let changed = state.choices != self.choices;
-            if changed || state.select.read(cx).selected_value() != selected {
+            if changed || state.select.read(cx).selected_value().as_ref() != selected {
                 state.select.update(cx, |select, cx| {
                     if changed {
                         select.set_items(grouped(&self.choices), window, cx);
                     }
                     // Rebase both the query and cursor when the catalog changes,
                     // including when there is no longer a selected provider.
-                    select.set_selected_value(
-                        self.selected.as_ref().unwrap_or(&String::new()),
+                    select.set_selected_values(
+                        &selected.cloned().into_iter().collect::<Vec<_>>(),
                         window,
                         cx,
                     );
-                    if selected.is_none() {
-                        select.set_selected_index(None, window, cx);
-                    }
                 });
                 state.choices = self.choices;
             }
@@ -229,7 +231,7 @@ impl RenderOnce for ProviderPicker {
             .debug_selector(|| "encourager-provider".into())
             .w_full()
             .child(
-                Select::new(&select)
+                Combobox::new(&select)
                     .id("encourager-provider-select")
                     .settings_control()
                     .w_full()

@@ -128,7 +128,7 @@ impl SettingsContent {
 
 mod controls;
 pub(in crate::app) use controls::{
-    SettingsControl, settings_dropdown, settings_input, settings_textarea,
+    SettingsControl, settings_choice, settings_input, settings_textarea,
 };
 
 fn settings_controls(

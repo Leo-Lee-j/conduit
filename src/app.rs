@@ -31,6 +31,7 @@ use gpui_kit::{
         button::*,
         clipboard::Clipboard,
         color_picker::{ColorPickerEvent, ColorPickerState},
+        combobox::{Combobox, ComboboxEvent, ComboboxState},
         diff::{
             Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode,
             DiffState,
@@ -41,7 +42,6 @@ use gpui_kit::{
         popover::Popover,
         scroll::ScrollableElement,
         searchable_list::{SearchableListItem, SearchableVec},
-        select::{Select, SelectEvent, SelectState},
         spinner::Spinner,
         tab::{Tab, TabBar},
         text::{TextView, TextViewStyle},
@@ -63,6 +63,7 @@ use std::{
 mod automation;
 mod background;
 mod chat;
+mod choice_picker;
 mod code_highlight;
 mod commands;
 mod components;
@@ -128,6 +129,7 @@ mod usage;
 mod user_input;
 mod workflow;
 
+use choice_picker::{ChoiceItem, ChoicePicker};
 use components::*;
 use composer::*;
 #[cfg(test)]
@@ -249,11 +251,11 @@ pub struct ConduitApp {
     ccs: CcsCatalog,
     git_prompt_input: Entity<TextareaState>,
     /// Font pickers rebuilt from installed families when the app starts.
-    ui_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    chat_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    code_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    light_theme_select: Entity<SelectState<SearchableVec<ThemeChoice>>>,
-    dark_theme_select: Entity<SelectState<SearchableVec<ThemeChoice>>>,
+    ui_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    chat_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    code_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    light_theme_select: Entity<ComboboxState<SearchableVec<ThemeChoice>>>,
+    dark_theme_select: Entity<ComboboxState<SearchableVec<ThemeChoice>>>,
     /// The theme's original UI family, also the independent chat default.
     default_ui_font: SharedString,
     /// The theme's platform monospace family, restored when no code font is set.
@@ -513,9 +515,9 @@ impl ConduitApp {
                 .position(|theme| theme.name.as_ref() == name)
                 .unwrap_or(0);
             cx.new(|cx| {
-                SelectState::new(
+                ComboboxState::new(
                     SearchableVec::new(choices),
-                    Some(IndexPath::new(index)),
+                    vec![IndexPath::new(index)],
                     window,
                     cx,
                 )
@@ -537,8 +539,10 @@ impl ConduitApp {
         let light_theme_subscription = cx.subscribe_in(
             &light_theme_select,
             window,
-            |this, _, event: &SelectEvent<SearchableVec<ThemeChoice>>, window, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
+            |this, _, event: &ComboboxEvent<SearchableVec<ThemeChoice>>, window, cx| {
+                if let ComboboxEvent::Change(values) = event
+                    && let Some(name) = values.first()
+                {
                     this.select_theme(gpui_kit::component::ThemeMode::Light, name, window, cx);
                 }
             },
@@ -546,40 +550,42 @@ impl ConduitApp {
         let dark_theme_subscription = cx.subscribe_in(
             &dark_theme_select,
             window,
-            |this, _, event: &SelectEvent<SearchableVec<ThemeChoice>>, window, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
+            |this, _, event: &ComboboxEvent<SearchableVec<ThemeChoice>>, window, cx| {
+                if let ComboboxEvent::Change(values) = event
+                    && let Some(name) = values.first()
+                {
                     this.select_theme(gpui_kit::component::ThemeMode::Dark, name, window, cx);
                 }
             },
         );
         let ui_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_interface",
                 ))),
-                Some(IndexPath::new(ui_font_index)),
+                vec![IndexPath::new(ui_font_index)],
                 window,
                 cx,
             )
             .searchable(true)
         });
         let chat_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_body",
                 ))),
-                Some(IndexPath::new(chat_font_index)),
+                vec![IndexPath::new(chat_font_index)],
                 window,
                 cx,
             )
             .searchable(true)
         });
         let code_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_monospace",
                 ))),
-                Some(IndexPath::new(code_font_index)),
+                vec![IndexPath::new(code_font_index)],
                 window,
                 cx,
             )
@@ -587,11 +593,14 @@ impl ConduitApp {
         });
         let workspace_color_picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let ui_font_subscription =
-            cx.subscribe(&ui_font_select, |this, _, event: &SelectEvent<_>, cx| {
+            cx.subscribe(&ui_font_select, |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.ui_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
@@ -600,25 +609,34 @@ impl ConduitApp {
                 this.persist();
                 cx.notify();
             });
-        let chat_font_subscription =
-            cx.subscribe(&chat_font_select, |this, _, event: &SelectEvent<_>, cx| {
+        let chat_font_subscription = cx.subscribe(
+            &chat_font_select,
+            |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.chat_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
                     .map(|family| family.to_string());
                 this.persist();
                 cx.notify();
-            });
-        let code_font_subscription =
-            cx.subscribe(&code_font_select, |this, _, event: &SelectEvent<_>, cx| {
+            },
+        );
+        let code_font_subscription = cx.subscribe(
+            &code_font_select,
+            |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.code_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
@@ -626,7 +644,8 @@ impl ConduitApp {
                 this.apply_code_font(cx);
                 this.persist();
                 cx.notify();
-            });
+            },
+        );
         let workspace_color_subscription = cx.subscribe(
             &workspace_color_picker,
             |this, _, event: &ColorPickerEvent, cx| {

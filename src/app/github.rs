@@ -471,7 +471,7 @@ impl Render for PullRequestPanel {
                 )
                 .child({
                     let panel = cx.weak_entity();
-                    Button::new("forge-provider")
+                    ChoicePicker::new("forge-provider")
                         .small()
                         .ghost()
                         .label(
@@ -481,20 +481,18 @@ impl Render for PullRequestPanel {
                         )
                         .tooltip(label("forge.select_hint"))
                         .disabled(self.loading || !writable)
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for (name, provider) in [
                                 (label("forge.auto"), None),
                                 ("GitHub", Some(crate::github::forge::Forge::Github)),
                                 ("GitLab", Some(crate::github::forge::Forge::Gitlab)),
                             ] {
                                 let panel = panel.clone();
-                                menu = menu.item(PopupMenuItem::new(name).on_click(
-                                    move |_, _, cx| {
-                                        let _ = panel.update(cx, |this, cx| {
-                                            this.reload_with_provider(Some(provider), cx);
-                                        });
-                                    },
-                                ));
+                                menu = menu.item(ChoiceItem::new(name).on_select(move |_, cx| {
+                                    let _ = panel.update(cx, |this, cx| {
+                                        this.reload_with_provider(Some(provider), cx);
+                                    });
+                                }));
                             }
                             menu
                         })

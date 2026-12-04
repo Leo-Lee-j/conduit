@@ -2966,46 +2966,41 @@ impl ConduitApp {
             .iter()
             .map(|w| (w.path.clone(), w.name()))
             .collect();
-        Button::new(id)
+        ChoicePicker::new(id)
             .debug_selector(move || id.into())
             .ghost()
             .small()
             .w_full()
             .min_w_0()
             .accessibility_label(name.clone())
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(Icon::new(IconName::ChevronDown).small().flex_shrink_0()),
-            )
+            .label(name)
             .tooltip(display_path(&root))
             .cursor_pointer()
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for (path, name) in &choices {
                     let path = path.clone();
                     let app = app.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                        move |_, window, cx| {
-                            app.update(cx, |this, cx| {
-                                if let Some(i) =
-                                    this.store.workspaces.iter().position(|w| w.path == path)
-                                {
-                                    let session = this.workspace_chat_for_navigation(i);
-                                    let navigation = this.plugins.selected().clone();
-                                    if let Some(id) = session {
-                                        this.select_document(DocumentTab::Chat(id), window, cx);
-                                    } else {
-                                        this.switch(i, None, window, cx);
+                    menu = menu.item(
+                        ChoiceItem::new(name.clone())
+                            .value(display_path(&path))
+                            .checked(path == root)
+                            .on_select(move |window, cx| {
+                                app.update(cx, |this, cx| {
+                                    if let Some(i) =
+                                        this.store.workspaces.iter().position(|w| w.path == path)
+                                    {
+                                        let session = this.workspace_chat_for_navigation(i);
+                                        let navigation = this.plugins.selected().clone();
+                                        if let Some(id) = session {
+                                            this.select_document(DocumentTab::Chat(id), window, cx);
+                                        } else {
+                                            this.switch(i, None, window, cx);
+                                        }
+                                        this.open_navigation(&navigation, cx);
                                     }
-                                    this.open_navigation(&navigation, cx);
-                                }
-                            });
-                        },
-                    ));
+                                });
+                            }),
+                    );
                 }
                 menu
             })
@@ -4802,13 +4797,13 @@ mod git_navigation_tests {
         });
         draw(cx);
         click(cx, "git-tag-list");
-        assert!(cx.update(|window, _| {
-            !window
-                .find_all_by_label("v1.0.0  ·  本地 · 未查询远程")
-                .is_empty()
-        }));
-        cx.simulate_keystrokes("escape");
-        draw(cx);
+        click(cx, "git-tag-option-v1.0.0");
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.git.drafts[&repo.0].tag.read(cx).value(), "v1.0.0");
+            assert_eq!(app.git.local_tags[&repo.0], vec!["v1.0.0"]);
+            assert!(app.git.operation.is_none());
+        });
         click(cx, "git-tag-refresh-remote");
         wait_git(cx, &app);
         cx.update(|_, cx| {

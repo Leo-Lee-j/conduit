@@ -454,20 +454,20 @@ impl ConduitApp {
             .unwrap_or_else(|| conduit::i18n::text("encourager.no_model"));
         let model_view = view.clone();
         let current_model = settings.model.clone();
-        let model_picker = settings_dropdown("encourager-model")
+        let model_picker = settings_choice("encourager-model")
             .debug_selector(|| "encourager-model".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.model"))
             .label(model_label)
             .disabled(disabled || model_choices.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for model in &model_choices {
                     let model = model.clone();
                     let view = model_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(model.clone())
+                        ChoiceItem::new(model.clone())
                             .checked(current_model.as_ref() == Some(&model))
-                            .on_click(move |_, _, cx| {
+                            .on_select(move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;
@@ -485,18 +485,18 @@ impl ConduitApp {
 
         let persona_label = conduit::i18n::text_static(settings.persona.label());
         let persona_view = view.clone();
-        let persona_picker = settings_dropdown("encourager-persona-setting")
+        let persona_picker = settings_choice("encourager-persona-setting")
             .debug_selector(|| "encourager-persona-setting".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.persona"))
             .label(persona_label)
             .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for persona in EncouragerPersona::ALL {
                     let view = persona_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(conduit::i18n::text_static(persona.label())).on_click(
-                            move |_, _, cx| {
+                        ChoiceItem::new(conduit::i18n::text_static(persona.label())).on_select(
+                            move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;
@@ -515,18 +515,18 @@ impl ConduitApp {
 
         let verbosity_label = conduit::i18n::text_static(settings.verbosity.label());
         let verbosity_view = view.clone();
-        let verbosity_picker = settings_dropdown("encourager-verbosity")
+        let verbosity_picker = settings_choice("encourager-verbosity")
             .debug_selector(|| "encourager-verbosity".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.verbosity"))
             .label(verbosity_label)
             .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for verbosity in EncouragerVerbosity::ALL {
                     let view = verbosity_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(conduit::i18n::text_static(verbosity.label())).on_click(
-                            move |_, _, cx| {
+                        ChoiceItem::new(conduit::i18n::text_static(verbosity.label())).on_select(
+                            move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;

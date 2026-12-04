@@ -101,21 +101,22 @@ impl ConduitApp {
             let channels = channels.clone();
             let display_channel = display_channel.clone();
             let view = route_view.clone();
-            settings_dropdown(("default-channel", engine as usize))
+            settings_choice(("default-channel", engine as usize))
                 .debug_selector(move || format!("default-channel-{}", engine as usize))
                 .w(rems(14.))
                 .max_w_full()
                 .label(label.clone())
                 .tooltip(label.clone())
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for (channel, label) in &channels {
                         let channel = channel.clone();
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(label.clone())
+                            ChoiceItem::new(label.clone())
+                                .value(format!("{channel:?}"))
                                 .checked(channel == display_channel)
-                                .on_click(move |_, window, cx| {
+                                .on_select(move |window, cx| {
                                     view.update(cx, |app, cx| {
                                         app.set_default_channel(
                                             engine,

@@ -47,7 +47,7 @@ impl SearchableListItem for ModelChoice {
 }
 
 struct PickerState {
-    select: Entity<SelectState<SearchableVec<ModelChoice>>>,
+    select: Entity<ComboboxState<SearchableVec<ModelChoice>>>,
     choices: Vec<ModelChoice>,
     _subscription: Subscription,
 }
@@ -56,12 +56,17 @@ impl PickerState {
     fn new(picker: &DefaultModelPicker, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let items = SearchableVec::new(picker.choices.clone());
         let index = items.position(&picker.selected);
-        let select = cx.new(|cx| SelectState::new(items, index, window, cx).searchable(true));
+        let select = cx.new(|cx| {
+            ComboboxState::new(items, index.into_iter().collect(), window, cx).searchable(true)
+        });
         let app = picker.app.downgrade();
         let engine = picker.engine;
         let channel = picker.channel.clone();
         let subscription = cx.subscribe_in(&select, window, move |_, _, event, window, cx| {
-            let SelectEvent::Confirm(Some(model)) = event else {
+            let ComboboxEvent::Change(values) = event else {
+                return;
+            };
+            let Some(model) = values.first() else {
                 return;
             };
             let _ = app.update(cx, |app, cx| {
@@ -109,13 +114,13 @@ impl RenderOnce for DefaultModelPicker {
             window.use_keyed_state(key, cx, |window, cx| PickerState::new(&self, window, cx));
         let select = state.update(cx, |state, cx| {
             if state.choices != self.choices
-                || state.select.read(cx).selected_value() != Some(&self.selected)
+                || state.select.read(cx).selected_value() != Some(self.selected.clone())
             {
                 state.select.update(cx, |select, cx| {
                     if state.choices != self.choices {
                         select.set_items(SearchableVec::new(self.choices.clone()), window, cx);
                     }
-                    select.set_selected_value(&self.selected, window, cx);
+                    select.set_selected_values(std::slice::from_ref(&self.selected), window, cx);
                 });
                 state.choices = self.choices;
             }
@@ -127,7 +132,7 @@ impl RenderOnce for DefaultModelPicker {
             .w(rems(14.))
             .max_w_full()
             .child(
-                Select::new(&select)
+                Combobox::new(&select)
                     .id(("default-model", engine))
                     .settings_control()
                     .w_full()

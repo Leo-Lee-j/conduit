@@ -177,29 +177,19 @@ pub(in crate::app) fn keyboard_category(cx: &mut VisualTestContext, page: usize)
     );
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert!(
-        elements(cx)
-            .iter()
-            .any(|element| { element.visible() && element.role() == Some(Role::Menu) }),
-        "Enter must open the native category menu"
+    assert_eq!(
+        control(cx, "settings-category-selector").expanded(),
+        Some(true)
     );
-
     let title = conduit::i18n::source(navigation::PAGES[page].1);
-    for _ in 0..=navigation::PAGES.len() {
-        if elements(cx).iter().any(|element| {
-            element.visible()
-                && element.role() == Some(Role::MenuItem)
-                && element.selected() == Some(true)
-                && element.label().is_some_and(|label| label.contains(title))
-        }) {
-            cx.simulate_keystrokes("enter");
-            draw(cx);
-            return;
-        }
-        cx.simulate_keystrokes("down");
-        draw(cx);
-    }
-    panic!("keyboard navigation did not reach settings category {title}");
+    cx.simulate_input(title);
+    draw(cx);
+    cx.simulate_keystrokes("down enter");
+    draw(cx);
+    assert_eq!(
+        control(cx, "settings-category-selector").expanded(),
+        Some(false)
+    );
 }
 
 fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
@@ -239,7 +229,7 @@ fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
             // An expanded native picker must exist. Its initial viewport position
             // depends on font size and is intentionally not a layout assertion.
             let model = control(cx, "naming-model-trigger");
-            assert_eq!(model.role(), Some(Role::Button));
+            assert_eq!(model.role(), Some(Role::ComboBox));
             assert_eq!(
                 model.disabled(),
                 Some(true),

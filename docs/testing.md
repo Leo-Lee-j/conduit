@@ -16,6 +16,11 @@ cargo run --locked
 
 ## 核心检查
 
+单选下拉使用 GPUI Kit Combobox。`cargo test --locked --features ui-tests --bin conduit app::choice_picker:: -- --test-threads=1`
+覆盖同名不同 ID、搜索后行号复用、重新展开时搜索与光标复位、键盘确认、重复选择、Esc/外部点击不写入、禁用项及目录刷新。
+设置页迁移还需运行 `app::settings::` 与 `model_picker_` 回归，检查窄窗分类导航、弹窗焦点恢复、服务与模型保存。
+操作菜单、带额外操作的列表和复合模型面板保留各自组件。
+
 文档与设计输入单独运行离线检查：
 
 ```powershell
