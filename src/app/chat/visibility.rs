@@ -35,6 +35,7 @@ impl Visibility {
             // Required interaction and failures stay available even in a quiet transcript.
             ItemKind::Tool => {
                 self.tools
+                    || super::super::tools::is_tool_edit(item)
                     || tool_waiting_for_approval(item)
                     || super::super::user_input::history(item).is_some()
                     || tool_failed(item)
