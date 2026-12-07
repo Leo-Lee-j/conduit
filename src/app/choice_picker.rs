@@ -343,6 +343,9 @@ impl RenderOnce for ChoicePicker {
                     .with_size(self.size)
                     .w_full()
                     .h_full()
+                    .when_some(self.style.size.height.clone(), |combo, height| {
+                        combo.h(height)
+                    })
                     .disabled(self.disabled)
                     .appearance(self.appearance)
                     .menu_width(menu_width)
@@ -352,6 +355,15 @@ impl RenderOnce for ChoicePicker {
                         combo.search_placeholder(text)
                     })
                     .render_trigger(move |_, window, cx| {
+                        // An icon-only picker has no room for an empty label plus a
+                        // gap; the clipped chevron would read as a stray mark.
+                        if trigger.is_none() && label.is_empty() {
+                            return h_flex()
+                                .w_full()
+                                .justify_center()
+                                .child(Icon::new(IconName::ChevronDown).small().flex_shrink_0())
+                                .into_any_element();
+                        }
                         let content = if let Some(render) = &trigger {
                             render(window, cx)
                         } else {

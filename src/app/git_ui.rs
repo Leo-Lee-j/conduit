@@ -1976,7 +1976,7 @@ impl ConduitApp {
             .items_center()
             .gap_1()
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w_0().max_w(px(220.)).child(
                     Input::new(&tag_input)
                         .h(px(28.))
                         .text_size(ui_text_size(12.))
@@ -3155,67 +3155,6 @@ impl ConduitApp {
             .overflow_y_scroll()
             .gap_1()
             .pb_1();
-        if self.selected_workspace_path().is_some()
-            && self.git.error.is_none()
-            && (self.git.probe.is_some() || self.git.snapshot.is_none())
-        {
-            return body
-                .child(
-                    v_flex()
-                        .id("git-status-skeleton")
-                        .debug_selector(|| "git-status-skeleton".into())
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .child(
-                            h_flex().w_full().h(px(24.)).px_2().items_center().child(
-                                Skeleton::new()
-                                    .w(px(88.))
-                                    .h(px(10.))
-                                    .rounded(px(3.))
-                                    .bg(rgb(palette().faint)),
-                            ),
-                        )
-                        .children(
-                            [0.64, 0.82, 0.55, 0.72, 0.6, 0.76]
-                                .into_iter()
-                                .map(|width| {
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            Skeleton::new()
-                                                .size(px(12.))
-                                                .rounded(px(2.))
-                                                .bg(rgb(palette().faint))
-                                                .flex_shrink_0(),
-                                        )
-                                        .child(
-                                            Skeleton::new()
-                                                .size(px(14.))
-                                                .rounded(px(3.))
-                                                .bg(rgb(palette().faint))
-                                                .flex_shrink_0()
-                                                .secondary(),
-                                        )
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                Skeleton::new()
-                                                    .w(relative(width))
-                                                    .h(px(10.))
-                                                    .rounded(px(3.))
-                                                    .bg(rgb(palette().faint)),
-                                            ),
-                                        )
-                                }),
-                        ),
-                )
-                .into_any_element();
-        }
         if let Some(error) = &self.git.error {
             return body
                 .child(
@@ -3248,6 +3187,10 @@ impl ConduitApp {
                 .into_any_element();
         }
         let Some(snapshot) = &self.git.snapshot else {
+            // Keep the initial read quiet; refreshes continue showing the last snapshot.
+            if self.git.probe.is_some() {
+                return body.into_any_element();
+            }
             return body
                 .child(
                     div()
