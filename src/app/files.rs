@@ -4216,13 +4216,8 @@ mod git_navigation_tests {
         cx.simulate_keystrokes("escape");
         draw(cx);
         click(cx, "git-change-file-Changes-src/main.rs");
-        mouse_row(
-            cx,
-            "git-change-file-Changes-src/main.rs",
-            MouseButton::Right,
-            false,
-        );
-        click(cx, "git-delete-files");
+        cx.simulate_keystrokes("delete");
+        draw(cx);
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
         assert!(cx.debug_bounds("git-delete-target-new file.txt").is_none());
@@ -4231,6 +4226,14 @@ mod git_navigation_tests {
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(repo.0.join("src/main.rs").exists());
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
+        cx.update(|window, cx| {
+            let input = app.read(cx).git.drafts[&repo.0].input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        draw(cx);
+        cx.simulate_keystrokes("delete");
+        draw(cx);
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         mouse_row(
             cx,
             "git-change-file-Changes-new file.txt",
@@ -4238,6 +4241,11 @@ mod git_navigation_tests {
             true,
         );
         let target = cx.update(|_, cx| app.read(cx).git.snapshot.as_ref().unwrap().target.clone());
+        cx.simulate_keystrokes("delete");
+        draw(cx);
+        assert!(cx.debug_bounds("git-delete-target-src/main.rs").is_some());
+        assert!(cx.debug_bounds("git-delete-target-new file.txt").is_some());
+        menu_action(cx, "取消");
         mouse_row(
             cx,
             "git-change-file-Changes-src/main.rs",

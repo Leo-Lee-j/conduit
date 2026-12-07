@@ -343,18 +343,7 @@ impl ConduitApp {
                 .repository
                 .as_ref()
                 .is_none_or(|repo| repo.integration.is_none());
-        let can_delete = can_discard
-            && !files.is_empty()
-            && files.iter().all(|file| {
-                !file.conflicted()
-                    && match std::fs::symlink_metadata(workspace.join(&file.path)) {
-                        Ok(meta) => !meta.is_dir(),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            file.index == 'D' || file.worktree == 'D'
-                        }
-                        Err(_) => false,
-                    }
-            });
+        let can_delete = self.can_delete_git_files(&workspace, &files);
         let app = cx.entity();
         let stage_app = app.clone();
         let stage_workspace = workspace.clone();
@@ -448,6 +437,46 @@ impl ConduitApp {
         )
     }
 
+    fn can_delete_git_files(&self, workspace: &Path, files: &[git::ChangedFile]) -> bool {
+        self.can_stage_files()
+            && self.selected_workspace_path().as_deref() == Some(workspace)
+            && self
+                .git
+                .repository
+                .as_ref()
+                .is_none_or(|repo| repo.integration.is_none())
+            && !files.is_empty()
+            && files.iter().all(|file| {
+                !file.conflicted()
+                    && match std::fs::symlink_metadata(workspace.join(&file.path)) {
+                        Ok(meta) => !meta.is_dir(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            file.index == 'D' || file.worktree == 'D'
+                        }
+                        Err(_) => false,
+                    }
+            })
+    }
+
+    fn delete_highlighted_git_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.selected_workspace_path() else {
+            return;
+        };
+        let Some(selected) = self.git.highlighted_files.get(&workspace) else {
+            return;
+        };
+        let files = self
+            .git
+            .snapshot
+            .as_ref()
+            .into_iter()
+            .flat_map(|snapshot| &snapshot.files)
+            .filter(|file| selected.contains(&file.path))
+            .cloned()
+            .collect();
+        self.confirm_git_delete(workspace, files, window, cx);
+    }
+
     fn confirm_git_delete(
         &mut self,
         workspace: PathBuf,
@@ -455,10 +484,7 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_stage_files()
-            || self.selected_workspace_path().as_ref() != Some(&workspace)
-            || files.is_empty()
-        {
+        if !self.can_delete_git_files(&workspace, &files) {
             return;
         }
         let target = self.git.snapshot.as_ref().unwrap().target.clone();
@@ -3014,11 +3040,12 @@ impl ConduitApp {
                                 row_palette.surface_hover
                             }))
                         })
-                        .on_click(move |event, _, cx| {
+                        .on_click(move |event, window, cx| {
                             if event.click_count() != 1 {
                                 return;
                             }
                             row_app.update(cx, |this, cx| {
+                                this.git_files_focus.focus(window, cx);
                                 this.highlight_git_file(
                                     &row_workspace,
                                     &row_path,
@@ -3150,6 +3177,14 @@ impl ConduitApp {
         let mut body = sidebar::navigation_content()
             .id("git-panel-body")
             .debug_selector(|| "git-panel-body".into())
+            .track_focus(&self.git_files_focus)
+            .key_context("GitFileList")
+            .on_action({
+                let app = view.clone();
+                move |_: &DeleteGitFiles, window, cx| {
+                    app.update(cx, |this, cx| this.delete_highlighted_git_files(window, cx));
+                }
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

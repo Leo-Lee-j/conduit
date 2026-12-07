@@ -166,6 +166,7 @@ actions!(
         CancelBranchForm,
         CommitChanges,
         CommitAndPush,
+        DeleteGitFiles,
         PreviousFileMention,
         NextFileMention,
         AcceptFileMention,
@@ -203,6 +204,7 @@ pub struct ConduitApp {
     automation: automation::AutomationUi,
     workflow_panels: BTreeMap<PathBuf, Entity<workflow::WorkflowPanel>>,
     git: git_ui::GitUi,
+    git_files_focus: FocusHandle,
     branch_manager: Option<Entity<git_log::GitLogView>>,
     branches_open: bool,
     persistence: crate::persistence::Persistence,
@@ -409,6 +411,7 @@ impl ConduitApp {
             KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor")),
             KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor > Input")),
             KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor")),
+            KeyBinding::new("delete", DeleteGitFiles, Some("GitFileList")),
             // Up/Down recall sent prompts when the composer is empty, like a
             // shell. The composer-depth binding wins over the textarea's own
             // "Input" keys and forwards the caret movement whenever there is
@@ -905,6 +908,7 @@ impl ConduitApp {
             terminals: Default::default(),
             store,
             git: git_ui::GitUi::default(),
+            git_files_focus: cx.focus_handle(),
             branch_manager: None,
             branches_open: false,
             updater: update::UpdateUi::default(),
