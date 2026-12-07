@@ -406,10 +406,17 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
     remote.git(&["fetch", repo.0.to_str().unwrap(), "main"]);
     remote.git(&["reset", "--hard", "FETCH_HEAD"]);
     repo.git(&["remote", "add", "origin", remote.0.to_str().unwrap()]);
+    repo.git(&["remote", "add", "offline", remote.0.to_str().unwrap()]);
     repo.git(&["fetch", "origin"]);
     repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
     repo.git(&["branch", "other"]);
     remote.git(&["commit", "--allow-empty", "-m", "incoming"]);
+    remote.git(&["branch", "new-remote-branch"]);
+    repo.git(&[
+        "update-ref",
+        "refs/remotes/origin/deleted-remote-branch",
+        "HEAD",
+    ]);
 
     let output = std::rc::Rc::new(std::cell::RefCell::new(None));
     let slot = output.clone();
@@ -486,10 +493,29 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
         });
     });
     wait_for_check(cx, false);
+    cx.update(|_, cx| {
+        let repository = app.read(cx).git.repository.as_ref().unwrap();
+        assert!(
+            repository
+                .branch_info
+                .iter()
+                .any(|branch| branch.name == "origin/new-remote-branch")
+        );
+        assert!(
+            !repository
+                .branch_info
+                .iter()
+                .any(|branch| branch.name == "origin/deleted-remote-branch")
+        );
+    });
     assert!(cx.debug_bounds("git-branch-incoming-0").is_some());
     assert!(cx.debug_bounds("git-branch-incoming-1").is_none());
 
-    repo.git(&["remote", "set-url", "origin", "./missing-remote"]);
+    remote.git(&["branch", "-D", "new-remote-branch"]);
+    remote.git(&["branch", "after-partial-fetch"]);
+    // The first remote fails, but additions and deletions from the next one
+    // must still reach the branch list while the failure retains its status.
+    repo.git(&["remote", "set-url", "offline", "./missing-remote"]);
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.git.incoming_fetch.as_mut().unwrap().attempted_at -= Duration::from_secs(300);
@@ -498,6 +524,19 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
     });
     wait_for_check(cx, true);
     cx.update(|_, cx| {
+        let repository = app.read(cx).git.repository.as_ref().unwrap();
+        assert!(
+            repository
+                .branch_info
+                .iter()
+                .any(|branch| branch.name == "origin/after-partial-fetch")
+        );
+        assert!(
+            !repository
+                .branch_info
+                .iter()
+                .any(|branch| branch.name == "origin/new-remote-branch")
+        );
         let (count, tooltip) = app.read(cx).incoming_commits().unwrap();
         assert_eq!(count, 1);
         assert!(tooltip.contains("origin/main"));

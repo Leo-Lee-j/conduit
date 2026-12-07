@@ -1354,7 +1354,7 @@
   "settings.general.git_commits": "Git 提交",
   "settings.general.branch_updates": "分支更新",
   "settings.general.auto_fetch_incoming": "自动检查远端更新",
-  "settings.general.auto_fetch_incoming_description": "每 5 分钟检查当前分支的上游，在分支列表显示待更新提交数。",
+  "settings.general.auto_fetch_incoming_description": "每 5 分钟同步所有远端的分支信息，清理已删除的远端分支，并显示当前分支的待更新提交数。",
   "settings.general.tag_generation": "标签生成",
   "settings.general.version_increment_strategy": "版本递增策略",
   "settings.general.generate_a_version_from_known_stable_tags": "根据已知稳定版标签生成新版本",

@@ -837,7 +837,7 @@ fn worktree_comparison_reads_recreated_untracked_file_against_selected_branch() 
 }
 
 #[test]
-fn incoming_fetch_counts_divergence_and_only_updates_the_configured_upstream() {
+fn incoming_fetch_syncs_remote_branches_and_counts_divergence() {
     let repo = seeded_branch_repo();
     let remote = repo.seed_remote();
     repo.run(&["update-ref", "refs/remotes/origin/keep", "HEAD"]);
@@ -872,7 +872,7 @@ fn incoming_fetch_counts_divergence_and_only_updates_the_configured_upstream() {
         repo.run(&["branch", "--remotes", "--format=%(refname:short)"])
             .lines()
             .collect::<Vec<_>>(),
-        ["origin/keep", "origin/main"]
+        ["origin/main", "origin/other"]
     );
     assert_eq!(repo.run(&["tag"]).trim(), "local-only");
 
@@ -890,12 +890,107 @@ fn incoming_fetch_counts_divergence_and_only_updates_the_configured_upstream() {
     repo.run(&["switch", "--detach"]);
     let detached = repo.metadata();
     assert_eq!(detached.behind, None);
-    assert!(detached.incoming_fetch_target().is_none());
     assert!(branches::fetch_incoming(&repo.path, &target, &cancel).is_err());
+    branches::fetch_incoming(
+        &repo.path,
+        &detached.incoming_fetch_target().unwrap(),
+        &cancel,
+    )
+    .unwrap();
     repo.run(&["switch", "-c", "untracked-branch"]);
     let untracked = repo.metadata();
     assert_eq!(untracked.behind, None);
-    assert!(untracked.incoming_fetch_target().is_none());
+    branches::fetch_incoming(
+        &repo.path,
+        &untracked.incoming_fetch_target().unwrap(),
+        &cancel,
+    )
+    .unwrap();
+}
+
+#[test]
+fn incoming_fetch_syncs_all_remotes_without_upstream_and_preserves_local_refs() {
+    let repo = seeded_branch_repo();
+    assert!(repo.metadata().incoming_fetch_target().is_none());
+    let origin = seeded_branch_repo();
+    let backup = seeded_branch_repo();
+    origin.run(&["branch", "new-origin"]);
+    backup.run(&["branch", "new-backup"]);
+    repo.run(&["remote", "add", "origin", origin.path.to_str().unwrap()]);
+    repo.run(&["remote", "add", "backup", backup.path.to_str().unwrap()]);
+    repo.run(&["branch", "local-only"]);
+    repo.run(&["tag", "local-only"]);
+    // Even custom mappings and prune-tags settings must not redirect writes
+    // into local branches/tags or prune those refs during background fetches.
+    repo.run(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/heads/*",
+    ]);
+    repo.run(&["config", "fetch.pruneTags", "true"]);
+    repo.run(&["config", "remote.origin.pruneTags", "true"]);
+    repo.run(&["update-ref", "refs/remotes/origin/deleted", "HEAD"]);
+    repo.run(&["update-ref", "refs/remotes/backup/deleted", "HEAD"]);
+    repo.stage("staged local work\n");
+    std::fs::write(repo.path.join("tracked.txt"), "unstaged local work\n").unwrap();
+    let before = repo.metadata();
+    assert_eq!(before.behind, None);
+    let local_refs = repo.run(&["show-ref", "--heads", "--tags"]);
+    let index = std::fs::read(repo.path.join(".git/index")).unwrap();
+    let content = std::fs::read(repo.path.join("tracked.txt")).unwrap();
+    let target = before.incoming_fetch_target().unwrap();
+    let cancel = AtomicBool::new(false);
+    branches::fetch_incoming(&repo.path, &target, &cancel).unwrap();
+    assert_eq!(
+        repo.run(&["branch", "--remotes", "--format=%(refname:short)"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "backup/main",
+            "backup/new-backup",
+            "origin/main",
+            "origin/new-origin"
+        ]
+    );
+    assert_eq!(before.context, repo.metadata().context);
+    assert_eq!(local_refs, repo.run(&["show-ref", "--heads", "--tags"]));
+    assert_eq!(std::fs::read(repo.path.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        std::fs::read(repo.path.join("tracked.txt")).unwrap(),
+        content
+    );
+
+    origin.run(&["branch", "-D", "new-origin"]);
+    backup.run(&["branch", "-D", "new-backup"]);
+    branches::fetch_incoming(&repo.path, &target, &cancel).unwrap();
+    assert_eq!(
+        repo.run(&["branch", "--remotes", "--format=%(refname:short)"])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["backup/main", "origin/main"]
+    );
+    assert_eq!(local_refs, repo.run(&["show-ref", "--heads", "--tags"]));
+
+    // Discover remote branches before the first local commit, too.
+    let unborn = TestRepository::new().unwrap();
+    unborn.run(&["remote", "add", "origin", origin.path.to_str().unwrap()]);
+    branches::fetch_incoming(
+        &unborn.path,
+        &unborn.metadata().incoming_fetch_target().unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    assert!(unborn.metadata().context.head.is_none());
+    assert_eq!(
+        unborn
+            .run(&["branch", "--remotes", "--format=%(refname:short)"])
+            .trim(),
+        "origin/main"
+    );
+
+    // A queued check must not run with a stale set of remotes.
+    repo.run(&["remote", "remove", "backup"]);
+    assert!(branches::fetch_incoming(&repo.path, &target, &cancel).is_err());
 }
 
 #[test]

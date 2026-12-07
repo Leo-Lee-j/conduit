@@ -1354,7 +1354,7 @@
   "settings.general.git_commits": "Git commits",
   "settings.general.branch_updates": "Branch updates",
   "settings.general.auto_fetch_incoming": "Auto-check for remote updates",
-  "settings.general.auto_fetch_incoming_description": "Fetch the current branch's upstream every 5 minutes and show incoming commits in the branch list.",
+  "settings.general.auto_fetch_incoming_description": "Sync branches from all remotes every 5 minutes, remove stale remote-tracking branches, and show incoming commits for the current branch.",
   "settings.general.tag_generation": "Tag generation",
   "settings.general.version_increment_strategy": "Version increment strategy",
   "settings.general.generate_a_version_from_known_stable_tags": "Generate a version from known stable tags",

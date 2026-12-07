@@ -290,19 +290,17 @@ pub struct Repository {
 
 impl Repository {
     pub(crate) fn incoming_fetch_target(&self) -> Option<IncomingFetchTarget> {
-        self.branch_info
-            .iter()
-            .find(|branch| self.context.current_ref.as_ref() == Some(&branch.full_ref))
-            .and_then(BranchInfo::incoming_fetch_target)
+        (!self.remotes.is_empty()).then(|| IncomingFetchTarget {
+            branch: self.context.current_ref.clone(),
+            remotes: self.remotes.clone(),
+        })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IncomingFetchTarget {
-    branch: String,
-    remote: String,
-    source: String,
-    tracking: String,
+    branch: Option<String>,
+    remotes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]

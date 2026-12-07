@@ -2499,7 +2499,7 @@ impl ConduitApp {
         let Some(repository) = &self.git.repository else {
             return;
         };
-        if repository.integration.is_some() || repository.context.head.is_none() {
+        if repository.integration.is_some() {
             return;
         }
         let Some(target) = repository.incoming_fetch_target() else {
@@ -2539,18 +2539,17 @@ impl ConduitApp {
         outcome: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        let Some(succeeded) = outcome else {
-            cx.notify();
-            return;
-        };
         if self.selected_workspace_path().as_ref() != Some(&path) {
             cx.notify();
             return;
         }
-        if succeeded {
-            self.git.branch_probe = None;
-            self.refresh_branches();
-        }
+        // A later remote can fail or be cancelled after earlier refs changed.
+        self.git.branch_probe = None;
+        self.refresh_branches();
+        let Some(succeeded) = outcome else {
+            cx.notify();
+            return;
+        };
         if let Some(check) = &mut self.git.incoming_fetch
             && self.store.git.auto_fetch_incoming
             && check.workspace == path
