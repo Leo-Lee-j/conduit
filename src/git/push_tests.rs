@@ -267,6 +267,7 @@ fn tagged_first_push_sets_upstream_only_after_atomic_success() {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: Some(vec!["tracked.txt".into()]),
                 message: "tagged first push".into(),
                 target: commit_target(&repo.git, &repo.path, &cancel).unwrap(),

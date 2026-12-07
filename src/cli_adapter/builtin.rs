@@ -60,12 +60,13 @@ impl CliAdapter for StdioAdapter {
         self.protocol.accept(value)
     }
     fn poll(&mut self) -> anyhow::Result<Vec<Value>> {
-        // Synthetic tick allows the normal writer and completion path to process polling.
-        Ok(if self.protocol.needs_agent_poll() {
-            vec![serde_json::json!({"method":"conduit/agentPoll"})]
-        } else {
-            vec![]
-        })
+        // Synthetic ticks allow the normal writer and completion path to process polling.
+        let mut ticks = Vec::new();
+        if self.protocol.needs_agent_poll() {
+            ticks.push(serde_json::json!({"method":"conduit/agentPoll"}));
+        }
+        ticks.extend(self.protocol.claude_continuation_tick());
+        Ok(ticks)
     }
     fn startup_pending(&self) -> bool {
         self.protocol.startup_pending()

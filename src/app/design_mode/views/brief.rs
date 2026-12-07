@@ -43,7 +43,12 @@ impl ConduitApp {
             return None;
         }
         let brief = Brief::for_project(self.design_project()?, &self.store.workflow)?;
-        let done = brief.requirements.criteria.iter().filter(|c| c.done).count();
+        let done = brief
+            .requirements
+            .criteria
+            .iter()
+            .filter(|c| c.done)
+            .count();
         let total = brief.requirements.criteria.len();
         let version = brief.version.map_or_else(
             || label("design.working_copy").to_owned(),

@@ -164,6 +164,8 @@ actions!(
         PreviousDiff,
         SubmitBranchForm,
         CancelBranchForm,
+        CommitChanges,
+        CommitAndPush,
         PreviousFileMention,
         NextFileMention,
         AcceptFileMention,
@@ -401,6 +403,12 @@ impl ConduitApp {
             KeyBinding::new("enter", SubmitBranchForm, Some("GitBranchForm")),
             KeyBinding::new("escape", CancelBranchForm, Some("GitBranchForm > Input")),
             KeyBinding::new("escape", CancelBranchForm, Some("GitBranchForm")),
+            // IntelliJ: Ctrl+Enter commits, Ctrl+Alt+K commits and pushes. The
+            // editor-depth binding wins over the textarea's own Ctrl+Enter.
+            KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor > Input")),
+            KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor")),
+            KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor > Input")),
+            KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor")),
             // Up/Down recall sent prompts when the composer is empty, like a
             // shell. The composer-depth binding wins over the textarea's own
             // "Input" keys and forwards the caret movement whenever there is

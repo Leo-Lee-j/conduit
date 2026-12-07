@@ -141,13 +141,26 @@ fn branch_action_item(
     names: Vec<(String, bool)>,
     disabled_reason: Option<String>,
 ) -> PopupMenuItem {
+    branch_action_item_styled(label, names, disabled_reason, false)
+}
+
+fn branch_action_item_styled(
+    label: String,
+    names: Vec<(String, bool)>,
+    disabled_reason: Option<String>,
+    danger: bool,
+) -> PopupMenuItem {
     use gpui_kit::base::TestSupportExt as _;
     let disabled = disabled_reason.is_some();
     PopupMenuItem::element(move |_, _| {
         // Dim the whole label, including tags that set their own foreground/background.
-        let mut content = h_flex().min_w_0().gap(px(4.)).when(disabled, |row| {
-            row.text_color(rgb(palette().text)).opacity(0.45)
-        });
+        let mut content = h_flex()
+            .min_w_0()
+            .gap(px(4.))
+            .when(danger, |row| row.text_color(rgb(palette().danger_text)))
+            .when(disabled, |row| {
+                row.text_color(rgb(palette().text)).opacity(0.45)
+            });
         let mut rest = label.as_str();
         while let Some((offset, name, current)) = names
             .iter()
@@ -285,65 +298,81 @@ pub(super) fn branch_menu(
             (f32::from(window.viewport_size().height) - 48.).max(180.)
         ))
         .scrollable(true);
-    let mut entries = Vec::new();
+    let name = selected.name.clone();
+    let head = repository.current.clone();
+    let label = |key: &str| {
+        conduit::i18n::format(key, &[("name", name.clone()), ("current", head.clone())])
+    };
+    // Grouped like IntelliJ's branch popup: switch, compare, integrate, sync.
+    let mut entries: Vec<(usize, String, MenuAction, Option<String>)> = Vec::new();
     if !current {
         entries.push((
-            "Checkout".into(),
+            0,
+            label("git_branches.menu_checkout"),
             MenuAction::Run(git::BranchAction::Checkout),
             occupied_elsewhere_reason.clone(),
         ));
     }
     entries.push((
-        format!("New Branch from '{}'", selected.name),
+        0,
+        label("git_branches.menu_new_branch_from"),
         MenuAction::Form(FormKind::Create),
         None,
     ));
     if can_integrate && !occupied_elsewhere {
         entries.push((
-            format!("Checkout and Rebase onto '{}'", repository.current),
+            0,
+            label("git_branches.menu_checkout_and_rebase"),
             MenuAction::Form(FormKind::Confirm(git::BranchAction::CheckoutRebase)),
             None,
         ));
     }
     if !current && !occupied_elsewhere {
         entries.push((
-            "Checkout and Update".into(),
+            0,
+            label("git_branches.menu_checkout_and_update"),
             MenuAction::Run(git::BranchAction::CheckoutUpdate { rebase: false }),
             None,
         ));
     }
+    entries.push((
+        0,
+        label("git_branches.menu_new_worktree_from"),
+        MenuAction::Form(FormKind::Worktree),
+        None,
+    ));
     if repository.context.head.is_some() {
         entries.push((
-            format!("Compare with '{}'", repository.current),
+            1,
+            label("git_branches.menu_compare_with"),
             MenuAction::Compare(git::ComparisonKind::Branches),
             current.then(|| conduit::i18n::text("git_branches.cannot_compare_current_branch")),
         ));
         entries.push((
-            "Show Diff with Working Tree".into(),
+            1,
+            label("git_branches.menu_diff_with_working_tree"),
             MenuAction::Compare(git::ComparisonKind::WorkingTree),
             None,
         ));
     }
     if can_integrate {
         entries.push((
-            format!("Rebase '{}' onto '{}'", repository.current, selected.name),
+            2,
+            label("git_branches.menu_rebase_onto"),
             MenuAction::Form(FormKind::Confirm(git::BranchAction::Rebase)),
             None,
         ));
         entries.push((
-            format!("Merge '{}' into '{}'", selected.name, repository.current),
+            2,
+            label("git_branches.menu_merge_into"),
             MenuAction::Form(FormKind::Confirm(git::BranchAction::Merge)),
             None,
         ));
     }
-    entries.push((
-        format!("New Worktree from '{}'", selected.name),
-        MenuAction::Form(FormKind::Worktree),
-        None,
-    ));
     if local {
         entries.push((
-            "Update".into(),
+            3,
+            label("git_branches.menu_update"),
             MenuAction::Run(git::BranchAction::Update { rebase: false }),
             occupied_elsewhere_reason.clone().or_else(|| {
                 selected
@@ -353,13 +382,19 @@ pub(super) fn branch_menu(
             }),
         ));
         entries.push((
-            "Push".into(),
+            3,
+            label("git_branches.menu_push"),
             MenuAction::Form(FormKind::Push),
             (repository.remotes.is_empty() && selected.upstream_remote.as_deref() != Some("."))
                 .then(|| conduit::i18n::text("git.no_remote_configured_unable_to_push_a")),
         ));
     }
-    for (label, action, reason) in entries {
+    let mut last_group = None;
+    for (group, label, action, reason) in entries {
+        if last_group.is_some_and(|last| last != group) {
+            menu = menu.item(PopupMenuItem::separator());
+        }
+        last_group = Some(group);
         let view = app.clone();
         let branch = selected.clone();
         let path = workspace.clone();
@@ -485,14 +520,25 @@ pub(super) fn branch_menu(
         menu = menu
             .item(PopupMenuItem::separator())
             .item(if upstream_reason.is_some() {
-                branch_action_item("Tracked Branch".into(), vec![], upstream_reason)
+                branch_action_item(
+                    conduit::i18n::text("git_branches.menu_tracked_branch"),
+                    vec![],
+                    upstream_reason,
+                )
             } else {
-                PopupMenuItem::submenu("Tracked Branch", upstream_menu)
+                PopupMenuItem::submenu(
+                    conduit::i18n::text("git_branches.menu_tracked_branch"),
+                    upstream_menu,
+                )
             });
         for (label, kind, reason) in [
-            ("Rename", FormKind::Rename, occupied_elsewhere_reason),
             (
-                "Delete",
+                "git_branches.menu_rename",
+                FormKind::Rename,
+                occupied_elsewhere_reason,
+            ),
+            (
+                "git_branches.menu_delete",
                 FormKind::Confirm(git::BranchAction::Delete),
                 if current {
                     Some(conduit::i18n::text(
@@ -507,9 +553,10 @@ pub(super) fn branch_menu(
             let path = workspace.clone();
             let snapshot = repository.clone();
             let branch = selected.clone();
+            let danger = !matches!(kind, FormKind::Rename);
             menu = menu.item(
-                branch_action_item(
-                    label.into(),
+                branch_action_item_styled(
+                    conduit::i18n::text(label),
                     vec![],
                     write_blocked
                         .or(if matches!(kind, FormKind::Rename) {
@@ -519,6 +566,7 @@ pub(super) fn branch_menu(
                         })
                         .map(str::to_owned)
                         .or(reason),
+                    danger,
                 )
                 .on_click(move |_, window, cx| {
                     view.update(cx, |_, cx| {

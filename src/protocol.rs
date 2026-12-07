@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod automation;
 mod claude_blocks;
 mod claude_commands;
+mod claude_continuation;
 mod claude_tasks;
 mod codex_async_input;
 mod codex_commands;
@@ -249,6 +250,7 @@ pub struct Protocol {
     claude_text_blocks: claude_blocks::Blocks,
     claude_thinking_blocks: claude_blocks::Blocks,
     claude_task_list: crate::task_list::claude::Tracker,
+    claude_continuation: claude_continuation::Continuation,
     tool_inputs: std::collections::HashMap<String, Value>,
     presentation: presentation::Presentation,
     #[cfg(test)]
@@ -340,6 +342,7 @@ impl Protocol {
             claude_text_blocks: Default::default(),
             claude_thinking_blocks: Default::default(),
             claude_task_list: Default::default(),
+            claude_continuation: Default::default(),
             tool_inputs: Default::default(),
             presentation: Default::default(),
             #[cfg(test)]
@@ -793,14 +796,24 @@ impl Protocol {
             }
             Provider::OpenCode => self.text_only && value["type"] == "text",
         };
+        let continuation =
+            (self.provider == Provider::Claude).then(|| claude_continuation::Frame::of(&value));
         let mut step = match self.provider {
             Provider::Qoder | Provider::Gemini => unreachable!("Engine uses its own CliAdapter"),
             Provider::Codex => self.codex(value),
+            // Synthetic timer frame: never parsed as CLI output.
+            Provider::Claude if continuation.as_ref().is_some_and(|frame| frame.tick) => {
+                Step::new()
+            }
             Provider::Claude => self.claude(value),
             Provider::OpenCode => self.opencode(value),
         };
         if self.provider != Provider::OpenCode {
             self.agents.publish(&mut step);
+        }
+        if let Some(frame) = &continuation {
+            self.track_claude_continuation(frame);
+            self.hold_for_claude_continuation(&mut step);
         }
         if self.provider != Provider::OpenCode
             && step.done
@@ -809,7 +822,8 @@ impl Protocol {
         {
             self.agents.main_done = true;
             step.done = false;
-        } else if self.agents.main_done && !self.agents.active() {
+        } else if self.agents.main_done && !self.agents.active() && !self.claude_continuation.queued
+        {
             step.done = true;
         }
         step

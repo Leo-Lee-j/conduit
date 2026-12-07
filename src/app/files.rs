@@ -3984,6 +3984,9 @@ mod git_navigation_tests {
             repo
         }
         fn git(&self, args: &[&str]) {
+            self.git_output(args);
+        }
+        fn git_output(&self, args: &[&str]) -> String {
             let output = std::process::Command::new(git::resolve_git().unwrap())
                 .current_dir(&self.0)
                 .args(args)
@@ -3994,6 +3997,7 @@ mod git_navigation_tests {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            String::from_utf8_lossy(&output.stdout).into_owned()
         }
         fn store(&self) -> Store {
             let one = super::super::tests::session();
@@ -4126,7 +4130,7 @@ mod git_navigation_tests {
         let (app, cx) = commit_panel(cx, &repo);
         click(cx, "git-group-Untracked");
         let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
-        click(cx, "git-change-file-Staged-src/main.rs");
+        click(cx, "git-change-file-Changes-src/main.rs");
         mouse_row(
             cx,
             "git-change-file-Untracked-new file.txt",
@@ -4163,7 +4167,7 @@ mod git_navigation_tests {
         let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
         mouse_row(
             cx,
-            "git-change-file-Staged-src/main.rs",
+            "git-change-file-Changes-src/main.rs",
             MouseButton::Right,
             false,
         );
@@ -4211,10 +4215,10 @@ mod git_navigation_tests {
         );
         cx.simulate_keystrokes("escape");
         draw(cx);
-        click(cx, "git-change-file-Staged-src/main.rs");
+        click(cx, "git-change-file-Changes-src/main.rs");
         mouse_row(
             cx,
-            "git-change-file-Staged-src/main.rs",
+            "git-change-file-Changes-src/main.rs",
             MouseButton::Right,
             false,
         );
@@ -4229,14 +4233,14 @@ mod git_navigation_tests {
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
         mouse_row(
             cx,
-            "git-change-file-Staged-new file.txt",
+            "git-change-file-Changes-new file.txt",
             MouseButton::Left,
             true,
         );
         let target = cx.update(|_, cx| app.read(cx).git.snapshot.as_ref().unwrap().target.clone());
         mouse_row(
             cx,
-            "git-change-file-Staged-src/main.rs",
+            "git-change-file-Changes-src/main.rs",
             MouseButton::Right,
             false,
         );
@@ -4272,7 +4276,7 @@ mod git_navigation_tests {
             })
         });
         click(cx, "git-group-Untracked");
-        click(cx, "git-change-file-Staged-src/main.rs");
+        click(cx, "git-change-file-Changes-src/main.rs");
         let row = cx
             .debug_bounds("git-change-file-Untracked-new file.txt")
             .unwrap()
@@ -4285,7 +4289,7 @@ mod git_navigation_tests {
         cx.simulate_mouse_up(row, MouseButton::Left, modifiers);
         draw(cx);
         let row = cx
-            .debug_bounds("git-change-file-Staged-src/main.rs")
+            .debug_bounds("git-change-file-Changes-src/main.rs")
             .unwrap()
             .center();
         cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::default());
@@ -4338,7 +4342,7 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
-    fn commit_status_subgroups_follow_staging_and_classify_each_side(cx: &mut TestAppContext) {
+    fn commit_status_subgroups_classify_the_net_change_of_each_file(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
         repo.git(&["add", "--", "new file.txt"]);
@@ -4346,9 +4350,19 @@ mod git_navigation_tests {
         let (app, cx) = commit_panel(cx, &repo);
         std::fs::remove_file(repo.0.join("new file.txt")).unwrap();
         repo.git(&["add", "--", "new file.txt"]);
-        std::fs::write(repo.0.join("added.txt"), "staged addition\n").unwrap();
+        std::fs::write(
+            repo.0.join("added.txt"),
+            "staged addition
+",
+        )
+        .unwrap();
         repo.git(&["add", "--", "added.txt"]);
-        std::fs::write(repo.0.join("added.txt"), "unstaged modification\n").unwrap();
+        std::fs::write(
+            repo.0.join("added.txt"),
+            "unstaged modification
+",
+        )
+        .unwrap();
         std::fs::remove_file(repo.0.join("src/main.rs")).unwrap();
         cx.update(|_, cx| {
             app.update(cx, |a, cx| {
@@ -4369,67 +4383,48 @@ mod git_navigation_tests {
         cx.simulate_mouse_up(action, MouseButton::Left, Modifiers::default());
         draw(cx);
 
-        // A staged addition edited again is AM; a staged edit deleted locally is MD.
-        // Each side must be classified separately, beneath its own staging header.
-        for (stage, status, path) in [
-            ("Unstaged", "Modified", "added.txt"),
-            ("Unstaged", "Deleted", "src/main.rs"),
-            ("Staged", "Added", "added.txt"),
-            ("Staged", "Modified", "src/main.rs"),
-            ("Staged", "Deleted", "new file.txt"),
+        // One row per file under "Changes": a staged addition edited again (AM)
+        // is still an addition, and a staged edit deleted locally (MD) is a deletion.
+        for (status, path) in [
+            ("Added", "added.txt"),
+            ("Deleted", "src/main.rs"),
+            ("Deleted", "new file.txt"),
         ] {
-            let parent = cx
-                .debug_bounds(format!("git-group-{stage}").leak())
-                .unwrap();
+            let parent = cx.debug_bounds("git-group-Changes").unwrap();
             let child = cx
-                .debug_bounds(format!("git-group-{stage}-{status}").leak())
+                .debug_bounds(format!("git-group-Changes-{status}").leak())
                 .unwrap();
             let row = cx
-                .debug_bounds(format!("git-change-file-{stage}-{path}").leak())
+                .debug_bounds(format!("git-change-file-Changes-{path}").leak())
                 .unwrap();
             assert!(parent.origin.y < child.origin.y && child.origin.y < row.origin.y);
             assert!(parent.origin.x < child.origin.x && child.origin.x < row.origin.x);
         }
-        assert!(cx.debug_bounds("git-group-Unstaged-Added").is_none());
-        let last_unstaged = cx
-            .debug_bounds("git-change-file-Unstaged-src/main.rs")
-            .unwrap();
-        assert!(last_unstaged.origin.y < cx.debug_bounds("git-group-Staged").unwrap().origin.y);
+        assert!(cx.debug_bounds("git-group-Changes-Modified").is_none());
+        assert!(cx.debug_bounds("git-group-Staged").is_none());
 
-        click(cx, "git-group-Staged-Added");
+        click(cx, "git-group-Changes-Added");
         assert!(
-            cx.debug_bounds("git-change-file-Staged-added.txt")
+            cx.debug_bounds("git-change-file-Changes-added.txt")
                 .is_none()
         );
         assert!(
-            cx.debug_bounds("git-change-file-Unstaged-added.txt")
+            cx.debug_bounds("git-change-file-Changes-src/main.rs")
                 .is_some()
         );
-        assert!(
-            cx.debug_bounds("git-change-file-Staged-src/main.rs")
-                .is_some()
-        );
-        click(cx, "git-group-Staged");
-        assert!(cx.debug_bounds("git-group-Staged-Added").is_none());
-        click(cx, "git-group-Staged");
-        assert!(
-            cx.debug_bounds("git-change-file-Staged-added.txt")
-                .is_none()
-        );
-        click(cx, "git-group-Staged-Added");
+        click(cx, "git-group-Changes-Added");
 
-        click(cx, "git-select-group-Staged");
+        // New tracked changes are checked automatically, like IntelliJ.
         let selected = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
         assert!(selected.contains("added.txt"));
-        click(cx, "git-select-group-Staged-Added");
+        click(cx, "git-select-group-Changes-Added");
         cx.update(|_, cx| {
             let remaining = &app.read(cx).git.selected_files[&repo.0];
             let mut expected = selected.clone();
             expected.remove("added.txt");
             assert_eq!(remaining, &expected);
         });
-        // Both copies share the same commit selection, even across different subgroups.
-        click(cx, "git-select-group-Unstaged-Modified");
+        click(cx, "git-select-group-Changes");
         assert_eq!(
             cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone()),
             selected
@@ -4437,74 +4432,100 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
-    fn commit_groups_show_both_sides_of_partial_staging_and_open_matching_diff(
-        cx: &mut TestAppContext,
-    ) {
+    fn partially_staged_file_is_one_row_and_commits_its_disk_content(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
         let (app, cx) = commit_panel(cx, &repo);
         std::fs::write(
             repo.0.join("src/main.rs"),
-            "fn main() { println!(\"latest\"); }\n",
+            "fn main() { println!(\"latest\"); }
+",
         )
         .unwrap();
         cx.update(|_, cx| {
             app.update(cx, |a, cx| {
                 a.refresh_git(cx);
                 a.git.auto_stage_after_refresh = false;
-                a.git.group_by_status = true;
             })
         });
         wait_git(cx, &app);
-        for selector in [
-            "git-change-file-Staged-src/main.rs",
-            "git-change-file-Unstaged-src/main.rs",
-        ] {
-            assert!(cx.debug_bounds(selector).is_some());
-        }
-        click(cx, "git-group-Unstaged");
+        assert!(cx.update(|_, cx| {
+            let a = app.read(cx);
+            let file = a
+                .git
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .files
+                .iter()
+                .find(|file| file.path == "src/main.rs")
+                .unwrap()
+                .clone();
+            file.staged() && file.unstaged()
+        }));
+        assert!(
+            cx.debug_bounds("git-change-file-Changes-src/main.rs")
+                .is_some()
+        );
         assert!(
             cx.debug_bounds("git-change-file-Unstaged-src/main.rs")
                 .is_none()
         );
+        let point = cx
+            .debug_bounds("git-change-file-Changes-src/main.rs")
+            .unwrap()
+            .center();
+        cx.simulate_event(gpui_kit::MouseDownEvent {
+            position: point,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui_kit::MouseUpEvent {
+            position: point,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            let a = app.read(cx);
+            assert_eq!(
+                a.files.diffs[&a.active_diff.unwrap()].view.read(cx).scope,
+                git::FileDiffScope::All
+            );
+        });
+        // Only main.rs is checked; the commit takes its latest disk content.
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                let set = a.git.selected_files.get_mut(&repo.0).unwrap();
+                set.clear();
+                set.insert("src/main.rs".into());
+                a.git.drafts[&repo.0]
+                    .input
+                    .update(cx, |input, cx| input.set_value("latest main", window, cx));
+                cx.notify();
+            })
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            let input = app.read(cx).git.drafts[&repo.0].input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-enter");
+        draw(cx);
         assert!(
-            cx.debug_bounds("git-change-file-Staged-src/main.rs")
-                .is_some()
+            cx.update(|_, cx| app.read(cx).git.operation.is_some()),
+            "Ctrl+Enter should start the commit"
         );
-        click(cx, "git-group-Unstaged");
-        for (selector, scope) in [
-            (
-                "git-change-file-Staged-src/main.rs",
-                git::FileDiffScope::Staged,
-            ),
-            (
-                "git-change-file-Unstaged-src/main.rs",
-                git::FileDiffScope::Unstaged,
-            ),
-        ] {
-            let point = cx.debug_bounds(selector).unwrap().center();
-            cx.simulate_event(gpui_kit::MouseDownEvent {
-                position: point,
-                button: MouseButton::Left,
-                modifiers: Modifiers::default(),
-                click_count: 2,
-                first_mouse: false,
-            });
-            cx.simulate_event(gpui_kit::MouseUpEvent {
-                position: point,
-                button: MouseButton::Left,
-                modifiers: Modifiers::default(),
-                click_count: 2,
-            });
-            draw(cx);
-            cx.update(|_, cx| {
-                let a = app.read(cx);
-                assert_eq!(
-                    a.files.diffs[&a.active_diff.unwrap()].view.read(cx).scope,
-                    scope
-                );
-            });
-        }
+        wait_git(cx, &app);
+        let committed = repo.git_output(&["show", "HEAD:src/main.rs"]);
+        assert!(committed.contains("latest"), "{committed}");
+        let status = repo.git_output(&["status", "--porcelain"]);
+        assert!(!status.contains("src/main.rs"), "{status}");
+        assert!(status.contains("?? \"new file.txt\""), "{status}");
     }
 
     #[gpui_kit::test]
@@ -4522,7 +4543,7 @@ mod git_navigation_tests {
         draw(cx);
         assert!(cx.debug_bounds("git-status-skeleton").is_some());
         assert!(
-            cx.debug_bounds("git-change-file-Staged-src/main.rs")
+            cx.debug_bounds("git-change-file-Changes-src/main.rs")
                 .is_none()
         );
         let snapshot = cx.update(|_, cx| {
@@ -4814,7 +4835,7 @@ mod git_navigation_tests {
         });
         // The actual context menu must lead to a confirmation before any edit.
         let row = cx
-            .debug_bounds("git-change-file-Staged-src/main.rs")
+            .debug_bounds("git-change-file-Changes-src/main.rs")
             .unwrap()
             .center();
         cx.simulate_mouse_move(row, None, Modifiers::default());
@@ -4999,14 +5020,14 @@ mod git_navigation_tests {
             })
         });
         draw(cx);
-        click(cx, "git-select-group-Staged");
+        click(cx, "git-select-group-Changes");
         cx.update(|_, cx| app.update(cx, |a, cx| a.refresh_git(cx)));
         wait_git(cx, &app);
         assert!(cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].is_empty()));
         click(cx, "git-commit");
         assert!(cx.update(|_, cx| app.read(cx).git.operation.is_none()));
         assert!(cx.debug_bounds("git-stage-all").is_none());
-        click(cx, "git-select-Staged-src/main.rs");
+        click(cx, "git-select-Changes-src/main.rs");
         click(cx, "git-commit");
         wait_git(cx, &app);
         cx.update(|window, cx| {

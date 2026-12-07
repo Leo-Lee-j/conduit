@@ -340,6 +340,9 @@ pub enum Operation {
     Branch(Box<BranchRequest>),
     ResolveConflict(Box<conflicts::Resolution>),
     Commit {
+        /// Worktree paths to stage right before committing, so a checked file
+        /// is committed as it is on disk (changelist-style commits).
+        stage: Vec<String>,
         /// None commits the full index; Some commits only these staged paths.
         files: Option<Vec<String>>,
         message: String,
@@ -1473,6 +1476,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                 ))
             }
             Operation::Commit {
+                stage,
                 files,
                 message,
                 target,
@@ -1492,6 +1496,14 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                         "git.cannot_commit_from_this_panel_with_detached"
                     ));
                 }
+                // Stage checked worktree changes against the reviewed target,
+                // then commit against the index that staging produced.
+                let target = if stage.is_empty() {
+                    target
+                } else {
+                    update_index(&git, workspace, &stage, &target, IndexAction::Stage, cancel)?;
+                    commit_target(&git, workspace, cancel)?
+                };
                 if target.staged.is_empty() {
                     bail!(conduit::i18n::text(
                         "git.no_staged_changes_stage_files_in_git"
@@ -2450,6 +2462,7 @@ mod tests {
         operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: Some(files.iter().map(|s| s.to_string()).collect()),
                 message: "selected changes".into(),
                 target: commit_target(&repo.git, &repo.path, &cancel).unwrap(),
@@ -2542,6 +2555,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: Some(vec!["tracked.txt".into()]),
                 message: "release".into(),
                 target: commit_target(&repo.git, &repo.path, &cancel).unwrap(),
@@ -2688,6 +2702,7 @@ mod tests {
             operate(
                 &self.path,
                 Operation::Commit {
+                    stage: Vec::new(),
                     files: None,
                     message: message.into(),
                     target,
@@ -3505,6 +3520,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "release".into(),
                 target,
@@ -3541,6 +3557,7 @@ mod tests {
         let duplicate = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "duplicate".into(),
                 target,
@@ -3567,6 +3584,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "invalid".into(),
                 target: target.clone(),
@@ -3581,6 +3599,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "valid commit".into(),
                 target,
@@ -3630,6 +3649,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "release".into(),
                 target,
@@ -3742,6 +3762,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "release".into(),
                 target,
@@ -3789,6 +3810,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "release".into(),
                 target,
@@ -3862,6 +3884,7 @@ mod tests {
         let result = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "release".into(),
                 target,
@@ -3935,6 +3958,7 @@ mod tests {
         let changed = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "stale".into(),
                 target,
@@ -3949,6 +3973,7 @@ mod tests {
         let changed = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "wrong branch".into(),
                 target,
@@ -3964,6 +3989,7 @@ mod tests {
         let cancelled = operate(
             &repo.path,
             Operation::Commit {
+                stage: Vec::new(),
                 files: None,
                 message: "cancelled".into(),
                 target,

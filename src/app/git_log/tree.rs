@@ -1,5 +1,18 @@
 use super::*;
 
+fn is_primary_branch(branch: &git::BranchInfo, remotes: &[String]) -> bool {
+    let name = if branch.remote {
+        remotes
+            .iter()
+            .filter_map(|remote| branch.name.strip_prefix(&format!("{remote}/")))
+            .min_by_key(|name| name.len())
+            .unwrap_or(&branch.name)
+    } else {
+        &branch.name
+    };
+    matches!(name, "main" | "master")
+}
+
 /// Presentation-only folders; leaf rows keep the original branch and repository index.
 struct BranchFolder<'a> {
     path: String,
@@ -157,6 +170,14 @@ impl GitLogView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rows = v_flex().w_full().min_w_0().flex_shrink_0();
+        let primary = |branch: &git::BranchInfo| {
+            self.repository
+                .as_ref()
+                .is_some_and(|repository| is_primary_branch(branch, &repository.remotes))
+        };
+        for (index, branch) in folder.branches.iter().filter(|(_, branch)| primary(branch)) {
+            rows = rows.child(self.branch_row(*index, branch, folder.depth, favorites, cx));
+        }
         for (name, child) in &folder.folders {
             let id = format!("git-branch-folder-{}", child.path);
             let expanded = searching || !self.collapsed.contains(&id);
@@ -165,7 +186,11 @@ impl GitLogView {
                 rows = rows.child(self.branch_folder(child, favorites, searching, cx));
             }
         }
-        for (index, branch) in &folder.branches {
+        for (index, branch) in folder
+            .branches
+            .iter()
+            .filter(|(_, branch)| !primary(branch))
+        {
             rows = rows.child(self.branch_row(*index, branch, folder.depth, favorites, cx));
         }
         rows.into_any_element()
@@ -193,6 +218,10 @@ impl GitLogView {
         let selected = self.query.reference.as_ref() == Some(&branch.full_ref);
         let menu_active = self.interaction.read(cx).menu_ref.as_ref() == Some(&branch.full_ref);
         let favorite = favorites.contains(&branch.full_ref);
+        let primary = self
+            .repository
+            .as_ref()
+            .is_some_and(|repository| is_primary_branch(branch, &repository.remotes));
         let group: SharedString = format!("git-branch-row-{index}").into();
         let reference = branch.full_ref.clone();
         let star_ref = reference.clone();
@@ -250,15 +279,25 @@ impl GitLogView {
                     cx,
                 )
             })
+            // Primary branches retain their yellow star even when checked out.
             .child(
-                Icon::new(if current {
+                Icon::new(if primary {
+                    FullIconName::Star
+                } else if current {
                     FullIconName::Check
+                } else if favorite {
+                    FullIconName::Star
                 } else {
                     FullIconName::GitBranch
                 })
                 .size(px(13.))
-                .text_color(rgb(if current {
+                .flex_shrink_0()
+                .text_color(rgb(if primary {
+                    palette().warning_accent
+                } else if current {
                     palette().git_added_text
+                } else if favorite {
+                    palette().warning_accent
                 } else {
                     palette().muted
                 })),
@@ -305,6 +344,9 @@ impl GitLogView {
                     .ghost()
                     .small()
                     .compact()
+                    .w(px(24.))
+                    .h(px(24.))
+                    .flex_shrink_0()
                     .icon(FullIconName::Star)
                     .selected(favorite)
                     .opacity(0.)
@@ -331,6 +373,9 @@ impl GitLogView {
                     .ghost()
                     .small()
                     .compact()
+                    .w(px(24.))
+                    .h(px(24.))
+                    .flex_shrink_0()
                     .icon(FullIconName::Ellipsis)
                     .selected(menu_active)
                     .opacity(if menu_active { 1. } else { 0. })
@@ -440,6 +485,7 @@ impl GitLogView {
                 .collect();
             branches.sort_by_key(|(_, b)| {
                 (
+                    !is_primary_branch(b, &repository.remotes),
                     !favorites.contains(&b.full_ref),
                     repository.context.current_ref.as_ref() != Some(&b.full_ref),
                     b.name.clone(),

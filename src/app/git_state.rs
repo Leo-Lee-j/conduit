@@ -37,6 +37,11 @@ pub(super) struct GitUi {
     pub(super) group_icons: RefCell<HashMap<GitChangeGroupKey, super::glyph_swap::GlyphSwap<bool>>>,
     pub(super) group_by_status: bool,
     pub(super) selected_files: HashMap<PathBuf, HashSet<String>>,
+    /// Paths present in the previous snapshot; new tracked changes are checked
+    /// automatically, like IntelliJ's default changelist.
+    pub(super) known_files: HashMap<PathBuf, HashSet<String>>,
+    /// Workspaces whose commit area shows the optional tag row.
+    pub(super) tag_expanded: HashSet<PathBuf>,
     /// Row selection for file operations, independent of commit checkboxes.
     pub(super) highlighted_files: HashMap<PathBuf, HashSet<String>>,
     pub(super) stash_active: bool,
@@ -74,6 +79,8 @@ impl Default for GitUi {
             group_icons: RefCell::default(),
             group_by_status: false,
             selected_files: HashMap::new(),
+            known_files: HashMap::new(),
+            tag_expanded: HashSet::new(),
             highlighted_files: HashMap::new(),
             stash_active: false,
             stash_probe: None,
@@ -91,30 +98,25 @@ pub(super) struct IncomingFetch {
     pub(super) failed: bool,
 }
 
+/// Changelist-style groups: a checked file is committed as it is on disk, so
+/// the panel does not split tracked files by index state.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum GitChangeGroup {
     Conflicts,
-    Unstaged,
-    Staged,
+    Changes,
     Untracked,
 }
 
 pub(super) type GitChangeGroupKey = (GitChangeGroup, Option<git::ChangeKind>);
 
 impl GitChangeGroup {
-    pub(super) const ALL: [Self; 4] = [
-        Self::Conflicts,
-        Self::Unstaged,
-        Self::Staged,
-        Self::Untracked,
-    ];
+    pub(super) const ALL: [Self; 3] = [Self::Conflicts, Self::Changes, Self::Untracked];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Conflicts => conduit::i18n::text_static("git_conflicts.title"),
-            Self::Unstaged => conduit::i18n::text_static("git.unstaged"),
-            Self::Staged => conduit::i18n::text_static("git_ui.staged"),
-            Self::Untracked => "Unversioned Files",
+            Self::Changes => conduit::i18n::text_static("git_ui.changes"),
+            Self::Untracked => conduit::i18n::text_static("git_ui.unversioned_files"),
         }
     }
 
@@ -124,17 +126,21 @@ impl GitChangeGroup {
         }
         match self {
             Self::Conflicts => false,
-            Self::Unstaged => file.unstaged(),
-            Self::Staged => file.staged(),
+            Self::Changes => file.staged() || file.unstaged(),
             Self::Untracked => file.untracked(),
         }
     }
 
+    /// Net change from HEAD to disk: a staged addition edited again is still an
+    /// addition, and a deletion on either side removes the file.
     pub(super) fn change_kind(self, file: &git::ChangedFile) -> git::ChangeKind {
-        match self {
-            Self::Staged => git::ChangeKind::from_code(file.index),
-            Self::Unstaged => git::ChangeKind::from_code(file.worktree),
-            _ => file.kind(),
+        if self == Self::Conflicts {
+            return file.kind();
+        }
+        match (file.index, file.worktree) {
+            ('A' | '?', _) => git::ChangeKind::Added,
+            ('D', _) | (_, 'D') => git::ChangeKind::Deleted,
+            _ => git::ChangeKind::Modified,
         }
     }
 }

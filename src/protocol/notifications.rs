@@ -7,7 +7,8 @@ impl Protocol {
         let kind = text(value, "type");
         match kind {
             "system" => match text(value, "subtype") {
-                "init" => {}
+                // background_tasks_changed duplicates task_started/task_notification.
+                "init" | "background_tasks_changed" => {}
                 "status" => {
                     let key = match text(value, "status") {
                         "compacting" => "protocol.activity_compacting",
