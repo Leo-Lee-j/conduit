@@ -701,9 +701,8 @@ impl ConduitApp {
         if let Some(branch) = current_branch {
             button = button.child(
                 div()
-                    .max_w(px(120.))
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(ui_text_size(12.))
                     .child(branch),
             );
