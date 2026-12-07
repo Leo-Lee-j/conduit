@@ -662,14 +662,31 @@ fn branch_manager_navigation_filters_favorites_commit_diff_and_workspace_isolati
     assert!(main.top() < folder.top(), "main stays above branch folders");
     let actions = cx.debug_bounds("git-branch-actions-0").unwrap();
     let favorite = cx.debug_bounds("git-branch-favorite-0").unwrap();
-    for (actions_id, favorite_id) in [
-        ("git-branch-actions-1", "git-branch-favorite-1"),
-        ("git-branch-actions-2", "git-branch-favorite-2"),
-        ("git-branch-actions-3", "git-branch-favorite-3"),
+    for (row_id, actions_id, favorite_id) in [
+        (
+            "git-branch-row-1",
+            "git-branch-actions-1",
+            "git-branch-favorite-1",
+        ),
+        (
+            "git-branch-row-2",
+            "git-branch-actions-2",
+            "git-branch-favorite-2",
+        ),
+        (
+            "git-branch-row-3",
+            "git-branch-actions-3",
+            "git-branch-favorite-3",
+        ),
     ] {
+        let row = cx.debug_bounds(row_id).unwrap();
         let other_actions = cx.debug_bounds(actions_id).unwrap();
         let other_favorite = cx.debug_bounds(favorite_id).unwrap();
-        assert_eq!(other_actions.right(), actions.right());
+        assert_eq!(
+            other_actions.right(),
+            actions.right(),
+            "{row_id}: {row:?}, main: {main:?}"
+        );
         assert_eq!(other_favorite.right(), favorite.right());
         assert_eq!(other_actions.size, actions.size);
         assert_eq!(other_favorite.size, favorite.size);
