@@ -4541,7 +4541,7 @@ mod git_navigation_tests {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
         let (app, cx) = commit_panel(cx, &repo);
-        // Loading replaces cached rows as well as the initial empty state.
+        // Background refresh keeps the cached rows visible without a skeleton.
         cx.update(|_, cx| {
             app.update(cx, |a, cx| {
                 a.git.probe = Some(git::GitProbe::test_pending(repo.0.clone()));
@@ -4549,10 +4549,10 @@ mod git_navigation_tests {
             })
         });
         draw(cx);
-        assert!(cx.debug_bounds("git-status-skeleton").is_some());
+        assert!(cx.debug_bounds("git-status-skeleton").is_none());
         assert!(
             cx.debug_bounds("git-change-file-Changes-src/main.rs")
-                .is_none()
+                .is_some()
         );
         let snapshot = cx.update(|_, cx| {
             app.update(cx, |a, cx| {
@@ -4563,7 +4563,11 @@ mod git_navigation_tests {
             })
         });
         draw(cx);
-        assert!(cx.debug_bounds("git-status-skeleton").is_some());
+        assert!(cx.debug_bounds("git-status-skeleton").is_none());
+        assert!(
+            cx.debug_bounds("git-change-file-Changes-src/main.rs")
+                .is_none()
+        );
         cx.update(|_, cx| {
             app.update(cx, |a, cx| {
                 a.git.snapshot = snapshot;

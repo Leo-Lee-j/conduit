@@ -672,8 +672,14 @@ impl ConduitApp {
             .update(cx, |input, cx| input.set_value("", window, cx));
         // Root restores the trigger when it survives. A startup opening may
         // have no trigger, so keep workbench shortcuts reachable in that case.
-        if window.focused(cx).is_none() {
-            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        if window.focused(cx).is_none() || self.settings_ui.focus.contains_focused(window, cx) {
+            if self.selected_workspace.is_some() || self.selected_session.is_some() {
+                self.input.read(cx).focus_handle(cx).focus(window, cx);
+            } else {
+                // The empty workbench has no composer mounted in its focus tree.
+                // Focusing its retained input would leave global shortcuts unreachable.
+                self.focus_sidebar(window, cx);
+            }
         }
         cx.notify();
     }

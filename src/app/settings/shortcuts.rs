@@ -590,7 +590,7 @@ impl ListDelegate for ShortcutRows {
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::{ConduitApp, Store};
-    use gpui_kit::{AppContext as _, Entity, px};
+    use gpui_kit::{AppContext as _, Entity, Focusable as _, px};
     use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
 
     fn draw(cx: &mut VisualTestContext) {
@@ -613,6 +613,8 @@ mod tests {
         store: Store,
     ) -> (Entity<ConduitApp>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        // Shortcut dispatch is synchronous here; do not retain a closing modal.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -676,6 +678,16 @@ mod tests {
         cx.simulate_keystrokes("escape");
         draw(cx);
         assert!(!app.read_with(cx, |app, _| app.settings_ui.open));
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            assert!(
+                !app.read(cx)
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
         cx.simulate_keystrokes("ctrl-,");
         draw(cx);
         assert!(!app.read_with(cx, |app, _| app.settings_ui.open));
