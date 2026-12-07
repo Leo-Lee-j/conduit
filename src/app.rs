@@ -65,6 +65,7 @@ mod background;
 mod chat;
 mod choice_picker;
 mod code_highlight;
+mod command_writes;
 mod commands;
 mod components;
 mod composer;

@@ -1866,8 +1866,9 @@ impl ConduitApp {
                             value
                                 .files
                                 .iter()
-                                .take(8)
                                 .map(|diff| diff.path.clone())
+                                .chain(value.writes.iter().flat_map(|e| e.paths.iter().cloned()))
+                                .take(8)
                                 .collect()
                         })
                         .unwrap_or_default()

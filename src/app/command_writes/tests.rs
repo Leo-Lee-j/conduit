@@ -148,3 +148,54 @@ fn powershell_bounds_path_variable_storage_without_using_stale_values() {
     statement(&tokens, "C:/project", &mut variables, &mut targets);
     assert!(!variables.contains_key("$path0"));
 }
+
+#[test]
+fn python_here_strings_and_escaped_codex_commands_keep_literal_write_targets() {
+    let script = "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'\nfrom pathlib import Path\ndef replace(path, old, new):\n    p = Path(path)\n    with p.open('w', encoding='utf-8') as f:\n        f.write(new)\nreplace('src/git.rs', '''old {code}''', '''new {code}''')\np = Path('src/git/branches.rs')\nwith p.open('w') as f:\n    f.write('after')\n'@ | python -\ncargo fmt --all --check";
+    let expected = ["C:/project/src/git.rs", "C:/project/src/git/branches.rs"];
+    assert_eq!(found(script), expected);
+    let escaped = shlex::try_join([
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "-Command",
+        script,
+    ])
+    .unwrap();
+    assert_eq!(found(&escaped), expected);
+    assert!(super::super::tools::is_tool_edit(&command(&escaped)));
+    assert!(!super::super::tools::is_compact_tool(&command(&escaped)));
+}
+
+#[test]
+fn failed_python_scripts_expose_only_uncertain_targets_not_successful_edits() {
+    let script = "@'\nfrom pathlib import Path\np = Path('partial.txt')\np.write_text('after')\nraise RuntimeError('later validation failed')\n'@ | python -";
+    let mut item = command(script);
+    item.detail =
+        json!({"exitCode":1,"output":"Traceback (most recent call last): later validation failed"})
+            .to_string();
+    item.status = "failed".into();
+    let writes = evidence(&item, "C:/project").unwrap();
+    assert!(writes.uncertain);
+    assert_eq!(writes.paths[0].replace('\\', "/"), "C:/project/partial.txt");
+    assert!(paths(&item, "C:/project").is_empty());
+    item.detail = "{}".into();
+    assert!(evidence(&item, "C:/project").is_none());
+}
+
+#[test]
+fn python_examples_dynamic_scripts_and_shell_control_flow_are_not_attributed() {
+    for script in [
+        "$example = @'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@",
+        "@'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | Write-Output",
+        "cd nested; @'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | python -",
+        "@\"\nfrom pathlib import Path\nPath('$path').write_text('x')\n\"@ | python -",
+        "@'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | python - example.py",
+        "Write-Output python -c \"from pathlib import Path; Path('fake').write_text('x')\"",
+        "echo python -c \"from pathlib import Path; Path('fake').write_text('x')\"",
+    ] {
+        assert!(found(script).is_empty(), "{script}");
+    }
+    assert_eq!(
+        found("python -c \"from pathlib import Path; Path('inline.txt').write_text('ok')\""),
+        ["C:/project/inline.txt"]
+    );
+}

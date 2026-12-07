@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Analysis {
     pub files: Vec<EditFileDiff>,
     pub plan: Option<Vec<PlanStep>>,
+    pub writes: Option<super::command_writes::Evidence>,
 }
 
 impl Analysis {
@@ -16,6 +17,7 @@ impl Analysis {
         Self {
             files: edit_tool_diffs(item).unwrap_or_default(),
             plan: super::state::plan_from_tool(item),
+            writes: super::command_writes::evidence(item, ""),
         }
     }
     fn bytes(&self) -> usize {
@@ -23,6 +25,12 @@ impl Analysis {
             .iter()
             .map(|f| f.path.len() + f.note.len() + f.patch.len())
             .sum::<usize>()
+            + self
+                .writes
+                .iter()
+                .flat_map(|e| &e.paths)
+                .map(String::len)
+                .sum::<usize>()
             + self
                 .plan
                 .iter()

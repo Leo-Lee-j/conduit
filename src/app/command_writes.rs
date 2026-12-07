@@ -17,6 +17,7 @@ enum Token {
     Word(String),
     Literal(String),
     Unknown,
+    Script(String),
     Symbol(char),
 }
 impl Token {
@@ -28,16 +29,165 @@ impl Token {
     }
 }
 
+mod python;
+
+#[derive(Clone, Default)]
+pub(super) struct Evidence {
+    pub paths: Vec<String>,
+    /// A failed process can have already written files. Its targets are only
+    /// candidates; never replace a known diff or claim a successful edit.
+    pub uncertain: bool,
+}
+
+#[cfg(test)]
 pub(super) fn paths(item: &ChatItem, root: &str) -> Vec<String> {
-    if !super::tool_succeeded(item) || super::tool_failed(item) {
-        return Vec::new();
+    evidence(item, root)
+        .filter(|e| !e.uncertain)
+        .map_or_else(Vec::new, |e| e.paths)
+}
+
+pub(super) fn is_write(item: &ChatItem) -> bool {
+    // Row classification is synchronous. Bound it independently of the larger
+    // background parser and don't scan large command outputs on the UI thread.
+    if item.input.len() > 64 * 1024 {
+        return false;
     }
-    let Some((command, cwd)) = command(item, root) else {
-        return Vec::new();
-    };
-    let Some(tokens) = tokenize(&command).and_then(unwrap_shell) else {
-        return Vec::new();
-    };
+    let input = item.input.to_ascii_lowercase();
+    [
+        "write_text",
+        "write_bytes",
+        ".open(",
+        "writeall",
+        "appendall",
+        "set-content",
+        "add-content",
+        "out-file",
+    ]
+    .iter()
+    .any(|marker| input.contains(marker))
+        && evidence(item, "").is_some()
+}
+
+pub(super) fn evidence(item: &ChatItem, root: &str) -> Option<Evidence> {
+    if item.kind != crate::domain::ItemKind::Tool
+        || super::tool_running(item)
+        || item.status == crate::message_status::ToolStatus::Denied
+        || item.status == crate::message_status::ToolStatus::Interrupted
+        || item.status == crate::message_status::ToolStatus::Cancelled
+        || [
+            "denied",
+            "declined",
+            "aborted",
+            "interrupted",
+            "cancelled",
+            "canceled",
+        ]
+        .iter()
+        .any(|s| item.status.eq_ignore_ascii_case(s))
+        || item
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.status != crate::message_status::ApprovalStatus::Allowed)
+    {
+        return None;
+    }
+    let (command, cwd, failed) = command(item, root)?;
+    let tokens = tokenize(&command).and_then(unwrap_shell)?;
+    let mut python_paths = BTreeSet::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let script = if let Token::Script(script) = token {
+            let tail = &tokens[at + 1..];
+            (tail.first().is_some_and(|t| t.symbol('|'))
+                && tail.get(1).is_some_and(python_executable)
+                && tail.get(2).is_some_and(|t| t.word("-"))
+                && tail.get(3).is_none_or(|t| t.symbol(';') || t.symbol('\n')))
+            .then_some(script)
+        } else if matches!(token, Token::Word(_))
+            && python_executable(token)
+            && (at == 0 || tokens[at - 1].symbol(';') || tokens[at - 1].symbol('\n'))
+            && tokens.get(at + 1).is_some_and(|t| t.word("-c"))
+        {
+            match tokens.get(at + 2) {
+                Some(Token::Literal(script)) => Some(script),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(script) = script {
+            for path in python::paths(script) {
+                insert_path(&path, &cwd, &mut python_paths);
+            }
+        }
+    }
+    // Shell-level control flow or cwd changes also invalidate Python attribution.
+    if tokens.iter().any(|t| {
+        matches!(t, Token::Symbol('{' | '}' | '&'))
+            || [
+                "if",
+                "else",
+                "for",
+                "foreach",
+                "while",
+                "function",
+                "return",
+                "exit",
+                "throw",
+                "cd",
+                "chdir",
+                "Set-Location",
+                "Push-Location",
+                "Pop-Location",
+                "Invoke-Expression",
+                "iex",
+            ]
+            .iter()
+            .any(|w| t.word(w))
+    }) {
+        return None;
+    }
+    if tokens
+        .windows(2)
+        .any(|p| p[0].symbol('|') && p[1].symbol('|'))
+    {
+        return None;
+    }
+    if failed {
+        return (!python_paths.is_empty()).then(|| Evidence {
+            paths: python_paths.into_iter().collect(),
+            uncertain: true,
+        });
+    }
+    let mut paths = powershell_paths(&tokens, &cwd);
+    paths.extend(python_paths);
+    (!paths.is_empty()).then(|| Evidence {
+        paths: paths.into_iter().collect(),
+        uncertain: false,
+    })
+}
+
+fn python_executable(token: &Token) -> bool {
+    matches!(token, Token::Word(name) | Token::Literal(name) if
+        matches!(name.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase().as_str(), "python" | "python.exe" | "python3" | "python3.exe"))
+}
+
+fn insert_path(path: &str, cwd: &str, paths: &mut BTreeSet<String>) {
+    if path.is_empty() || path.len() > MAX_PATH_BYTES || path.contains(['\0', '\n', '\r', '*', '?'])
+    {
+        return;
+    }
+    let path = Path::new(path);
+    if path.file_name().is_some() {
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            Path::new(cwd).join(path)
+        };
+        paths.insert(path.to_string_lossy().into_owned());
+    }
+}
+
+fn powershell_paths(tokens: &[Token], cwd: &str) -> BTreeSet<String> {
     // Branches, loops, functions, dot sourcing, invocation and directory changes
     // need execution to resolve. Do not attribute their possible writes.
     if tokens.iter().any(|token| {
@@ -80,13 +230,13 @@ pub(super) fn paths(item: &ChatItem, root: &str) -> Vec<String> {
             .iter()
             .any(|word| token.word(word))
     }) {
-        return Vec::new();
+        return BTreeSet::new();
     }
     if tokens
         .windows(2)
         .any(|pair| pair[0].symbol('|') && pair[1].symbol('|'))
     {
-        return Vec::new();
+        return BTreeSet::new();
     }
     let mut variables = BTreeMap::new();
     let mut paths = BTreeSet::new();
@@ -103,25 +253,10 @@ pub(super) fn paths(item: &ChatItem, root: &str) -> Vec<String> {
         }
     }
     statement(&tokens[start..], &cwd, &mut variables, &mut paths);
-    paths.into_iter().collect()
+    paths
 }
 
-fn command(item: &ChatItem, root: &str) -> Option<(String, String)> {
-    // Imported response-only calls may say completed without an actual result.
-    // Require an explicit successful process exit, from either supported shape.
-    let result: serde_json::Value = serde_json::from_str(&item.detail).ok()?;
-    if result
-        .get("exitCode")
-        .or_else(|| result.get("exit_code"))?
-        .as_i64()?
-        != 0
-    {
-        return None;
-    }
-    let output = result.get("output").and_then(|v| v.as_str()).unwrap_or("");
-    if output.contains("FullyQualifiedErrorId") || output.contains("CategoryInfo") {
-        return None;
-    }
+fn command(item: &ChatItem, root: &str) -> Option<(String, String, bool)> {
     let input: serde_json::Value = serde_json::from_str(&item.input).ok()?;
     if input.get("server").is_some() || input.get("tool").is_some() {
         return None;
@@ -131,6 +266,27 @@ fn command(item: &ChatItem, root: &str) -> Option<(String, String)> {
         .or_else(|| input.get("cmd"))?
         .as_str()?;
     if command.len() > MAX_COMMAND_BYTES {
+        return None;
+    }
+    // Require a recorded process result, not merely a completed call envelope.
+    let result: serde_json::Value = serde_json::from_str(&item.detail).ok()?;
+    let failed = result
+        .get("exitCode")
+        .or_else(|| result.get("exit_code"))?
+        .as_i64()?
+        != 0
+        || super::tool_failed(item);
+    if !failed && !super::tool_succeeded(item) {
+        return None;
+    }
+    let output = result.get("output").and_then(|v| v.as_str()).unwrap_or("");
+    if output.contains("FullyQualifiedErrorId")
+        || output.contains("CategoryInfo")
+        || (failed
+            && ["SyntaxError:", "IndentationError:", "TabError:"]
+                .iter()
+                .any(|s| output.contains(s)))
+    {
         return None;
     }
     let cwd = input
@@ -179,7 +335,7 @@ fn command(item: &ChatItem, root: &str) -> Option<(String, String)> {
         || command.to_owned(),
         |script| format!("powershell -Command {script}"),
     );
-    Some((command, cwd))
+    Some((command, cwd, failed))
 }
 
 fn tokenize(source: &str) -> Option<Vec<Token>> {
@@ -210,14 +366,23 @@ fn tokenize(source: &str) -> Option<Vec<Token>> {
                     return None;
                 }
                 i += 1;
+                let begin = i;
+                let end;
                 loop {
                     if bytes.get(i) == Some(&quote) && bytes.get(i + 1) == Some(&b'@') {
+                        end = i;
                         i += 2;
                         break;
                     }
                     i += source[i..].find('\n')? + 1;
                 }
-                tokens.push(Token::Unknown);
+                // Only single-quoted here-strings are literal; double-quoted
+                // bodies can expand variables before Python sees them.
+                tokens.push(if quote == b'\'' {
+                    Token::Script(source[begin..end].into())
+                } else {
+                    Token::Unknown
+                });
             }
             b'\'' | b'"' => {
                 let quote = bytes[i];
