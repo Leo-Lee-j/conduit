@@ -401,14 +401,16 @@ fn tokenize(source: &str) -> Option<Vec<Token>> {
                         }
                     } else if quote == b'"' && ch == b'`' {
                         i += 1;
-                        let escaped = *bytes.get(i)?;
+                        // A backtick escapes a character, not one UTF-8 byte.
+                        // Keep the cursor on a character boundary for the next slice.
+                        let escaped = source[i..].chars().next()?;
                         value.push(match escaped {
-                            b'n' => '\n',
-                            b'r' => '\r',
-                            b't' => '\t',
-                            _ => escaped as char,
+                            'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
+                            _ => escaped,
                         });
-                        i += 1;
+                        i += escaped.len_utf8();
                     } else {
                         literal &= quote != b'"' || ch != b'$';
                         let ch = source[i..].chars().next()?;

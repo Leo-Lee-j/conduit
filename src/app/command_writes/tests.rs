@@ -57,6 +57,47 @@ fn powershell_supports_spaces_unicode_case_cmdlets_and_file_uri_cwd() {
 }
 
 #[test]
+fn powershell_backtick_escapes_preserve_complete_unicode_characters() {
+    for ch in ['x', 'é', '中', '。', '😀'] {
+        let source = format!("\"before`{ch}after\"");
+        assert_eq!(
+            tokenize(&source),
+            Some(vec![Token::Literal(format!("before{ch}after"))]),
+            "escaped character: {ch}"
+        );
+    }
+    // The reported panic split the full stop at byte 502 (its start was 501).
+    let prefix = "x".repeat(499);
+    assert_eq!(
+        tokenize(&format!("\"{prefix}`。after\"")),
+        Some(vec![Token::Literal(format!("{prefix}。after"))])
+    );
+    assert_eq!(
+        tokenize("\"`n`r`t`\"``中文`$\""),
+        Some(vec![Token::Literal("\n\r\t\"`中文$".into())])
+    );
+}
+
+#[test]
+fn powershell_unicode_escapes_keep_write_targets_in_direct_and_wrapped_commands() {
+    let script = "Set-Content -LiteralPath \"`中文`😀.txt\" -Value \"内容`。后续\"";
+    let expected = ["C:/project/中文😀.txt"];
+    assert_eq!(found(script), expected);
+    assert!(is_write(&command(script)));
+    let escaped = shlex::try_join(["powershell.exe", "-Command", script]).unwrap();
+    assert_eq!(found(&escaped), expected);
+    assert!(is_write(&command(&escaped)));
+}
+
+#[test]
+fn powershell_unterminated_unicode_escapes_are_rejected_without_panicking() {
+    for source in ["\"`", "\"`中", "\"`😀", "\"value`。trailing"] {
+        assert_eq!(tokenize(source), None, "unterminated string: {source}");
+        assert!(found(&format!("Set-Content 'file.txt' {source}")).is_empty());
+    }
+}
+
+#[test]
 fn powershell_ignores_readonly_examples_uncertain_paths_and_control_flow() {
     for script in [
         "# [IO.File]::WriteAllText('comment.txt', 'new')\nGet-Content 'read.txt'",

@@ -281,23 +281,25 @@ fn tokenize(source: &str) -> Option<Vec<Statement>> {
                     }
                     if ch == b'\\' {
                         at += 1;
-                        let escaped = *bytes.get(at)?;
+                        // Even an unresolved escape consumes the whole character.
+                        // Advancing by one byte could split a non-ASCII code point.
+                        let escaped = source[at..].chars().next()?;
                         let ch = match escaped {
-                            b'\\' => '\\',
-                            b'\'' => '\'',
-                            b'"' => '"',
-                            b'n' => '\n',
-                            b'r' => '\r',
-                            b't' => '\t',
+                            '\\' => '\\',
+                            '\'' => '\'',
+                            '"' => '"',
+                            'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
                             _ => {
                                 known = false;
-                                escaped as char
+                                escaped
                             }
                         };
                         if value.len() <= MAX_PATH_BYTES {
                             value.push(ch);
                         }
-                        at += 1;
+                        at += escaped.len_utf8();
                     } else {
                         let ch = source[at..].chars().next()?;
                         if value.len() <= MAX_PATH_BYTES {
@@ -365,6 +367,19 @@ mod tests {
         let source = "from pathlib import Path\ndef replace(path, old, new):\n    p = Path(path)\n    with p.open('w', encoding='utf-8') as f:\n        f.write(new)\nreplace('src/a.rs', 'old', 'new')\np = Path('src/b.rs')\nwith p.open('w') as f:\n    f.write('new')\nPath('c.txt').write_text('ok')\n";
         assert_eq!(paths(source), ["c.txt", "src/a.rs", "src/b.rs"]);
     }
+    #[test]
+    fn non_ascii_escapes_remain_unknown_without_breaking_utf8_boundaries() {
+        for ch in ['é', '中', '。', '😀'] {
+            let source = format!("from pathlib import Path\nPath('\\{ch}.txt').write_text('ok')");
+            assert!(tokenize(&source).is_some(), "escaped path: {ch}");
+            assert!(paths(&source).is_empty(), "unknown path escape: {ch}");
+            let source =
+                format!("from pathlib import Path\nPath('file.txt').write_text('\\{ch}after')");
+            assert_eq!(paths(&source), ["file.txt"], "escaped content: {ch}");
+            assert!(tokenize(&format!("'\\{ch}")).is_none());
+        }
+    }
+
     #[test]
     fn read_only_dynamic_uncalled_and_quoted_code_are_not_writes() {
         for source in [
