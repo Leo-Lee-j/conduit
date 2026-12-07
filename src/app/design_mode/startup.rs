@@ -72,6 +72,9 @@ impl ConduitApp {
         historical: Option<u64>,
     ) -> Result<(usize, Option<u64>), &'static str> {
         let project = self.store.design.project(id).ok_or(PROJECT)?;
+        project
+            .ensure_supported()
+            .map_err(|_| "design.type_unavailable")?;
         if !self.store.workflow.tasks.iter().any(|task| {
             task.id == project.task_id
                 && same_workspace(&task.workspace, &project.workspace)

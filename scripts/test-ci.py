@@ -122,7 +122,10 @@ try {
             result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],
                                     cwd=root, env=env, capture_output=True)
             calls = (root / "calls.txt").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(Path((root / "location.txt").read_text(encoding="utf-8").strip()), root)
+            # PowerShell expands Windows 8.3 aliases such as RUNNER~1 in TEMP.
+            # Compare directory identity so either spelling verifies restoration.
+            restored = Path((root / "location.txt").read_text(encoding="utf-8").strip())
+            self.assertTrue(restored.samefile(root), f"Working directory was not restored: {restored}")
             self.assertTrue((root / "summary.md").is_file())
             return result, calls
 

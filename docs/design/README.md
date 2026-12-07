@@ -14,6 +14,7 @@
 | [运行配置](run-configurations.md) | 首批实现已交付 | 实现入口与后续候选；操作见[运行配置指南](../run-configurations.md) |
 | [手机远程控制](mobile-remote-control.md) | Web 试用已实现，完整方案未全部交付 | 完整协议目标与未实现配置能力；使用见[远控指南](../remote.md) |
 | [生命周期与预览](product-lifecycle-modes.md) | 首阶段已实现，扩展方案保留 | 原生首页、Design 工作台、按需 WebView2、完整设计快照与 Coding 基线；Test 后续设计 |
+| [Design 模式扩展性](design-mode-extensibility.md) | 阶段 1C 素材类别配置已接入（2026-12-07） | 界面原型/游戏素材、类别选择、类型版本化、未知类型恢复与后续扩展边界 |
 | [内存优化评估](memory-optimization.md) | 待确认 | 候选优化和体验取舍，未作为已交付功能 |
 
 `fixtures/chat-content.md` 是 Markdown 手工验收夹具，保留应用支持的工作区文件链接与行号语法。Mermaid 源文件和 OpenAPI 草案是可维护输入，也应保留；OpenAPI 草案不代表当前远控服务已经实现全部端点。

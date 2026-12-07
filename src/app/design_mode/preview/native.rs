@@ -85,6 +85,7 @@ impl Preview {
         dark: bool,
         window: &Window,
     ) -> std::result::Result<Self, String> {
+        project.ensure_supported()?;
         let surface = Surface::new(project, mobile, dark)?;
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
             .map_err(|e| e.to_string())?

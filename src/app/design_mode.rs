@@ -16,6 +16,9 @@ mod startup;
 mod storage;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
+mod type_picker;
+#[cfg(all(test, feature = "ui-tests"))]
+mod type_tests;
 mod views;
 mod working_copy;
 
@@ -146,6 +149,9 @@ impl ConduitApp {
         // The ordinary exit recovery owns edited drafts. A crash immediately
         // after handoff can recover the initial draft from the durable binding.
         for project in &self.store.design.projects {
+            if project.ensure_supported().is_err() {
+                continue;
+            }
             for binding in project
                 .implementation
                 .iter()

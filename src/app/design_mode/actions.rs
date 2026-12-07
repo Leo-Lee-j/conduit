@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) struct NewProject {
+    pub title: String,
+    pub goal: String,
+    pub criteria: Vec<crate::workflow::Criterion>,
+    pub project_type: crate::design::ProjectType,
+}
+
 impl ConduitApp {
     pub(super) fn new_design_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.writable || self.closing || self.design_ui.busy || self.design_save_pending() {
@@ -18,28 +25,43 @@ impl ConduitApp {
         let goal = cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.goal")));
         let criteria =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.criteria")));
+        let project_type = cx.new(|_| type_picker::TypePicker::default());
         let host = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (host, title, goal, criteria, workspace) = (
+        window.open_dialog(cx, move |dialog, window, _| {
+            let (host, title, goal, criteria, workspace, project_type) = (
                 host.clone(),
                 title.clone(),
                 goal.clone(),
                 criteria.clone(),
                 workspace.clone(),
+                project_type.clone(),
             );
             dialog
                 .title(label("design.new"))
-                .w(px(520.))
-                .content(move |content, _, cx| {
-                    let (host, title_input, goal_input, criteria_input, workspace) = (
+                .w((window.viewport_size().width - px(48.)).clamp(px(0.), px(520.)))
+                .content(move |content, window, cx| {
+                    let (
+                        host,
+                        title_input,
+                        goal_input,
+                        criteria_input,
+                        workspace,
+                        project_type_input,
+                    ) = (
                         host.clone(),
                         title.clone(),
                         goal.clone(),
                         criteria.clone(),
                         workspace.clone(),
+                        project_type.clone(),
                     );
                     content.child(
                         v_flex()
+                            .id("design-new-content")
+                            .max_h(
+                                (window.viewport_size().height - px(190.)).clamp(px(90.), px(600.)),
+                            )
+                            .overflow_y_scroll()
                             .gap_3()
                             .child(
                                 div()
@@ -51,6 +73,7 @@ impl ConduitApp {
                                     .debug_selector(|| "design-new-title".into())
                                     .child(Input::new(&title).h(px(32.))),
                             )
+                            .child(project_type.clone())
                             .child(
                                 div()
                                     .debug_selector(|| "design-new-goal".into())
@@ -85,8 +108,19 @@ impl ConduitApp {
                                             })
                                             .collect();
                                         let result = host.update(cx, |app, cx| {
-                                            app.create_design(
-                                                &workspace, title, goal, criteria, window, cx,
+                                            app.create_design_project(
+                                                &workspace,
+                                                NewProject {
+                                                    title,
+                                                    goal,
+                                                    criteria,
+                                                    project_type: project_type_input
+                                                        .read(cx)
+                                                        .selected
+                                                        .clone(),
+                                                },
+                                                window,
+                                                cx,
                                             )
                                         });
                                         if result.is_ok() {
@@ -104,6 +138,7 @@ impl ConduitApp {
         });
     }
 
+    #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn create_design(
         &mut self,
         workspace: &Path,
@@ -113,6 +148,33 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.create_design_project(
+            workspace,
+            NewProject {
+                title,
+                goal,
+                criteria,
+                project_type: Default::default(),
+            },
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn create_design_project(
+        &mut self,
+        workspace: &Path,
+        spec: NewProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let NewProject {
+            title,
+            goal,
+            criteria,
+            project_type,
+        } = spec;
+        project_type.handler()?;
         self.mode_workspace(workspace, None).map_err(label)?;
         let previous_workflow = self.store.workflow.clone();
         let mut candidate_design = self.store.design.clone();
@@ -143,7 +205,7 @@ impl ConduitApp {
             .find(|task| task.id == task_id)
             .unwrap()
             .clone();
-        let id = match candidate_design.create_project(&task, None) {
+        let id = match candidate_design.create_project_with_type(&task, None, project_type) {
             Ok(id) => id,
             Err(error) => {
                 self.store.workflow = previous_workflow;
@@ -157,7 +219,13 @@ impl ConduitApp {
             self.store.workflow = previous_workflow;
             return Err(error);
         }
-        let prompt = conversations::context_draft(&task, candidate_design.project(id));
+        let prompt = match conversations::context_draft(&task, candidate_design.project(id)) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                self.store.workflow = previous_workflow;
+                return Err(error);
+            }
+        };
         let session = match self.workflow_session(
             super::super::workflow::SessionDraft {
                 workspace,
@@ -313,10 +381,17 @@ impl ConduitApp {
                 return;
             }
         };
+        let project = project.clone();
         self.design_ui.busy = true;
         self.design_ui.error = None;
         let worker = cx.background_executor().spawn(async move {
-            let result = crate::design::capture_revision(&root, &entry, &destination, &task);
+            let result = crate::design::capture_project_revision(
+                &project,
+                &root,
+                &entry,
+                &destination,
+                &task,
+            );
             (
                 root,
                 entry,
@@ -365,6 +440,7 @@ impl ConduitApp {
     fn selected_handoff_project(&self, id: u64, revision: &str) -> Option<&DesignProject> {
         self.design_project().filter(|project| {
             self.design_ui.mode == WorkMode::Design
+                && project.ensure_supported().is_ok()
                 && project.id == id
                 && project.viewed_revision.as_deref() == Some(revision)
         })
@@ -516,6 +592,9 @@ impl ConduitApp {
                     let current = app
                         .selected_handoff_project(project.id, &revision.id)
                         .ok_or(label("design.version_changed"))?;
+                    if current.revision(&revision.id) != Some(&revision) {
+                        return Err(label("design.version_changed").into());
+                    }
                     let prompt = crate::design::handoff_prompt(current, &revision);
                     let previous_context = app.design_navigation_target();
                     let coding_context = app.design_ui.coding_context.clone();

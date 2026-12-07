@@ -13,6 +13,7 @@ struct NewDesign {
     title: Entity<InputState>,
     goal: Entity<TextareaState>,
     criteria: Entity<TextareaState>,
+    project_type: Entity<type_picker::TypePicker>,
 }
 
 impl ConduitApp {
@@ -159,6 +160,7 @@ impl ProjectPicker {
                 goal: cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.goal"))),
                 criteria: cx
                     .new(|cx| TextareaState::new(window, cx).placeholder(label("design.criteria"))),
+                project_type: cx.new(|_| type_picker::TypePicker::default()),
             });
         }
         cx.notify();
@@ -190,7 +192,17 @@ impl ProjectPicker {
                     ..Default::default()
                 })
                 .collect();
-            app.create_design(&workspace, title, goal, criteria, window, cx)
+            app.create_design_project(
+                &workspace,
+                actions::NewProject {
+                    title,
+                    goal,
+                    criteria,
+                    project_type: form.project_type.read(cx).selected.clone(),
+                },
+                window,
+                cx,
+            )
         });
         match result {
             Ok(()) => {
@@ -253,6 +265,16 @@ impl ProjectPicker {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_semibold().child(project.title.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette().muted))
+                                    .child(label(if project.ensure_supported().is_err() {
+                                        "design.type_unavailable"
+                                    } else {
+                                        project.project_type.label_key()
+                                    })),
+                            )
                             .child(div().text_xs().text_color(rgb(palette().muted)).child(path)),
                     )
                     .child(
@@ -264,6 +286,7 @@ impl ProjectPicker {
                             .selected(app.store.design.selected_project == Some(id))
                             .disabled(
                                 !ready
+                                    || project.ensure_supported().is_err()
                                     || project.design_session.is_some_and(|s| {
                                         app.pending_new_session(s)
                                             || app.session_draft_save_pending(s)
@@ -294,6 +317,7 @@ impl Render for ProjectPicker {
                     &[("path", display_path(&form.workspace))],
                 )))
                 .child(Input::new(&form.title).h(px(32.)))
+                .child(form.project_type.clone())
                 .child(Textarea::new(&form.goal).h(px(100.)))
                 .child(Textarea::new(&form.criteria).h(px(80.)))
                 .child(

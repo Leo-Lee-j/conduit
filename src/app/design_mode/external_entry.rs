@@ -20,6 +20,7 @@ enum Target {
 impl ExternalEntry {
     /// Capture selection identity on the UI thread. All filesystem work is deferred to resolve.
     pub(super) fn for_project(project: &DesignProject) -> Option<Self> {
+        project.ensure_supported().ok()?;
         let target = match project.viewed_revision.as_deref() {
             Some(id) => {
                 let revision = project.revision(id)?;
