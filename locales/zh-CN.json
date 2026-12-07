@@ -1962,6 +1962,7 @@
   "domain.workspace_write_description": "允许工作区内操作、联网和搜索；限制工作区外文件修改",
   "domain.full_access": "完全权限",
   "domain.full_access_description": "允许修改工作区外的内容",
+  "design.permission_confined": "设计会话：在设计工作目录内拥有完全权限，源项目只读；无法核验写入路径的命令需要确认",
   "domain.request_to_use": "请求使用 ",
   "domain.submitted_approval_for_this_operation": "已提交允许本次操作：",
   "domain.submitted_denial_for_this_operation": "已提交拒绝本次操作：",

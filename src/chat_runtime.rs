@@ -93,6 +93,8 @@ pub struct StartRequest {
     pub executable: PathBuf,
     pub cwd: PathBuf,
     pub additional_directories: Vec<PathBuf>,
+    /// The session belongs to a design project; `cwd` is its managed directory.
+    pub design_confined: bool,
     pub prompt: String,
     pub native_id: Option<String>,
     pub model: Option<String>,
@@ -240,6 +242,7 @@ impl ChatRuntime {
             intent: Default::default(),
             cwd: cwd.clone(),
             additional_directories: Vec::new(),
+            design_confined: false,
             prompt,
             native_id: None,
             model,
@@ -269,6 +272,7 @@ impl ChatRuntime {
             executable,
             cwd,
             additional_directories: Vec::new(),
+            design_confined: false,
             prompt,
             native_id,
             model,
@@ -293,6 +297,7 @@ impl ChatRuntime {
             executable,
             cwd,
             additional_directories,
+            design_confined,
             prompt,
             native_id,
             model,
@@ -304,11 +309,22 @@ impl ChatRuntime {
         let adapter = (provider.descriptor().adapter)(AdapterRequest {
             intent,
             cwd: cwd.clone(),
-            additional_directories,
+            // A confined design run receives no extra writable roots.
+            additional_directories: if design_confined {
+                Vec::new()
+            } else {
+                additional_directories
+            },
+            design_confined,
             prompt,
             native_id,
             model,
-            permission,
+            // Every engine starts a design run at workspace scope, never full access.
+            permission: if design_confined {
+                PermissionLevel::WorkspaceWrite
+            } else {
+                permission
+            },
             tool_policy,
             effort,
             route,

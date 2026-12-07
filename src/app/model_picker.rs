@@ -847,11 +847,18 @@ impl ConduitApp {
     pub(super) fn permission_picker(&self, view: Entity<Self>) -> AnyElement {
         let binding = self.composer_binding();
         let provider = self.composer_selection_for(&binding).engine;
-        let permission = self
+        // Design conversations always run confined to their managed directory.
+        let design = self
             .send_target(true)
-            .and_then(|id| self.session(id))
-            .map(|session| session.permission)
-            .unwrap_or(self.composer_permission());
+            .is_some_and(|id| self.store.design.conversation_owner(id).is_some());
+        let permission = if design {
+            PermissionLevel::WorkspaceWrite
+        } else {
+            self.send_target(true)
+                .and_then(|id| self.session(id))
+                .map(|session| session.permission)
+                .unwrap_or(self.composer_permission())
+        };
         let warning = permission == PermissionLevel::FullAccess;
         ChoicePicker::new("permission-picker-trigger")
             .ghost()
@@ -860,8 +867,12 @@ impl ConduitApp {
             .label(permission.label())
             .searchable(false)
             .menu_width(px(260.))
-            .disabled(!self.writable || self.closing)
-            .tooltip(permission.description_for(provider))
+            .disabled(!self.writable || self.closing || design)
+            .tooltip(if design {
+                conduit::i18n::text_static("design.permission_confined")
+            } else {
+                permission.description_for(provider)
+            })
             .render_trigger(move |_, _| {
                 h_flex()
                     .gap_1()
@@ -981,6 +992,10 @@ impl ConduitApp {
             return;
         }
         let target = self.send_target(true);
+        if target.is_some_and(|id| self.store.design.conversation_owner(id).is_some()) {
+            // Fixed by the design sandbox; never change or escalate it here.
+            return;
+        }
         if let Some(id) = target
             && let Some(session) = self.session_mut(id)
             && session.permission != permission

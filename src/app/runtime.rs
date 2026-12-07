@@ -624,6 +624,8 @@ impl ConduitApp {
             crate::commands::RequestIntent::Command(_) | crate::commands::RequestIntent::Fork(_)
         )
         .then(|| (provider, executable.clone()));
+        // Same ownership that chose `cwd` above; UI selection never decides it.
+        let design_confined = self.store.design.conversation_owner(id).is_some();
         let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
@@ -631,6 +633,7 @@ impl ConduitApp {
             executable,
             cwd,
             additional_directories: Vec::new(),
+            design_confined,
             prompt,
             native_id,
             model: model.clone(),

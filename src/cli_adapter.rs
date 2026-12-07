@@ -71,6 +71,8 @@ pub struct AdapterRequest {
     pub cwd: PathBuf,
     /// Working copies explicitly selected in this session, never paths from model output.
     pub additional_directories: Vec<PathBuf>,
+    /// Design conversation: write only inside `cwd`, never escalate to full access.
+    pub design_confined: bool,
     pub prompt: String,
     pub native_id: Option<String>,
     pub model: Option<String>,

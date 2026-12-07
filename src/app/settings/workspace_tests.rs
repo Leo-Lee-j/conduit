@@ -728,6 +728,7 @@ fn settings_cli_updates_only_wait_for_the_target_engine(cx: &mut TestAppContext)
                     executable: std::env::current_exe().unwrap().join("missing-cli.exe"),
                     cwd: std::env::temp_dir(),
                     additional_directories: Vec::new(),
+                    design_confined: false,
                     prompt: "fixture".into(),
                     native_id: None,
                     model: None,

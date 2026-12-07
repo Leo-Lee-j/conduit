@@ -206,8 +206,9 @@ impl ConduitApp {
         };
         format!(
             "Conduit design context for this turn (current selection supersedes older working-copy locations):\n{context}\n\n\
-             This session runs in the application-managed execution_directory. Save all generated files there. \
-             The source_workspace is reference context only; do not write product code there during Design. \
+             This session runs in the application-managed execution_directory, where you have full working access. Save all generated files there. \
+             The source_workspace is read-only reference context: you may read it, but never create, modify, move or delete anything there during Design. \
+             Writes outside the execution_directory are rejected; do not try to work around this with shell commands. \
              For a new prototype, write index.html and relative assets in working_directory; the canvas discovers it automatically. \
              When the user asks for new A/B variants, create their HTML files only inside the selected working_directory. \
              After writing the files, add their relative HTML paths to .conduit-artboards.json in that same directory \

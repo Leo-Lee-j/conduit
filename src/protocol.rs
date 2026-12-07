@@ -14,6 +14,7 @@ mod codex_commands;
 mod codex_fork;
 mod codex_items;
 mod codex_model_switch;
+mod design_confinement;
 #[cfg(windows)]
 mod codex_windows;
 #[cfg(all(test, windows))]
@@ -230,6 +231,8 @@ pub struct Protocol {
     model: Option<String>,
     permission: PermissionLevel,
     tool_policy: ToolPolicy,
+    /// Design conversation: writes stay inside `cwd`; see design_confinement.
+    design_confined: bool,
     codex_automation_config_pending: bool,
     reasoning_effort: crate::providers::ReasoningEffort,
     codex_reasoning: reasoning::CodexReasoning,
@@ -329,6 +332,7 @@ impl Protocol {
             route: Default::default(),
             permission: PermissionLevel::default(),
             tool_policy: ToolPolicy::default(),
+            design_confined: false,
             codex_automation_config_pending: false,
             text_only: false,
             thread_id: None,
@@ -366,13 +370,27 @@ impl Protocol {
         self.provider
     }
     pub fn with_permission(mut self, permission: PermissionLevel) -> Self {
-        self.permission = self.tool_policy.permission(permission);
+        self.permission = self.confined_permission(self.tool_policy.permission(permission));
         self
     }
     pub fn with_tool_policy(mut self, tool_policy: ToolPolicy) -> Self {
         self.tool_policy = tool_policy;
-        self.permission = tool_policy.permission(self.permission);
+        self.permission = self.confined_permission(tool_policy.permission(self.permission));
         self
+    }
+    /// Design conversations work at workspace scope inside their managed
+    /// directory, whatever the session selected, and never escalate.
+    pub fn with_design_confinement(mut self, confined: bool) -> Self {
+        self.design_confined = confined;
+        self.permission = self.confined_permission(self.permission);
+        self
+    }
+    fn confined_permission(&self, permission: PermissionLevel) -> PermissionLevel {
+        if self.design_confined && self.tool_policy != ToolPolicy::Automation {
+            PermissionLevel::WorkspaceWrite
+        } else {
+            permission
+        }
     }
     pub fn with_additional_directories(mut self, directories: Vec<std::path::PathBuf>) -> Self {
         self.additional_directories = directories;
@@ -396,7 +414,7 @@ impl Protocol {
     /// An explicit full-access selection may also authorize the current turn's
     /// approval gates. It does not pretend to reconfigure a running CLI sandbox.
     pub fn enable_full_access(&mut self) {
-        if !self.text_only && self.tool_policy != ToolPolicy::Automation {
+        if !self.text_only && !self.design_confined && self.tool_policy != ToolPolicy::Automation {
             self.permission = PermissionLevel::FullAccess;
         }
     }
@@ -413,6 +431,10 @@ impl Protocol {
             )
         } else if self.permission == PermissionLevel::ReadOnly {
             Some(false)
+        } else if self.design_confined && self.provider == Provider::Claude {
+            // Claude has no native write sandbox: settle path-checkable tools
+            // here and leave unverifiable commands to the user.
+            design_confinement::claude_decision(&self.cwd, approval)
         } else if self.permission == PermissionLevel::WorkspaceWrite
             && self.provider == Provider::Codex
         {
@@ -497,6 +519,7 @@ impl Protocol {
         if !self.text_only
             && self.tool_policy == ToolPolicy::Chat
             && self.permission == PermissionLevel::WorkspaceWrite
+            && !self.design_confined
         {
             for directory in &self.additional_directories {
                 if directory.is_absolute() {
@@ -626,6 +649,7 @@ impl Protocol {
                 if !self.text_only
                     && self.tool_policy == ToolPolicy::Chat
                     && self.permission != PermissionLevel::ReadOnly
+                    && !self.design_confined
                 {
                     for directory in &self.additional_directories {
                         if directory.is_absolute() {

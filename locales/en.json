@@ -1962,6 +1962,7 @@
   "domain.workspace_write_description": "Allow workspace operations, network access and search; restrict external file changes",
   "domain.full_access": "Full access",
   "domain.full_access_description": "Allow changes beyond the workspace",
+  "design.permission_confined": "Design conversation: full access inside the design working directory, source project read-only; commands whose writes cannot be verified need approval",
   "domain.request_to_use": "Request to use ",
   "domain.submitted_approval_for_this_operation": "Submitted approval for this operation: ",
   "domain.submitted_denial_for_this_operation": "Submitted denial for this operation: ",
