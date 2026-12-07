@@ -345,6 +345,28 @@ impl ConduitApp {
         self.focus_sidebar(window, cx);
     }
 
+    fn select_sidebar_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.store.workspaces.get(index) else {
+            return;
+        };
+        // Tree selection is independent of the active conversation and its composer.
+        self.sidebar.keyboard_row = self
+            .sidebar
+            .rows
+            .iter()
+            .find(
+                |row| matches!(row, cache::Row::Workspace { path, .. } if *path == workspace.path),
+            )
+            .cloned();
+        self.refresh_sidebar();
+        self.focus_sidebar(window, cx);
+    }
+
     fn activate_sidebar_workspace(
         &mut self,
         index: usize,
@@ -1379,7 +1401,10 @@ impl ConduitApp {
         let workspace = &self.store.workspaces[index];
         let app_entity = cx.entity();
         let can_edit = self.writable && !self.closing;
-        let workspace_selected = self.selected_workspace == Some(index);
+        let workspace_selected = match self.sidebar.keyboard_row.as_ref() {
+            Some(cache::Row::Workspace { path, .. }) => *path == workspace.path,
+            _ => self.selected_workspace == Some(index),
+        };
         let nested = self.sidebar.projects.parent(&workspace.path).is_some();
         let collapsed = self.workspace_collapsed(&workspace.path);
         let importing = self.history_loading.contains(&workspace.path);
@@ -1497,8 +1522,14 @@ impl ConduitApp {
                     },
                 ))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.activate_sidebar_workspace(index, last, window, cx)))
-            .child(self.sidebar_workspace_icon(index, collapsed, can_edit, cx))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.activate_sidebar_workspace(index, last, window, cx);
+                } else if event.click_count() <= 1 {
+                    this.select_sidebar_workspace(index, window, cx);
+                }
+            }))
+            .child(self.sidebar_workspace_icon(index, last, collapsed, can_edit, cx))
             .child(div().debug_selector(move || format!("workspace-name-{index}")).flex_1().min_w_0().font_semibold().truncate().child(workspace.name()))
             .when(pinned, |row| {
                 row.child(
@@ -1628,6 +1659,7 @@ impl ConduitApp {
     fn sidebar_workspace_icon(
         &self,
         index: usize,
+        session: Option<u64>,
         collapsed: bool,
         can_edit: bool,
         cx: &mut Context<Self>,
@@ -1669,9 +1701,13 @@ impl ConduitApp {
                 } else {
                     conduit::i18n::text_static("sidebar.collapse_workspace")
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_sidebar_workspace(&path, window, cx);
+                    if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                        this.activate_sidebar_workspace(index, session, window, cx);
+                    } else if event.click_count() <= 1 {
+                        this.select_sidebar_workspace(index, window, cx);
+                    }
                 }))
                 .into_any_element();
         }
