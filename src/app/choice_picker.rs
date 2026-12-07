@@ -343,9 +343,7 @@ impl RenderOnce for ChoicePicker {
                     .with_size(self.size)
                     .w_full()
                     .h_full()
-                    .when_some(self.style.size.height.clone(), |combo, height| {
-                        combo.h(height)
-                    })
+                    .when_some(self.style.size.height, |combo, height| combo.h(height))
                     .disabled(self.disabled)
                     .appearance(self.appearance)
                     .menu_width(menu_width)
