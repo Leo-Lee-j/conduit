@@ -102,6 +102,7 @@ impl ConduitApp {
                 || self.queued_messages.contains_key(&id)
                 || self.session_control.runs.contains_key(&id)
                 || self.session_control.queue_saves.contains_key(&id)
+                || self.session_control.queue_removals.contains_key(&id)
                 || self.session_draft_save_pending(id)
                 || self
                     .store

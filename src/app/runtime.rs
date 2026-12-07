@@ -626,6 +626,20 @@ impl ConduitApp {
         .then(|| (provider, executable.clone()));
         // Same ownership that chose `cwd` above; UI selection never decides it.
         let design_confined = self.store.design.conversation_owner(id).is_some();
+        let tool_policy =
+            if self.store.scheduler.runs.iter().any(|run| {
+                run.session == Some(id) && run.status == crate::automation::Status::Running
+            }) {
+                crate::cli_adapter::ToolPolicy::Automation
+            } else {
+                crate::cli_adapter::ToolPolicy::Chat
+            };
+        let launch_permission =
+            if design_confined && tool_policy != crate::cli_adapter::ToolPolicy::Automation {
+                PermissionLevel::WorkspaceWrite
+            } else {
+                tool_policy.permission(permission)
+            };
         let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
@@ -638,13 +652,7 @@ impl ConduitApp {
             native_id,
             model: model.clone(),
             permission,
-            tool_policy: if self.store.scheduler.runs.iter().any(|run| {
-                run.session == Some(id) && run.status == crate::automation::Status::Running
-            }) {
-                crate::cli_adapter::ToolPolicy::Automation
-            } else {
-                crate::cli_adapter::ToolPolicy::Chat
-            },
+            tool_policy,
             effort,
             route: std::mem::take(&mut route),
         });
@@ -669,6 +677,7 @@ impl ConduitApp {
             .filter(|_| provider.descriptor().commands.is_some())
             .map(|context| self.chat_commands.catalog.begin(context));
         if let Some(run) = self.session_control.runs.get_mut(&id) {
+            run.launch_permission = launch_permission;
             run.usage_service = usage_service;
             run.intent = intent;
             run.command_executable = command_executable;
@@ -916,8 +925,19 @@ impl ConduitApp {
             cx.notify();
         }
         if self.store.ui.performance_monitor && self.performance.read(cx).sample_due() {
+            let (total, largest) = self
+                .store
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.sessions)
+                .filter(|session| session.transcript.loaded)
+                .map(|session| crate::transcript::resident_bytes(&session.messages))
+                .fold((0, 0), |(total, largest), bytes| {
+                    (total + bytes, largest.max(bytes))
+                });
             // Notify only the diagnostics view; idle chats need no extra rebuild.
             self.performance.update(cx, |monitor, cx| {
+                monitor.record_transcript_memory(total, largest);
                 monitor.sample();
                 cx.notify();
             });

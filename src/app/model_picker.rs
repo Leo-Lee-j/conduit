@@ -851,20 +851,41 @@ impl ConduitApp {
                 .map(|session| session.permission)
                 .unwrap_or(self.composer_permission())
         };
-        let warning = permission == PermissionLevel::FullAccess;
+        let run = self
+            .send_target(true)
+            .and_then(|id| self.session_control.runs.get(&id));
+        let warning = permission == PermissionLevel::FullAccess
+            || run.is_some_and(|run| {
+                run.launch_permission == PermissionLevel::FullAccess || run.full_access_requested
+            });
+        let label = if run.is_some() {
+            conduit::i18n::format(
+                "model_picker.next_permission",
+                &[("permission", permission.label().into())],
+            )
+        } else {
+            permission.label().to_owned()
+        };
+        let tooltip = if design {
+            conduit::i18n::text("design.permission_confined")
+        } else if run.is_some() {
+            format!(
+                "{}\n{}",
+                permission.description_for(provider),
+                conduit::i18n::text("model_picker.permission_timing")
+            )
+        } else {
+            permission.description_for(provider).into()
+        };
         ChoicePicker::new("permission-picker-trigger")
             .ghost()
             .w(ui_text_size(150.))
             .h(px(28.))
-            .label(permission.label())
+            .label(label.clone())
             .searchable(false)
-            .menu_width(px(260.))
+            .menu_width(px(320.))
             .disabled(!self.writable || self.closing || design)
-            .tooltip(if design {
-                conduit::i18n::text_static("design.permission_confined")
-            } else {
-                permission.description_for(provider)
-            })
+            .tooltip(tooltip)
             .render_trigger(move |_, _| {
                 h_flex()
                     .gap_1()
@@ -890,7 +911,7 @@ impl ConduitApp {
                             } else {
                                 palette().muted
                             }))
-                            .child(permission.label()),
+                            .child(label.clone()),
                     )
                     .into_any_element()
             })
@@ -930,6 +951,29 @@ impl ConduitApp {
 
     pub(super) fn permission_option_content(option: PermissionLevel, active: bool) -> Div {
         Self::permission_option_with_description(option, active, option.description())
+    }
+
+    pub(super) fn permission_turn_notice(&self) -> Option<String> {
+        let id = self.send_target(true)?;
+        let run = self.session_control.runs.get(&id)?;
+        let next = self.session(id)?.permission;
+        if next == run.launch_permission && !run.full_access_requested {
+            return None;
+        }
+        let mut notice = conduit::i18n::format(
+            "model_picker.permission_turn_notice",
+            &[
+                ("current", run.launch_permission.label().into()),
+                ("next", next.label().into()),
+            ],
+        );
+        if run.full_access_requested {
+            notice.push(' ');
+            notice.push_str(&conduit::i18n::text(
+                "model_picker.permission_approval_requested",
+            ));
+        }
+        Some(notice)
     }
 
     fn permission_option_with_description(
@@ -998,9 +1042,10 @@ impl ConduitApp {
             self.set_composer_permission(permission);
         }
         if permission == PermissionLevel::FullAccess
-            && let Some(run) = target.and_then(|id| self.session_control.runs.get(&id))
+            && let Some(run) = target.and_then(|id| self.session_control.runs.get_mut(&id))
         {
             run.runtime.enable_full_access();
+            run.full_access_requested = true;
         }
         // Sandbox changes apply to the next turn. Explicit full access also
         // resolves the active turn's approval gates, without restarting it.

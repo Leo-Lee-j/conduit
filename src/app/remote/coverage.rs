@@ -19,6 +19,17 @@ fn all_workspaces_use_stable_ids_and_removed_sessions_are_unavailable(cx: &mut T
             assert_eq!(list["items"].as_array().unwrap().len(), 2);
             assert_eq!(list["items"][1]["running_count"], 1);
             let second = list["items"][1]["id"].as_str().unwrap().to_owned();
+            let (restarted, _requests) = Host::start("", None).unwrap();
+            assert_ne!(host.epoch(), restarted.epoch());
+            assert_eq!(
+                workspace_id(&restarted, &app.store.workspaces[1].path),
+                second
+            );
+            assert_ne!(
+                workspace_id(&restarted, PathBuf::from("C:/one/conduit").as_path()),
+                workspace_id(&restarted, PathBuf::from("C:/two/conduit").as_path())
+            );
+            restarted.stop();
             let sessions = app
                 .remote_read(
                     &host,

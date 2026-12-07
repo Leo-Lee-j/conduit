@@ -3,6 +3,7 @@ use super::*;
 use crate::usage_ledger::ApiRequestOutcome;
 impl ConduitApp {
     pub(super) fn poll_streams(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let poll_started = Instant::now();
         self.maintain_file_proposals(cx);
         self.poll_child_controls(window, cx);
         self.poll_child_histories(cx);
@@ -15,7 +16,8 @@ impl ConduitApp {
             cx.notify();
         }
         let follow = self.at_bottom && !self.timeline.read(cx).wheel_pending(self);
-        // A global fair budget limits both concurrent streams and large events.
+        // This budget bounds dequeueing, not event application or postprocessing.
+        let drain_started = Instant::now();
         let mut incoming = Vec::new();
         let mut ids = self
             .session_control
@@ -51,6 +53,7 @@ impl ConduitApp {
                 }
             }
         }
+        let drain_elapsed = drain_started.elapsed();
         if self.store.ui.performance_monitor {
             self.performance
                 .update(cx, |monitor, _| monitor.record_events(incoming.len()));
@@ -922,6 +925,12 @@ impl ConduitApp {
         }
         for id in completed_turns {
             self.dispatch_queued_message(id, cx);
+        }
+        if self.store.ui.performance_monitor && !ids.is_empty() {
+            let elapsed = poll_started.elapsed();
+            self.performance.update(cx, |monitor, _| {
+                monitor.record_stream_poll(elapsed, drain_elapsed)
+            });
         }
     }
 }

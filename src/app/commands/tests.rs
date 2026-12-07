@@ -28,9 +28,14 @@ fn draft(app: &Entity<ConduitApp>, text: &str, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn assert_new_session_controls(cx: &mut VisualTestContext) {
+fn assert_new_session_controls(cx: &mut VisualTestContext, sidebar: bool) {
     cx.update(|window, _| {
-        for id in ["permission-picker-trigger", "session-data-panel"] {
+        let controls = if sidebar {
+            &["permission-picker-trigger", "session-data-panel"][..]
+        } else {
+            &["permission-picker-trigger"][..]
+        };
+        for &id in controls {
             assert!(
                 gpui_kit::base::test_support::find(
                     window,
@@ -159,7 +164,7 @@ fn compact_captures_executable_before_minting_first_restored_call(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn commands_new_creates_a_session_with_permissions_and_default_data_sidebar(
+fn commands_new_creates_a_session_with_permissions_and_remembers_closed_sidebar(
     cx: &mut TestAppContext,
 ) {
     let _locale = crate::test_support::chinese();
@@ -217,12 +222,9 @@ fn commands_new_creates_a_session_with_permissions_and_default_data_sidebar(
         assert!(this.input.read(cx).value().is_empty());
         assert!(this.input.read(cx).focus_handle(cx).is_focused(window));
         assert!(this.session_control.runs.is_empty());
-        assert!(
-            this.plugins
-                .right_is(conduit::plugins::builtins::SESSION_DATA)
-        );
+        assert!(!this.plugins.right_open());
     });
-    assert_new_session_controls(cx);
+    assert_new_session_controls(cx, false);
     assert!(cx.debug_bounds("chat-command-menu").is_none());
 }
 
@@ -264,7 +266,7 @@ fn commands_new_from_workspace_draft_creates_a_session_and_keeps_explicit_model(
         })
     });
     draw(cx);
-    assert_new_session_controls(cx);
+    assert_new_session_controls(cx, true);
 }
 
 #[gpui_kit::test]

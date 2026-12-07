@@ -210,6 +210,9 @@ pub(super) struct ActiveRun {
     pub(super) command_draft: Option<super::runtime::saves::SentComposer>,
     pub(super) command_executable: Option<(Provider, PathBuf)>,
     pub(super) runtime: ChatRuntime,
+    /// Captured at launch; changing the next-turn preference cannot change the sandbox.
+    pub(super) launch_permission: PermissionLevel,
+    pub(super) full_access_requested: bool,
     pub(super) pending_save: Option<super::runtime::PendingTurn>,
     pub(super) cleanup_error: Option<String>,
     /// Git worktree shared by this turn's files and index.
@@ -280,6 +283,8 @@ impl ActiveRun {
         usage.turn_elapsed_ms = None;
         Self {
             runtime,
+            launch_permission: PermissionLevel::default(),
+            full_access_requested: false,
             usage_key: format!(
                 "{}-{}-{}",
                 NEXT_USAGE.fetch_add(1, Ordering::Relaxed),

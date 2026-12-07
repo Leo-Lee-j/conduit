@@ -200,6 +200,17 @@ fn session_data_opens_on_session_entry_and_respects_manual_changes(cx: &mut Test
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
     draw(cx);
+    cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.close_right_view(window, cx)));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.switch(0, Some(1), window, cx)));
+    cx.update(|_, cx| assert!(!app.read(cx).plugins.right_open()));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_right_view(&ViewId::new(builtins::SESSION_DATA).unwrap(), window, cx);
+        })
+    });
+    draw(cx);
     assert!(cx.element_bounds("session-data-panel").is_some());
     assert!(cx.element_bounds("session-data-tool-details").is_some());
     cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::SESSION_DATA)));
@@ -584,10 +595,11 @@ fn tool_state_isolated_across_sessions_workspaces_and_stale_clicks(cx: &mut Test
             })
         });
         draw(cx);
-        assert!(cx.element_bounds("session-data-panel").is_some());
+        cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
         // A click queued from the old chat cannot select the new session's same message key.
         choose_tool(&app, cx, 1);
-        assert!(cx.element_bounds("session-data-panel").is_some());
+        cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
+        assert!(cx.element_bounds("copy-details").is_none());
         choose_tool(&app, cx, session);
         assert!(copied(cx).contains(&format!("session {session} output")));
         cx.update(|_, cx| {
@@ -717,7 +729,7 @@ fn rail_routes_two_owners_and_rejects_unbound_stale_revoked_views(cx: &mut TestA
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
     draw(cx);
-    assert!(cx.element_bounds("session-data-panel").is_some());
+    assert!(cx.element_bounds("rendered-test.beta.view-2").is_some());
     open(&app, cx, "test.beta.view");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {

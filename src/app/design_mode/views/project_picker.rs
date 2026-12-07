@@ -187,6 +187,7 @@ impl ProjectPicker {
                 .map(|text| crate::workflow::Criterion {
                     text: text.to_owned(),
                     done: false,
+                    ..Default::default()
                 })
                 .collect();
             app.create_design(&workspace, title, goal, criteria, window, cx)

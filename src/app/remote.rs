@@ -167,11 +167,16 @@ fn metadata_version(host: &Host, session: &SessionRecord) -> String {
     version(host, session.id, hash.finish())
 }
 
-fn workspace_id(host: &Host, path: &Path) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    (host.epoch(), path).hash(&mut hash);
-    format!("{}-{:016x}", host.epoch(), hash.finish())
+fn workspace_id(_host: &Host, path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    // Stable across listener/application restarts and independent of list order.
+    // The epoch still guards mutations; this ID is only a workspace address.
+    let mut hash = Sha256::new();
+    hash.update(b"conduit-remote-workspace-v1\0");
+    hash.update(Store::path().to_string_lossy().as_bytes());
+    hash.update(b"\0");
+    hash.update(path.to_string_lossy().as_bytes());
+    format!("w-{:x}", hash.finalize())
 }
 
 fn model_fingerprint(session: &SessionRecord) -> String {

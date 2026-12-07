@@ -17,11 +17,12 @@ const sessionStateLabels = {
 const model = {
   auth: null, ready: false, system: null, workspace: null, workspaces: [], session: null, approval: null, archived: false,
   sessions: [], history: [], latest: [], earlierCursor: null, nextSession: null,
+  liveRevision: 0, liveUpdates: new Map(),
   eventSource: null, timer: null, updating: false, again: false, online: false,
   pending: null, checking: false, metadata: null, generation: 0,
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
-  lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null,
+  lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.hash) history.replaceState(null, "", location.pathname);
@@ -136,27 +137,38 @@ function events() {
   const stream = new EventSource(apiPath + `/events?session=${session}`);
   model.eventSource = stream;
   stream.addEventListener("refresh", refreshSoon);
-  stream.addEventListener("live", liveMessage);
+  stream.addEventListener("live", event => { if (model.eventSource === stream) liveMessage(event); });
   stream.onerror = () => { online(false); refreshSoon(); };
 }
 
 function liveMessage(event) {
   const data = JSON.parse(event.data);
   if (data.session_id !== String(model.session?.id)) return;
-  model.latest = [{
+  const item = {
     id: data.id,
     kind: data.kind,
     text_preview: data.text_preview,
     content_truncated: data.content_truncated,
-  }];
+  };
+  model.liveUpdates.set(item.id, {item, revision: ++model.liveRevision});
+  upsertLiveMessage(item);
   renderMessages("ready");
   model.chatReady = true;
 }
 
+function upsertLiveMessage(item) {
+  const page = model.history.some(message => message.id === item.id) ? model.history : model.latest;
+  const index = page.findIndex(message => message.id === item.id);
+  if (index < 0) page.push(item);
+  else page[index] = { ...page[index], ...item };
+}
+
 function desktopRestarted() {
   model.generation++;
-  model.restoredWorkspace = model.workspace?.name || null;
+  model.liveUpdates.clear();
+  model.restoredWorkspace = model.workspace ? {id: model.workspace.id, name: model.workspace.name} : null;
   model.auth = null;
+  model.authRetry = true;
   model.system = null;
   model.workspace = null;
   model.ready = false;
@@ -239,6 +251,7 @@ function switchWorkspace(id) {
   const workspace = model.workspaces.find(item => item.id === id);
   if (!workspace || workspace.id === model.workspace?.id) return;
   model.workspace = workspace;
+  model.workspaceChoiceRequired = false;
   stored("conduit-workspace", id);
   model.sessionFresh = false;
   exitChat();
@@ -322,12 +335,20 @@ async function refresh() {
       model.system = { ...system, local_time: Math.floor(Date.now() / 1000) };
       model.workspaces = workspaces;
       const selected = model.workspace?.id || stored("conduit-workspace");
-      // Workspace IDs change with each desktop launch; keep the same workspace by name.
+      // Current desktops use persistent identities. Older desktops may change IDs;
+      // only restore by name when it is unambiguous.
       const restored = model.restoredWorkspace;
       model.restoredWorkspace = null;
-      model.workspace = workspaces.find(item => item.id === selected)
-        || (restored && workspaces.find(item => item.name === restored))
-        || workspaces[0] || null;
+      const matches = restored ? workspaces.filter(item => item.name === restored.name) : [];
+      model.workspace = workspaces.find(item => item.id === selected || item.id === restored?.id)
+        || (matches.length === 1 ? matches[0] : null)
+        || (restored || model.workspaceChoiceRequired ? null : workspaces[0]) || null;
+      if (restored && !model.workspace) {
+        model.workspaceChoiceRequired = true;
+        model.resumeChat = false;
+        model.sessions = [];
+        notice("无法唯一确定之前的工作区，请重新选择。");
+      }
       if (model.workspace) stored("conduit-workspace", model.workspace.id);
       model.ready = true;
       renderWorkspaces();
@@ -343,11 +364,13 @@ async function refresh() {
       await refreshSessionStatus(generation);
       if (generation !== model.generation) return;
       if (model.loadingOlder) return;
+      const liveRevision = model.liveRevision;
+      const previous = [...model.history, ...model.latest];
       const [messages, approvals] = await Promise.all([
         api(`/sessions/${id}/messages`), api(`/sessions/${id}/approvals`),
       ]);
       if (generation !== model.generation) return;
-      const transcript = await mergeMessages(id, messages, generation);
+      const transcript = await mergeMessages(id, messages, generation, previous);
       if (generation !== model.generation) return;
       model.approval = approvals.items[0] || null;
       model.chatReady = messages.transcript_state === "ready";
@@ -355,6 +378,12 @@ async function refresh() {
         model.history = transcript.history;
         model.latest = messages.items;
         model.earlierCursor = transcript.cursor;
+        // HTTP may finish after a newer SSE update. Apply only events received
+        // during this snapshot, preserving chronological position and metadata.
+        for (const [key, update] of model.liveUpdates) {
+          if (update.revision > liveRevision) upsertLiveMessage(update.item);
+          else model.liveUpdates.delete(key);
+        }
       }
       renderSessionStatus();
       renderMessages(messages.transcript_state);
@@ -404,9 +433,8 @@ async function refreshSessionList(generation) {
   }
 }
 
-async function mergeMessages(id, messages, generation) {
+async function mergeMessages(id, messages, generation, previous = [...model.history, ...model.latest]) {
   if (messages.transcript_state !== "ready") return null;
-  const previous = [...model.history, ...model.latest];
   const known = new Set(previous.map(({id}) => id));
   let incoming = messages.items;
   let cursor = messages.next_cursor;
@@ -588,22 +616,28 @@ function errorContent(error) {
   return parts;
 }
 
+const messageVersions = new WeakMap();
 function renderMessages(transcript, forceBottom = false) {
   const scroll = $("messages-scroll");
   const bottom = forceBottom || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 70;
   const combined = new Map([...model.history, ...model.latest].map((item) => [item.id, item]));
-  // Only the last item is editable while generating. Keep stable items; cheaper and preserves selection.
-  const needSync = JSON.stringify([transcript, model.earlierCursor, [...combined.keys()]]);
-  if ($("messages").dataset.needSync !== needSync) {
-    $("messages").dataset.needSync = needSync;
-    $("messages").replaceChildren(...[...combined.values()].map(messageCard));
-  } else {
-    const last = $("messages").lastElementChild;
-    if (last && last.dataset.id === model.latest[0]?.id) {
-      const updated = messageCard(model.latest[0]);
-      updated.dataset.id = model.latest[0].id;
-      last.replaceWith(updated);
+  const container = $("messages");
+  const existing = new Map([...container.children].map(node => [node.dataset.id, node]));
+  for (const node of [...container.children]) {
+    if (!combined.has(node.dataset.id)) node.remove();
+  }
+  let index = 0;
+  for (const item of combined.values()) {
+    const version = JSON.stringify([item.kind, item.text_preview, !!item.content_truncated, item.error]);
+    let node = existing.get(item.id);
+    if (!node || messageVersions.get(node) !== version) {
+      const updated = messageCard(item);
+      messageVersions.set(updated, version);
+      if (node) node.replaceWith(updated);
+      node = updated;
     }
+    if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
+    index++;
   }
   if (!$("messages").children.length) {
     const empty = document.createElement("div");
@@ -809,6 +843,7 @@ function openChat(session) {
   model.chatReady = false;
   model.history = [];
   model.latest = [];
+  model.liveUpdates.clear();
   model.earlierCursor = null;
   model.eventSource?.close();
   model.eventSource = null;

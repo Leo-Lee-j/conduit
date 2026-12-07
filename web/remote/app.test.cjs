@@ -29,6 +29,23 @@ class Element {
     }
   }
   replaceChildren(...items) { this.children.forEach(item => { item.parentElement = null; }); this.children = []; this.append(...items); }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
+  insertBefore(node, before) {
+    if (node === before) return;
+    node.remove();
+    const index = before ? this.children.indexOf(before) : this.children.length;
+    assert.ok(index >= 0);
+    node.parentElement = this;
+    this.children.splice(index, 0, node);
+  }
+  replaceWith(node) {
+    const parent = this.parentElement;
+    if (parent) { parent.insertBefore(node, this); this.remove(); }
+  }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.close?.(); }
@@ -544,5 +561,76 @@ test("live events update only the growing last message", async () => {
   f.set("event", { data: JSON.stringify({session_id: '999', id: 'other', kind: 'assistant', text_preview: 'different session'}) });
   f.run(`liveMessage(event)`);
   assert.equal(f.json("model.latest[0].text_preview"), "回复开始，然后又多了很多字");
+});
+
+test("live updates retain every latest-page message and reconcile content by ID", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("page", range(1, 3));
+  f.run("model.session = {id:'5'}; model.latest = page; renderMessages('ready');");
+  const first = f.get("messages").children[0];
+  const second = f.get("messages").children[1];
+  f.set("event", {data: JSON.stringify({session_id:'5', ...message(3), text_preview:'new response'})});
+  f.run("liveMessage(event); liveMessage(event);");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["1", "2", "3"]);
+  assert.equal(f.get("messages").children[0], first);
+  assert.equal(f.get("messages").children[1], second);
+  assert.equal(f.get("messages").children[2].querySelectorAll("p")[0].textContent, "new response");
+  f.run("model.latest[0].text_preview = 'corrected first'; renderMessages('ready');");
+  assert.equal(f.get("messages").children[0].querySelectorAll("p")[0].textContent, "corrected first");
+  assert.equal(f.get("messages").children[1], second);
+  f.set("event", {data: JSON.stringify({session_id:'5', ...message(4)})});
+  f.run("liveMessage(event);");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["1", "2", "3", "4"]);
+  const last = f.get("messages").children[3];
+  f.run("model.history = [{id:'0',kind:'user',text_preview:'older'}]; renderMessages('ready');");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["0", "1", "2", "3", "4"]);
+  assert.equal(f.get("messages").children[4], last);
+});
+
+test("desktop restart restores stable workspace identity and refuses ambiguous legacy names", async () => {
+  for (const stable of [true, false]) {
+    const f = await fixture(); f.signedIn(); f.liveDirectories();
+    f.run("model.workspace = {id:'b', name:'conduit'}; desktopRestarted();");
+    const workspaces = [{id:stable ? 'a' : 'new-a', name:'conduit'}, {id:stable ? 'b' : 'new-b', name:'conduit'}];
+    f.route(async url => {
+      if (url.endsWith('/auth/session')) return response({device_id:'device', csrf_token:'csrf'});
+      if (url.endsWith('/system')) return response({writable:true, host_epoch:'new-epoch'});
+      if (url.endsWith('/workspaces')) return response({items:workspaces, next_cursor:null});
+      return response({items:[], next_cursor:null});
+    });
+    await f.run("refresh()");
+    await f.run("refresh()");
+    assert.equal(f.run("model.workspace?.id || null"), stable ? 'b' : null);
+    if (!stable) {
+      assert.equal(f.get("new-session").disabled, true);
+      assert.match(f.get("notice").textContent, /重新选择/);
+      f.run("switchWorkspace('new-b');");
+      await f.run("refresh()");
+      assert.equal(f.run("model.workspace.id"), 'new-b');
+    }
+  }
+});
+
+test("slow HTTP snapshots cannot overwrite newer streamed text or reorder appended replies", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("page", range(1, 2));
+  f.run("model.session = {id:'5'}; model.latest = page; renderMessages('ready');");
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  f.route(async url => {
+    if (url.endsWith('/messages')) { entered(); return new Promise(resolve => { release = resolve; }); }
+    if (url.endsWith('/approvals')) return response({items:[]});
+    return response(session(5));
+  });
+  const refresh = f.run("refresh()");
+  await waiting;
+  for (const id of [2, 3]) {
+    f.set("event", {data:JSON.stringify({session_id:'5', ...message(id), text_preview:`new ${id}`})});
+    f.run("liveMessage(event)");
+  }
+  release(response({items:range(1, 2), transcript_state:'ready', next_cursor:null}));
+  await refresh;
+  assert.deepEqual(f.get('messages').children.map(node => node.dataset.id), ['1','2','3']);
+  assert.deepEqual(f.get('messages').children.map(node => node.querySelectorAll('p')[0].textContent), ['Message 1', 'new 2', 'new 3']);
 });
 

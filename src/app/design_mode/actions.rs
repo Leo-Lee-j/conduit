@@ -81,6 +81,7 @@ impl ConduitApp {
                                             .map(|line| crate::workflow::Criterion {
                                                 text: line.trim().into(),
                                                 done: false,
+                                                ..Default::default()
                                             })
                                             .collect();
                                         let result = host.update(cx, |app, cx| {
@@ -131,6 +132,8 @@ impl ConduitApp {
             created_at: unix_now(),
             origin: None,
             check_source: None,
+            acceptance_revision: 0,
+            acceptance_history: vec![],
         })?;
         let task = self
             .store

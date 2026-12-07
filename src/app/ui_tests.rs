@@ -591,6 +591,37 @@ fn opencode_session_permissions_respect_defaults_and_composer_selection(cx: &mut
                 app.session(id).unwrap().permission,
                 PermissionLevel::FullAccess
             );
+            let (runtime, _events) = crate::chat_runtime::ChatRuntime::test_channel();
+            let mut run = super::ActiveRun::new(
+                runtime,
+                std::env::temp_dir(),
+                "permission-turn".into(),
+                Default::default(),
+                None,
+                Default::default(),
+            );
+            run.launch_permission = PermissionLevel::FullAccess;
+            app.session_control.runs.insert(id, run);
+            app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
+            assert_eq!(
+                app.session(id).unwrap().permission,
+                PermissionLevel::ReadOnly
+            );
+            assert_eq!(
+                app.session_control.runs[&id].launch_permission,
+                PermissionLevel::FullAccess
+            );
+            let notice = app.permission_turn_notice().unwrap();
+            assert!(notice.contains(PermissionLevel::FullAccess.label()));
+            assert!(notice.contains(PermissionLevel::ReadOnly.label()));
+            app.set_session_permission(PermissionLevel::FullAccess, window, cx);
+            assert!(app.session_control.runs[&id].full_access_requested);
+            assert!(app.permission_turn_notice().is_some());
+            app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
+            assert!(app.session_control.runs[&id].full_access_requested);
+            app.session_control.runs.remove(&id);
+            assert!(app.permission_turn_notice().is_none());
+            app.set_session_permission(PermissionLevel::FullAccess, window, cx);
             app.new_session_provider = Provider::Claude;
             app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
             assert_eq!(

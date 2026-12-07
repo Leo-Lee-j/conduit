@@ -13,6 +13,33 @@ fn label(key: &'static str) -> &'static str {
     conduit::i18n::text_static(key)
 }
 
+fn acceptance_revision_view(revision: &workflow::AcceptanceRevision) -> Div {
+    v_flex()
+        .gap_1()
+        .child(div().font_semibold().child(conduit::i18n::format(
+            "workflow.acceptance_revision",
+            &[("revision", revision.revision.to_string())],
+        )))
+        .child(div().child(revision.goal.clone()))
+        .when_some(revision.branch.clone(), |row, branch| {
+            row.child(div().child(branch))
+        })
+        .children(revision.criteria.iter().map(|criterion| {
+            let accepted_at = criterion
+                .accepted_at
+                .and_then(|timestamp| i64::try_from(timestamp).ok())
+                .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
+                .map(|time| format!(" · {} UTC", time.format("%Y-%m-%d %H:%M")))
+                .unwrap_or_default();
+            div().child(format!(
+                "{} {}{}",
+                if criterion.done { "☑" } else { "☐" },
+                criterion.text,
+                accepted_at
+            ))
+        }))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Tasks,
@@ -385,6 +412,7 @@ impl WorkflowPanel {
             .map(|s| Criterion {
                 text: s.trim().to_owned(),
                 done: false,
+                ..Default::default()
             })
             .collect();
         let result = self.write(cx, |app, _| {
@@ -416,17 +444,9 @@ impl WorkflowPanel {
                 created_at: unix_now(),
                 origin: None,
                 check_source: None,
+                acceptance_revision: 0,
+                acceptance_history: vec![],
             });
-            let criteria = criteria
-                .into_iter()
-                .map(|mut c| {
-                    c.done = task
-                        .criteria
-                        .iter()
-                        .any(|old| old.text == c.text && old.done);
-                    c
-                })
-                .collect();
             task.title = title;
             task.goal = goal;
             task.criteria = criteria;
@@ -769,7 +789,34 @@ impl WorkflowPanel {
                         .child(branch.clone()),
                 );
             }
+            if !task.acceptance_history.is_empty() {
+                let history = task.acceptance_history.clone();
+                card = card.child(
+                    Button::new(("acceptance-history", id))
+                        .ghost()
+                        .small()
+                        .label(label("workflow.acceptance_history"))
+                        .on_click(move |_, window, cx| {
+                            let history = history.clone();
+                            window.open_dialog(cx, move |dialog, _, _| {
+                                dialog.title(label("workflow.acceptance_history")).child(
+                                    v_flex()
+                                        .id("acceptance-history-body")
+                                        .max_h(px(420.))
+                                        .overflow_y_scroll()
+                                        .gap_3()
+                                        .children(
+                                            history.iter().rev().map(acceptance_revision_view),
+                                        ),
+                                )
+                            });
+                        }),
+                );
+            }
             for (index, criterion) in task.criteria.iter().enumerate() {
+                let criterion_id = criterion.id;
+                let criterion_text = criterion.text.clone();
+                let revision = task.acceptance_revision;
                 card = card.child(
                     Button::new((SharedString::from(format!("task-{id}-criterion")), index))
                         .small()
@@ -784,8 +831,14 @@ impl WorkflowPanel {
                             this.update_task(
                                 id,
                                 |task| {
-                                    if let Some(c) = task.criteria.get_mut(index) {
+                                    if task.acceptance_revision != revision {
+                                        return Ok(());
+                                    }
+                                    if let Some(c) = task.criteria.get_mut(index).filter(|c| {
+                                        c.id == criterion_id && c.text == criterion_text
+                                    }) {
                                         c.done = !c.done;
+                                        c.accepted_at = c.done.then(unix_now);
                                         if !c.done && task.status == TaskStatus::Done {
                                             task.status = TaskStatus::Review;
                                         }

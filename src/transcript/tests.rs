@@ -74,6 +74,44 @@ pub(crate) fn message(key: &str, text: &str, created_at: u64) -> ChatItem {
 }
 
 #[test]
+#[ignore = "local disk and memory measurements; run explicitly with --nocapture"]
+fn transcript_residency_probe() {
+    let mut samples = Vec::new();
+    for count in [1_000, 10_000, 50_000] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store(1);
+        let text = "message body ".repeat(80);
+        store.workspaces[0].sessions[0].messages = (0..count)
+            .map(|index| message(&format!("reply-{index}"), &text, index as u64))
+            .collect();
+        store.save_to(&fixture.state).unwrap();
+        drop(store);
+        let mut store = Store::load_from(&fixture.state).unwrap();
+        let cold = store.workspaces[0].sessions.remove(0);
+        assert!(!cold.transcript.loaded);
+        for iteration in 0..3 {
+            let before = crate::performance::PerformanceMonitor::new();
+            let started = std::time::Instant::now();
+            let loaded = load(cold.clone()).unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(loaded.messages.len(), count);
+            assert_eq!(loaded.messages.last().unwrap().text, text);
+            let after = crate::performance::PerformanceMonitor::new();
+            samples.push(serde_json::json!({"messages":count,"iteration":iteration,
+                "load_ms":elapsed.as_secs_f64()*1000., "resident_estimate":resident_bytes(&loaded.messages),
+                "private_before":before.private_bytes,"private_after":after.private_bytes,
+                "working_set_before":before.memory_bytes,"working_set_after":after.memory_bytes}));
+        }
+    }
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/review-performance");
+    fs::create_dir_all(&output).unwrap();
+    let output = output.join(format!("transcript-{}.json", std::process::id()));
+    fs::write(&output, serde_json::to_vec_pretty(&samples).unwrap()).unwrap();
+    println!("{}", output.display());
+    println!("{}", serde_json::to_string(&samples).unwrap());
+}
+
+#[test]
 fn migration_backs_up_legacy_state_and_starts_with_summaries() {
     let _locale = crate::test_support::chinese();
     for version in [1, 2] {
@@ -369,6 +407,7 @@ fn pages_reuse_unchanged_messages_and_legacy_v3_roots_still_load() {
     session.messages = (0..200)
         .map(|i| message(&format!("m-{i}"), &format!("body {i}"), i))
         .collect();
+    session.messages[64].text = "跨页🙂".repeat(2_000);
     let directory = directory(&fixture.state);
     save(session, &directory).unwrap();
     let before = session.transcript.receipt.lock().unwrap().clone().unwrap();
@@ -385,7 +424,19 @@ fn pages_reuse_unchanged_messages_and_legacy_v3_roots_still_load() {
         serde_json::to_vec(&read(session).unwrap()).unwrap(),
         expected
     );
+    // A late page failure must not publish the valid prefix or acknowledge it.
+    let last_page = directory.join(format!("{}.json", after.pages.last().unwrap()));
+    let original_page = fs::read(&last_page).unwrap();
+    fs::write(&last_page, b"broken late page").unwrap();
+    let original_reference = session.transcript.reference.clone();
+    assert!(load(session.clone()).is_err());
+    assert!(!session.transcript.loaded);
+    assert!(session.messages.is_empty());
+    assert!(session.transcript.receipt.lock().unwrap().is_none());
+    assert_eq!(session.transcript.reference, original_reference);
+    fs::write(last_page, original_page).unwrap();
     let mut shortened = load(session.clone()).unwrap();
+    assert_eq!(serde_json::to_vec(&shortened.messages).unwrap(), expected);
     // Short bodies live only in the messages; the receipt does not copy them.
     let receipt = shortened
         .transcript
@@ -395,7 +446,9 @@ fn pages_reuse_unchanged_messages_and_legacy_v3_roots_still_load() {
         .clone()
         .unwrap();
     assert_eq!(receipt.parts.len(), 200);
-    assert!(receipt.parts.iter().all(|part| part.chunked_fields() == 0));
+    for (index, part) in receipt.parts.iter().enumerate() {
+        assert_eq!(part.chunked_fields(), usize::from(index == 64));
+    }
     drop(receipt);
     shortened.messages.truncate(130);
     save(&shortened, &directory).unwrap();

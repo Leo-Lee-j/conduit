@@ -479,12 +479,14 @@ impl ConduitApp {
         if changed {
             (adapter.activate)(self, window, cx);
         }
+        self.plugins.right_preference = Some((self.plugins.right().clone(), true));
         self.plugins.reconcile_instance_visibility();
         cx.notify();
         true
     }
 
     pub(in crate::app) fn close_right_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins.right_preference = Some((self.plugins.right().clone(), false));
         if self.plugins.right_open()
             && let Some(adapter) = self.plugins.right_adapter()
         {

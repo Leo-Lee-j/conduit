@@ -130,6 +130,8 @@ mod tests {
                 created_at: 1,
                 origin: None,
                 check_source: None,
+                acceptance_revision: 0,
+                acceptance_history: vec![],
             };
             let revision = capture_revision(
                 &self.source,

@@ -31,6 +31,8 @@ Conduit 是 Windows x64 原生 AI 编程工作台，使用 Rust、GPUI 和 GPUI 
 
 `app/` 通过 `impl ConduitApp` 扩展同一应用状态。更新协议和原生贡献模型导出到库 crate，供助手、发布工具或实验原型复用。仍在维护的 Shell 实验运行时位于 `tools/shell-prototype/`，其准入范围见[插件文档](plugins/README.md)。
 
+当前轮次的启动权限与提权请求由 `ActiveRun` 持有，与会话保存的下轮权限偏好分开；队列删除的短期撤销内容由 `SessionController` 持有，并参与附件存活判定；右侧面板选择与开关偏好由 `PluginUi` 持有。这些临时状态不写入会话正文，后续扩展应沿用对应模块的生命周期，避免继续增加顶层应用字段。
+
 ## 主要数据流
 
 ```mermaid

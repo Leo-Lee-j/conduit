@@ -391,7 +391,7 @@ impl ConduitApp {
         }
     }
 
-    fn focus_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = &self.sidebar.focus {
             focus.focus(window, cx);
         }

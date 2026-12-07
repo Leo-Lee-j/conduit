@@ -5,7 +5,103 @@ use gpui_kit::component::{shimmer::ShimmerText, tag::Tag};
 
 pub(super) use crate::store::QueuedMessage;
 
+pub(super) struct Removal {
+    pub(super) message: QueuedMessage,
+    removed_at: Instant,
+}
+
 impl ConduitApp {
+    pub(super) fn remove_queued_message(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.closing
+            || !self.writable
+            || self.session_control.queue_saves.contains_key(&id)
+            || self.session_control.queue_removals.contains_key(&id)
+        {
+            return;
+        }
+        let Some(message) = self.queued_messages.remove(&id) else {
+            return;
+        };
+        let removed_at = Instant::now();
+        self.session_control.queue_removals.insert(
+            id,
+            Removal {
+                message,
+                removed_at,
+            },
+        );
+        self.persist();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(10))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .session_control
+                    .queue_removals
+                    .get(&id)
+                    .is_some_and(|removal| removal.removed_at == removed_at)
+                {
+                    this.session_control.queue_removals.remove(&id);
+                    this.persist_and_cleanup_attachments();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn undo_queue_removal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.closing
+            || !self.writable
+            || self.session(id).is_none()
+            || self.queued_messages.contains_key(&id)
+            || self.session_control.queue_saves.contains_key(&id)
+        {
+            return;
+        }
+        let Some(removal) = self.session_control.queue_removals.remove(&id) else {
+            return;
+        };
+        let mut message = removal.message;
+        // Undo never races a finished turn into an unexpected automatic send.
+        message.paused = Some(conduit::i18n::text("queue.restored_paused"));
+        self.queued_messages.insert(id, message);
+        self.persist();
+        cx.notify();
+    }
+
+    fn render_queue_undo(&self, id: u64, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        self.session_control.queue_removals.get(&id)?;
+        Some(
+            h_flex()
+                .gap_2()
+                .px(px(chat::CHAT_CARD_INSET_X))
+                .py_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(ui_text_size(11.))
+                        .child(conduit::i18n::text("queue.removed_undo_window")),
+                )
+                .child(
+                    Button::new("undo-queue-removal")
+                        .debug_selector(|| "undo-queue-removal".into())
+                        .ghost()
+                        .small()
+                        .label(conduit::i18n::text("queue.undo_removal"))
+                        .disabled(!enabled || self.queued_messages.contains_key(&id))
+                        .on_click(self.composer_listener(cx, move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.undo_queue_removal(id, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
     /// Keyboard and mouse share the same capacity and concurrency rules.
     pub(super) fn composer_send_blocked(&self) -> Option<&'static str> {
         if self.composer_save_pending() {
@@ -279,7 +375,10 @@ impl ConduitApp {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let id = self.composer_session()?;
-        let message = self.queued_messages.get(&id)?;
+        let undo = self.render_queue_undo(id, enabled, cx);
+        let Some(message) = self.queued_messages.get(&id) else {
+            return undo;
+        };
         let paused = message.paused.is_some();
         let summary = if message.text.trim().is_empty() {
             conduit::i18n::text_static("queue.attachments_only").into()
@@ -433,12 +532,14 @@ impl ConduitApp {
                                 .accessibility_label(conduit::i18n::text_static(
                                     "queue.remove_queued_message",
                                 ))
-                                .disabled(!enabled || saving)
+                                .disabled(
+                                    !enabled
+                                        || saving
+                                        || self.session_control.queue_removals.contains_key(&id),
+                                )
                                 .on_click(self.composer_listener(cx, move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.queued_messages.remove(&id);
-                                    this.persist_and_cleanup_attachments();
-                                    cx.notify();
+                                    this.remove_queued_message(id, cx);
                                 })),
                         ),
                 )
@@ -450,6 +551,7 @@ impl ConduitApp {
                             .child(reason),
                     )
                 })
+                .when_some(undo, |card, undo| card.child(undo))
                 .into_any_element(),
         )
     }
