@@ -106,7 +106,10 @@ mod tests {
         assert!(inside(&root, &root.join("c.html").to_string_lossy()));
         assert!(!inside(&root, "../source/main.rs"));
         assert!(!inside(&root, "assets/../../source/main.rs"));
-        assert!(!inside(&root, &base.join("source/main.rs").to_string_lossy()));
+        assert!(!inside(
+            &root,
+            &base.join("source/main.rs").to_string_lossy()
+        ));
         assert!(!inside(&root, ""));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -136,11 +139,23 @@ mod tests {
                         .any(|arg| arg == "--dangerously-skip-permissions" || arg == "--add-dir")
                 );
                 for (tool, input, expected) in [
-                    ("Write", json!({"file_path": root.join("index.html")}), Some(true)),
+                    (
+                        "Write",
+                        json!({"file_path": root.join("index.html")}),
+                        Some(true),
+                    ),
                     ("Edit", json!({"file_path": "assets/a.css"}), Some(true)),
-                    ("Edit", json!({"file_path": outside.join("main.rs")}), Some(false)),
+                    (
+                        "Edit",
+                        json!({"file_path": outside.join("main.rs")}),
+                        Some(false),
+                    ),
                     ("Write", json!({"file_path": "../source/x.rs"}), Some(false)),
-                    ("Read", json!({"file_path": outside.join("main.rs")}), Some(true)),
+                    (
+                        "Read",
+                        json!({"file_path": outside.join("main.rs")}),
+                        Some(true),
+                    ),
                     ("Bash", json!({"command": "npm run build"}), None),
                 ] {
                     let step = protocol.accept(json!({"type":"control_request","request_id":tool,
@@ -148,7 +163,11 @@ mod tests {
                     let Event::Approval(approval) = &step.events[0] else {
                         panic!("missing approval")
                     };
-                    assert_eq!(protocol.automatic_approval(approval), expected, "{tool} {input}");
+                    assert_eq!(
+                        protocol.automatic_approval(approval),
+                        expected,
+                        "{tool} {input}"
+                    );
                 }
             } else {
                 let start = protocol.accept(json!({"id":1,"result":{}}));

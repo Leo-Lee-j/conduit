@@ -14,12 +14,12 @@ mod codex_commands;
 mod codex_fork;
 mod codex_items;
 mod codex_model_switch;
-mod design_confinement;
 #[cfg(windows)]
 mod codex_windows;
 #[cfg(all(test, windows))]
 #[path = "protocol/codex_windows/integration_tests.rs"]
 mod codex_windows_integration_tests;
+mod design_confinement;
 pub(crate) mod file_proposals;
 mod notifications;
 mod opencode;
