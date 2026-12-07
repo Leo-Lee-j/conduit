@@ -866,17 +866,6 @@ impl ConduitApp {
         } else {
             permission.label().to_owned()
         };
-        let tooltip = if design {
-            conduit::i18n::text("design.permission_confined")
-        } else if run.is_some() {
-            format!(
-                "{}\n{}",
-                permission.description_for(provider),
-                conduit::i18n::text("model_picker.permission_timing")
-            )
-        } else {
-            permission.description_for(provider).into()
-        };
         ChoicePicker::new("permission-picker-trigger")
             .ghost()
             .w(ui_text_size(150.))
@@ -885,7 +874,6 @@ impl ConduitApp {
             .searchable(false)
             .menu_width(px(320.))
             .disabled(!self.writable || self.closing || design)
-            .tooltip(tooltip)
             .render_trigger(move |_, _| {
                 h_flex()
                     .gap_1()
@@ -951,29 +939,6 @@ impl ConduitApp {
 
     pub(super) fn permission_option_content(option: PermissionLevel, active: bool) -> Div {
         Self::permission_option_with_description(option, active, option.description())
-    }
-
-    pub(super) fn permission_turn_notice(&self) -> Option<String> {
-        let id = self.send_target(true)?;
-        let run = self.session_control.runs.get(&id)?;
-        let next = self.session(id)?.permission;
-        if next == run.launch_permission && !run.full_access_requested {
-            return None;
-        }
-        let mut notice = conduit::i18n::format(
-            "model_picker.permission_turn_notice",
-            &[
-                ("current", run.launch_permission.label().into()),
-                ("next", next.label().into()),
-            ],
-        );
-        if run.full_access_requested {
-            notice.push(' ');
-            notice.push_str(&conduit::i18n::text(
-                "model_picker.permission_approval_requested",
-            ));
-        }
-        Some(notice)
     }
 
     fn permission_option_with_description(

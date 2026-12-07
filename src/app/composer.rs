@@ -841,18 +841,6 @@ impl ConduitApp {
             })
             .when_some(subagents, |composer, panel| composer.child(panel))
             .when_some(composer_files, |composer, files| composer.child(files))
-            .when_some(self.permission_turn_notice(), |composer, notice| {
-                composer.child(
-                    div()
-                        .debug_selector(|| "permission-turn-notice".into())
-                        .px(px(chat::CHAT_CARD_INSET_X))
-                        .pt_1()
-                        .text_size(ui_text_size(11.))
-                        .text_color(rgb(palette().warning_text))
-                        .whitespace_normal()
-                        .child(notice),
-                )
-            })
             .child(
                 div()
                     // Input shortcuts must not shadow Enter/Space activation
