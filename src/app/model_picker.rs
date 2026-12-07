@@ -3,6 +3,7 @@
 use super::generation::GenerationKind;
 use super::settings::settings_choice;
 use super::*;
+use gpui_kit::component::tag::Tag;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod reasoning_tests;
@@ -14,6 +15,8 @@ struct SessionModelPicker {
     session_id: u64,
     binding: composer::ComposerBinding,
     search: Entity<InputState>,
+    refresh_revision: u64,
+    refresh_glyph: glyph_swap::GlyphSwap<(u64, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -52,6 +55,8 @@ impl SessionModelPicker {
             session_id,
             binding,
             search,
+            refresh_revision: 0,
+            refresh_glyph: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -82,23 +87,15 @@ impl Render for SessionModelPicker {
         } else {
             vec![]
         };
-        let (note, mut models) = if matches!(
+        let mut models = if matches!(
             engine,
             Provider::OpenCode | Provider::Qoder | Provider::Gemini
         ) && channel == ModelChannel::Cli
         {
-            (
-                if matches!(engine, Provider::Qoder | Provider::Gemini) && !native_models.is_empty()
-                {
-                    None
-                } else {
-                    app.composer_channel_models(&self.binding, engine, &ModelChannel::Cli)
-                        .0
-                },
-                native_models.clone(),
-            )
+            native_models.clone()
         } else {
             app.composer_channel_models(&self.binding, engine, &channel)
+                .1
         };
         let variants = selection.opencode.variants();
         let variant = selection.opencode.variant.clone();
@@ -130,7 +127,11 @@ impl Render for SessionModelPicker {
         let channel_label = native_provider
             .clone()
             .unwrap_or_else(|| app.channel_label(engine, &channel));
-        let pending = app.composer_session_for(&self.binding).is_none();
+        let refreshing = app.connection_settings.syncing
+            || (engine == Provider::OpenCode
+                && self.binding.target.as_ref().is_some_and(|target| {
+                    app.opencode_model_probes.contains_key(&target.workspace)
+                }));
         let disabled = !app.writable
             || app.closing
             || app
@@ -184,13 +185,22 @@ impl Render for SessionModelPicker {
         let picker = cx.entity();
         let channel_picker = ChoicePicker::new("session-channel-picker")
             .debug_selector(|| "session-channel-control".into())
-            .ghost()
             .w_full()
-            .h(px(34.))
-            .label(channel_label)
+            .h(px(32.))
+            .label(channel_label.clone())
             .disabled(disabled)
+            .tooltip(conduit::i18n::text_static("model_picker.select_provider"))
             .accessibility_label(conduit::i18n::text_static("model_picker.select_provider"))
             .menu_width(px(300.))
+            .render_trigger(move |_, _| {
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(FullIconName::Network).small().flex_shrink_0())
+                    .child(div().min_w_0().truncate().child(channel_label.clone()))
+                    .into_any_element()
+            })
             .choices(move |mut list, _, _| {
                 for (index, (option, native_model, label)) in channels.into_iter().enumerate() {
                     let active = option == channel
@@ -232,13 +242,11 @@ impl Render for SessionModelPicker {
         let mut list = v_flex()
             .id("session-model-options")
             .debug_selector(|| "session-model-list".into())
-            // Leave space for the four controls, popover padding and composer
-            // at the minimum 850x500 window size; only the model list scrolls.
-            // The composer area's outer spacing (12 above, 16 below) is part
-            // of the budget, so this grows with it.
-            .max_h((window.viewport_size().height - px(469.)).clamp(px(34.), px(250.)))
+            // Reserve space for the compact controls and composer at 850x500.
+            .max_h((window.viewport_size().height - px(350.)).clamp(px(34.), px(250.)))
             .overflow_y_scroll()
-            .gap_1();
+            .p_1()
+            .gap(px(2.));
         let options = std::iter::once((
             None,
             conduit::i18n::text_static("model_picker.default_model").to_string(),
@@ -265,7 +273,8 @@ impl Render for SessionModelPicker {
                         "model_picker.model",
                         &[("label", label.to_string())],
                     ))
-                    .when(active, |b| b.bg(rgb(palette().surface_hover)))
+                    // Selection is carried by the accent check and label weight;
+                    // the hover fill stays reserved for pointer feedback.
                     .child(
                         h_flex()
                             .debug_selector(move || format!("session-model-option-{index}"))
@@ -280,9 +289,16 @@ impl Render for SessionModelPicker {
                                     .truncate()
                                     .text_size(ui_text_size(12.))
                                     .text_color(rgb(palette().text))
+                                    .when(active, |label| label.font_medium())
                                     .child(label),
                             )
-                            .when(active, |r| r.child(Icon::new(IconName::Check).small())),
+                            .when(active, |r| {
+                                r.child(
+                                    Icon::new(IconName::Check)
+                                        .small()
+                                        .text_color(rgb(palette().focus)),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.update_app(cx, |app, cx| {
@@ -301,8 +317,7 @@ impl Render for SessionModelPicker {
             .gap_2()
             .child(
                 h_flex()
-                    .px_2()
-                    .pt_1()
+                    .pl_1()
                     .items_center()
                     .child(
                         div()
@@ -315,252 +330,51 @@ impl Render for SessionModelPicker {
                             )),
                     )
                     .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().faint))
-                            .child(if pending {
-                                conduit::i18n::text_static("files.new_session")
-                            } else {
-                                conduit::i18n::text_static("model_picker.current_session")
-                            }),
-                    ),
-            )
-            .child(self.engine_picker(cx))
-            .child(channel_picker)
-            .child(
-                div()
-                    .px_2()
-                    .text_size(ui_text_size(12.))
-                    .text_color(rgb(palette().faint))
-                    .child(conduit::i18n::text_static("model_picker.model_98fd0c")),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "session-model-search".into())
-                    .child(Input::new(&self.search).h(px(30.))),
-            )
-            .child(list)
-            .when(count == 0, |c| {
-                c.child(
-                    div()
-                        .px_2()
-                        .py_2()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().faint))
-                        .child(conduit::i18n::text_static(
-                            "model_picker.no_matching_models",
-                        )),
-                )
-            })
-            .when_some(note, |c, note| {
-                c.child(
-                    div()
-                        .id("session-model-note")
-                        .truncate()
-                        .tooltip({
-                            let note = note.clone();
-                            move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(note.clone())
-                                    .build(window, cx)
-                            }
-                        })
-                        .px_2()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().faint))
-                        .child(note),
-                )
-            })
-            .when(
-                matches!(engine, Provider::OpenCode | Provider::Qoder),
-                |panel| {
-                    let picker = cx.entity();
-                    panel.child(
-                    v_flex()
-                        .px_2()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .child(conduit::i18n::text_static("model_picker.reasoning_effort")),
-                        )
-                        .child(
-                            h_flex()
-                                .id("opencode-effort-options")
-                                .flex_wrap()
-                                .max_h(px(72.))
-                                .overflow_y_scroll()
-                                .gap_1()
-                                .children(
-                                    std::iter::once((
-                                        None,
-                                        conduit::i18n::text_static("model_picker.follow_default").to_string(),
-                                    ))
-                                    .chain(
-                                        variants
-                                            .into_iter()
-                                            .map(|(value, label)| (Some(value), label)),
-                                    )
-                                    .enumerate()
-                                    .map(
-                                        move |(index, (value, label))| {
-                                            let selected =
-                                                variant == value;
-                                            let picker = picker.clone();
-                                            Button::new(("opencode-effort", index))
-                                                .small()
-                                                .ghost()
-                                                .child(
-                                                    div()
-                                                        .debug_selector(move || {
-                                                            format!("opencode-effort-{index}")
-                                                        })
-                                                        .child(label),
-                                                )
-                                                .disabled(disabled)
-                                                .cursor_pointer()
-                                                .when(selected, |b| {
-                                                    b.bg(rgb(palette().surface_hover))
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    picker.update(cx, |this, cx| {
-                                                        this.update_app(cx, |app, cx| {
-                                                            app.update_composer_selection(
-                                                                this.session_id,
-                                                                cx,
-                                                                |s| {
-                                                                    s.opencode.variant =
-                                                                        value.clone();
-                                                                    s.effort = ReasoningEffort::Default;
-                                                                },
-                                                            );
-                                                        });
-                                                        cx.notify();
-                                                    });
-                                                })
-                                        },
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().faint))
-                                .child(conduit::i18n::text_static(
-                                    "model_picker.available_levels_update_after_connecting_to_the",
-                                )),
-                        ),
-                )
-                },
-            )
-            .when(
-                !matches!(
-                    engine,
-                    Provider::OpenCode | Provider::Qoder | Provider::Gemini
-                ),
-                |panel| {
-                    panel.child(
-                    v_flex()
-                        .px_2()
-                        .pt_3()
-                        .pb_2()
-                        .gap_3()
-                        .border_t_1()
-                        .border_color(rgb(palette().border))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(palette().muted))
-                                        .child(conduit::i18n::text_static(
-                                            "model_picker.reasoning_effort",
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ui_text_size(12.))
-                                        .font_semibold()
-                                        .text_color(rgb(palette().text))
-                                        .child(effort.label()),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .debug_selector(|| "session-effort-control".into())
-                                .w_full()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(capabilities.choices().into_iter().map(|level| {
-                                    let picker = cx.entity();
-                                    let name = level.wire().unwrap_or("default");
-                                    Button::new(SharedString::from(format!("session-effort-{name}")))
-                                        .small()
-                                        .ghost()
-                                        .child(div().debug_selector(move || format!("session-effort-{name}")).child(level.label()))
-                                        .disabled(disabled)
-                                        .when(level == effort, |button| button.bg(rgb(palette().surface_hover)))
-                                        .on_click(move |_, _, cx| {
-                                            picker.update(cx, |this, cx| {
-                                                this.update_app(cx, |app, cx| {
-                                                    app.update_composer_selection(this.session_id, cx, |s| s.effort = level);
-                                                });
-                                                cx.notify();
-                                            });
-                                        })
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .line_height(relative(1.4))
-                                .text_color(rgb(palette().faint))
-                                .child(conduit::i18n::text_static(
-                                    if capabilities.levels.is_empty() { "model_picker.effort_default_only" } else { "model_picker.matched_effort_levels" },
-                                )),
-                        ),
-                )
-                },
-            );
-        v_flex()
-            .debug_selector(|| "session-model-panel".into())
-            .w(px(340.))
-            .max_h((window.viewport_size().height - px(200.)).max(px(180.)))
-            .gap_2()
-            .child(body)
-            .child(
-                h_flex()
-                    .debug_selector(|| "session-model-footer".into())
-                    .flex_shrink_0()
-                    .px_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(palette().border))
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().faint))
-                            .child(if pending {
-                                conduit::i18n::text_static(
-                                    "model_picker.the_first_message_starts_a_session_with",
-                                )
-                            } else {
-                                conduit::i18n::text_static(
-                                    "model_picker.applies_to_the_next_message_switching_engines",
-                                )
-                            }),
-                    )
-                    .child(
                         Button::new("session-model-refresh")
+                            .debug_selector(|| "session-model-refresh".into())
                             .ghost()
                             .small()
-                            .label(conduit::i18n::text_static("model_picker.refresh"))
+                            .size(px(28.))
+                            .tooltip(conduit::i18n::text_static(if refreshing {
+                                "catalog.loading"
+                            } else {
+                                "model_picker.refresh"
+                            }))
+                            .accessibility_label(conduit::i18n::text_static(if refreshing {
+                                "catalog.loading"
+                            } else {
+                                "model_picker.refresh"
+                            }))
+                            .child(self.refresh_glyph.render(
+                                "session-model-refresh-glyph",
+                                (self.refresh_revision, refreshing),
+                                16.,
+                                cx,
+                                |(_, refreshing), scale, offset, opacity| {
+                                    div()
+                                        .absolute()
+                                        .size_full()
+                                        .left_0()
+                                        .top(px(offset))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(opacity)
+                                        .child(
+                                            Icon::new(if refreshing {
+                                                FullIconName::Hourglass
+                                            } else {
+                                                FullIconName::RefreshCw
+                                            })
+                                            .size(px(14. * scale)),
+                                        )
+                                        .into_any_element()
+                                },
+                            ))
                             .cursor_pointer()
-                            .disabled(disabled)
+                            .disabled(disabled || refreshing)
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                this.refresh_revision = this.refresh_revision.wrapping_add(1);
                                 this.update_app(cx, |app, cx| {
                                     if app.composer_provider() == Provider::OpenCode {
                                         app.ensure_composer_opencode_models(true, cx);
@@ -572,6 +386,158 @@ impl Render for SessionModelPicker {
                             })),
                     ),
             )
+            .child(
+                h_flex()
+                    .debug_selector(|| "session-model-route".into())
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.engine_picker(cx)))
+                    .child(div().flex_1().min_w_0().child(channel_picker)),
+            )
+            .child(
+                v_flex()
+                    .debug_selector(|| "session-model-catalog".into())
+                    .min_h_0()
+                    .border_1()
+                    .border_color(rgb(palette().border))
+                    .rounded(px(9.))
+                    .overflow_hidden()
+                    .bg(rgb(palette().surface))
+                    .child(
+                        div()
+                            .p_1()
+                            .border_b_1()
+                            .border_color(rgb(palette().border))
+                            .debug_selector(|| "session-model-search".into())
+                            .child(Input::new(&self.search).h(px(30.))),
+                    )
+                    .child(list)
+                    .when(count == 0, |c| {
+                        c.child(
+                            div()
+                                .px_2()
+                                .py_2()
+                                .text_size(ui_text_size(12.))
+                                .text_color(rgb(palette().faint))
+                                .child(conduit::i18n::text_static(
+                                    "model_picker.no_matching_models",
+                                )),
+                        )
+                    }),
+            )
+            .when(
+                matches!(engine, Provider::OpenCode | Provider::Qoder),
+                |panel| {
+                    let picker = cx.entity();
+                    let options: Vec<_> = std::iter::once((
+                        None,
+                        conduit::i18n::text_static("model_picker.follow_default").to_string(),
+                    ))
+                    .chain(
+                        variants
+                            .into_iter()
+                            .map(|(value, label)| (Some(value), label)),
+                    )
+                    .collect();
+                    let selected_index = options
+                        .iter()
+                        .position(|(value, _)| *value == variant)
+                        .unwrap_or(0);
+                    panel.child(
+                        h_flex().items_center().gap_2().child(effort_icon()).child(
+                            TabBar::new("opencode-effort-options")
+                                .segmented()
+                                .small()
+                                .flex_1()
+                                .min_w_0()
+                                .selected_index(selected_index)
+                                .menu(options.len() > 4)
+                                .children(options.into_iter().enumerate().map(
+                                    move |(index, (value, label))| {
+                                        let picker = picker.clone();
+                                        Tab::new()
+                                            .flex_grow(1.)
+                                            .label(label)
+                                            .debug_selector(move || {
+                                                format!("opencode-effort-{index}")
+                                            })
+                                            .disabled(disabled)
+                                            .on_click(move |_, _, cx| {
+                                                picker.update(cx, |this, cx| {
+                                                    this.update_app(cx, |app, cx| {
+                                                        app.update_composer_selection(
+                                                            this.session_id,
+                                                            cx,
+                                                            |s| {
+                                                                s.opencode.variant = value.clone();
+                                                                s.effort = ReasoningEffort::Default;
+                                                            },
+                                                        );
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            })
+                                    },
+                                )),
+                        ),
+                    )
+                },
+            )
+            .when(
+                !matches!(
+                    engine,
+                    Provider::OpenCode | Provider::Qoder | Provider::Gemini
+                ),
+                |panel| {
+                    let levels = capabilities.choices();
+                    let selected_index = levels
+                        .iter()
+                        .position(|level| *level == effort)
+                        .unwrap_or(0);
+                    panel.child(
+                        h_flex()
+                            .debug_selector(|| "session-effort-control".into())
+                            .items_center()
+                            .gap_2()
+                            .child(effort_icon())
+                            .child(
+                                TabBar::new("session-effort-options")
+                                    .segmented()
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .selected_index(selected_index)
+                                    .children(levels.into_iter().map(|level| {
+                                        let picker = cx.entity();
+                                        let name = level.wire().unwrap_or("default");
+                                        Tab::new()
+                                            .flex_grow(1.)
+                                            .label(level.label())
+                                            .debug_selector(move || {
+                                                format!("session-effort-{name}")
+                                            })
+                                            .disabled(disabled)
+                                            .on_click(move |_, _, cx| {
+                                                picker.update(cx, |this, cx| {
+                                                    this.update_app(cx, |app, cx| {
+                                                        app.update_composer_selection(
+                                                            this.session_id,
+                                                            cx,
+                                                            |s| s.effort = level,
+                                                        );
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            })
+                                    })),
+                            ),
+                    )
+                },
+            );
+        v_flex()
+            .debug_selector(|| "session-model-panel".into())
+            .w(px(340.))
+            .max_h((window.viewport_size().height - px(200.)).max(px(180.)))
+            .child(body)
     }
 }
 
@@ -583,26 +549,21 @@ impl SessionModelPicker {
         let view = cx.entity();
         ChoicePicker::new("engine-picker-trigger")
             .debug_selector(|| "session-engine-control".into())
-            .ghost()
             .w_full()
-            .h(px(34.))
+            .h(px(32.))
             .label(provider.label())
             .disabled(disabled)
             .searchable(false)
             .menu_width(px(300.))
+            .tooltip(conduit::i18n::text_static("model_picker.select_cli_engine"))
             .accessibility_label(conduit::i18n::text_static("model_picker.select_cli_engine"))
             .render_trigger(move |_, _| {
                 h_flex()
+                    .min_w_0()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().faint))
-                            .child(conduit::i18n::text_static("model_picker.engine")),
-                    )
                     .child(provider_icon(provider))
-                    .child(provider.label())
+                    .child(div().min_w_0().truncate().child(provider.label()))
                     .into_any_element()
             })
             .choices(move |mut list, _, cx| {
@@ -644,6 +605,37 @@ impl SessionModelPicker {
             })
             .into_any_element()
     }
+}
+
+fn effort_icon() -> impl IntoElement {
+    div()
+        .id("session-effort-label")
+        .role(Role::Group)
+        .aria_label(conduit::i18n::text_static("model_picker.reasoning_effort"))
+        .flex_shrink_0()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(palette().muted))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(conduit::i18n::text_static(
+                "model_picker.reasoning_effort",
+            ))
+            .build(window, cx)
+        })
+        .child(Icon::new(FullIconName::Brain).small())
+}
+
+fn model_tag(label: impl Into<SharedString>, max_width: Pixels) -> Tag {
+    Tag::secondary()
+        .small()
+        .rounded_full()
+        .min_w_0()
+        .max_w(max_width)
+        .overflow_hidden()
+        .text_size(ui_text_size(11.))
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 impl ConduitApp {
@@ -1079,6 +1071,18 @@ impl ConduitApp {
         } else {
             selected_effort.label().to_owned()
         };
+        let mut model_details = format!("{channel} · {label}");
+        let show_effort = if matches!(
+            provider,
+            Provider::OpenCode | Provider::Qoder | Provider::Gemini
+        ) {
+            selection.opencode.effective_variant().is_some()
+        } else {
+            selected_effort != ReasoningEffort::Default
+        };
+        if show_effort {
+            model_details.push_str(&format!(" · {effort}"));
+        }
         let trigger = Button::new("composer-model-trigger")
             .ghost()
             .small()
@@ -1105,43 +1109,20 @@ impl ConduitApp {
                 h_flex()
                     .debug_selector(|| "composer-model-control".into())
                     .min_w_0()
-                    .gap_2()
+                    .gap_1()
                     .items_center()
-                    .child(model_mark(provider, selected_model.as_deref()))
                     .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().faint))
+                        Tag::secondary()
+                            .small()
+                            .rounded_full()
+                            .outline()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .text_size(ui_text_size(11.))
+                            .child(provider_icon(provider))
                             .child(provider.label()),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_shrink_1()
-                            .max_w(px(170.))
-                            .truncate()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(label),
-                    )
-                    .when(
-                        if matches!(
-                            provider,
-                            Provider::OpenCode | Provider::Qoder | Provider::Gemini
-                        ) {
-                            selection.opencode.effective_variant().is_some()
-                        } else {
-                            selected_effort != ReasoningEffort::Default
-                        },
-                        |row| {
-                            row.child(
-                                div()
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().faint))
-                                    .child(effort.clone()),
-                            )
-                        },
-                    )
+                    .child(model_tag(model_details, px(340.)).flex_shrink_1())
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .small()
