@@ -1,0 +1,16 @@
+# Git fixtures use separate temporary repositories. Each nextest test process
+# also has its own locale, so the in-process locale mutex cannot serialize them.
+[profile.ci]
+test-threads = 4
+retries = 0
+fail-fast = false
+
+# Keep UI and all other tests exclusive until their external resources have
+# been audited. This also prevents them from overlapping the Git tests.
+[[profile.ci.overrides]]
+filter = 'not test(/^git::/)'
+threads-required = 'num-test-threads'
+
+[profile.ci.junit]
+path = 'junit.xml'
+report-skipped = 'ignored'

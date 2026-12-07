@@ -1,0 +1,30 @@
+name: Conduit Rust cache
+description: Cache successful builds by active compiler, build kind, and dependency content.
+inputs:
+  kind:
+    description: verify, build, or release; each has a separate set of compiled features.
+    required: true
+outputs:
+  cache-hit:
+    description: Whether a complete cache for these dependencies was restored.
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve Rust cache identity
+      id: identity
+      shell: pwsh
+      env:
+        CACHE_KIND: ${{ inputs.kind }}
+        CACHE_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python "$env:CACHE_ACTION_PATH/prepare.py" --kind $env:CACHE_KIND
+        if ($LASTEXITCODE) { throw 'Cannot prepare Rust cache.' }
+    # No restore prefix: a different vendor tree must never reuse artifacts whose
+    # source mtimes were normalized for a previous tree. Save only on job success.
+    - name: Restore successful Rust build
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        key: ${{ steps.identity.outputs.key }}
+        path: ${{ steps.identity.outputs.paths }}

@@ -38,6 +38,38 @@ git diff --check
 
 脚本依次检查翻译、格式、Clippy，运行核心测试，最后构建不带测试特性的主程序和更新助手。测试统一开启 `ui-tests`，一次执行普通测试与核心 UI 集成测试，避免先运行普通测试、再重复执行 `app::`。任一步失败都会停止；发布仍要求标签对应提交通过 CI。
 
+Windows CI 将同一脚本拆成 `-Stage Verify`（检查与测试）和 `-Stage Build`
+（无测试特性的三个程序入口），在两个 Windows runner 上并行执行。名为 `check`
+的总检查只有在两者均成功时才通过，失败、取消或跳过任意一项都不能通过。无参数的
+本地检查和发布补充验证仍执行完整流程。每个命令的耗时写入日志和 Actions Summary，
+测试编译及程序构建还会生成 `target/cargo-timings/` 报告，上传为保留 3 天的构建产物。
+
+CI 的 Verify 阶段使用 `-TestRunner Nextest`，通过固定版本和 SHA-256 校验的预编译
+nextest 执行测试。配置见 [nextest.toml](../.config/nextest.toml)：`git::` 测试最多四路
+进程并行，每个进程独立持有语言状态，每个测试使用自己的临时仓库；其余测试独占全部
+执行槽位，既不彼此并行，也不与 Git 测试重叠。失败不自动重试，完整报告包含失败和忽略
+项，写入 `target/nextest/ci/junit.xml` 并保留 3 天。脚本另行执行 doctests，`pet-core`
+测试也照常执行，维持原有覆盖。无参数入口和发布补充验证仍使用 Cargo 串行测试。
+
+本地可显式复现同一并行策略（安装器只下载到临时工具目录）：
+
+```powershell
+./scripts/install-nextest.ps1
+./scripts/check-core.ps1 -Stage Verify -TestRunner Nextest
+```
+
+CI 使用分离的 `verify`、`build`、`release` 缓存，只保存成功任务的依赖产物，
+包含仓库内 GPUI vendor 依赖，不缓存整个 `target/`。缓存身份覆盖实际 `rustc`
+和 Cargo 版本、构建脚本、依赖清单、锁定依赖、vendor 全部内容及构建相关环境变量，不受其他
+预装 Rust 版本影响。仅在一次性 GitHub runner 中固定 vendor 文件时间；vendor
+内容变化必定产生新缓存，且不回退到其他键。应用源码保持 checkout 时间，由 Cargo
+重新检查。此策略不修改本地 profile、features、rustflags、工具链或增量编译设置。
+
+验证工作流脚本和缓存键可运行 `python scripts/test-ci.py`。缓存路径或规范化规则
+变化时应同步提升 `.github/actions/rust-cache/prepare.py` 中的 `SCHEMA`，旧缓存无需
+先删除。对比性能时分别记录首次构建与缓存命中后的运行；正式包缓存预热见
+[发布指南](releasing.md#发布)。
+
 只保留能发现功能或数据风险的自动测试：
 
 | 核心行为 | 定向检查范围 |
