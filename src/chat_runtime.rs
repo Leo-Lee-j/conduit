@@ -1955,29 +1955,34 @@ mod tests {
             ),
         )
         .unwrap();
-        let thread_id = "019a4d00-0000-7000-8000-000000000001";
         let rollout = directory.join("rollout.jsonl");
         let timestamp = "2026-11-04T00:00:00Z";
-        std::fs::write(
-            &rollout,
-            format!(
-                "{}\n{}\n",
-                serde_json::json!({"timestamp":timestamp,"type":"session_meta","payload":{
-                    "id":thread_id,"timestamp":timestamp,"cwd":directory,"originator":"conduit-test",
-                    "cli_version":"0.166.0","source":"cli","model_provider":"conduit"
-                }}),
-                serde_json::json!({"timestamp":timestamp,"type":"response_item","payload":{
-                    "type":"message","role":"user","content":[{"type":"input_text","text":"fixture"}]
-                }})
-            ),
-        )
-        .unwrap();
         for permission in [
             PermissionLevel::ReadOnly,
             PermissionLevel::WorkspaceWrite,
             PermissionLevel::FullAccess,
         ] {
-            for native in [None, Some(thread_id.to_string())] {
+            for (native, saved_provider) in [
+                (None, "conduit"),
+                (Some("019a4d00-0000-7000-8000-000000000001"), "conduit"),
+                (Some("019a4d00-0000-7000-8000-000000000002"), "custom"),
+            ] {
+                if let Some(thread_id) = native {
+                    std::fs::write(
+                        &rollout,
+                        format!(
+                            "{}\n{}\n",
+                            serde_json::json!({"timestamp":timestamp,"type":"session_meta","payload":{
+                                "id":thread_id,"timestamp":timestamp,"cwd":directory,"originator":"conduit-test",
+                                "cli_version":"0.174.0","source":"cli","model_provider":saved_provider
+                            }}),
+                            serde_json::json!({"timestamp":timestamp,"type":"response_item","payload":{
+                                "type":"message","role":"user","content":[{"type":"input_text","text":"fixture"}]
+                            }})
+                        ),
+                    )
+                    .unwrap();
+                }
                 let mut route = RuntimeRoute::endpoint(
                     Provider::Codex,
                     "Conduit fixture",
@@ -1992,7 +1997,7 @@ mod tests {
                     Provider::Codex,
                     directory.to_string_lossy().into_owned(),
                     "unused".into(),
-                    native.clone(),
+                    native.map(str::to_owned),
                 )
                 .with_model(Some("fixture-model".into()))
                 .with_permission(permission)
@@ -2005,11 +2010,20 @@ mod tests {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut lines = Lines::new();
                 let mut ready = false;
+                let mut provider_retries = 0;
                 while Instant::now() < deadline && !ready {
                     for value in lines.poll(&mut pipes.stdout).unwrap() {
-                        if value["id"] == 1 {
-                            assert!(value.get("error").is_none(), "{value}");
-                            for mut write in protocol.accept(value).writes {
+                        if value["id"] == 1 || (value["id"] == 2 && value.get("error").is_some()) {
+                            if value["id"] == 2 {
+                                provider_retries += 1;
+                                assert_eq!(provider_retries, 1, "{value}");
+                                assert_eq!(saved_provider, "custom", "{value}");
+                            }
+                            let step = protocol.accept(value);
+                            assert!(!step.done && step.error.is_none(), "{:?}", step.error);
+                            assert!(!step.writes.is_empty());
+                            for mut write in step.writes {
+                                assert_ne!(write["method"], "turn/start");
                                 if write["id"] == 2 {
                                     if native.is_some() {
                                         write["params"]["path"] = serde_json::json!(rollout);
@@ -2021,9 +2035,9 @@ mod tests {
                             }
                         } else if value["id"] == 2 {
                             assert!(value.get("error").is_none(), "{permission:?}: {value}");
-                            assert_eq!(value["result"]["modelProvider"], "conduit");
+                            assert_eq!(value["result"]["modelProvider"], saved_provider);
                             assert_eq!(value["result"]["model"], "fixture-model");
-                            if native.is_some() {
+                            if let Some(thread_id) = native {
                                 assert_eq!(value["result"]["thread"]["id"], thread_id);
                             }
                             ready = true;
@@ -2031,6 +2045,7 @@ mod tests {
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
+                assert_eq!(provider_retries, usize::from(saved_provider == "custom"));
                 child.terminate().unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while child.active_processes().unwrap() != 0 {

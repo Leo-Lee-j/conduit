@@ -14,6 +14,7 @@ mod codex_commands;
 mod codex_fork;
 mod codex_items;
 mod codex_model_switch;
+mod codex_provider_resume;
 #[cfg(windows)]
 mod codex_windows;
 #[cfg(all(test, windows))]
@@ -239,6 +240,7 @@ pub struct Protocol {
     codex_async_input: Option<codex_async_input::PendingInput>,
     codex_fork_id: Option<String>,
     codex_model_switch: codex_model_switch::Recovery,
+    codex_provider_resume_retried: bool,
     agents: subagents::Agents,
     route: crate::providers::RuntimeRoute,
     text_only: bool,
@@ -328,6 +330,7 @@ impl Protocol {
             codex_async_input: None,
             codex_fork_id: None,
             codex_model_switch: Default::default(),
+            codex_provider_resume_retried: false,
             agents: Default::default(),
             route: Default::default(),
             permission: PermissionLevel::default(),
@@ -868,6 +871,9 @@ impl Protocol {
         if let Some(error) = v.get("error")
             && v.get("id").is_some()
         {
+            if self.retry_codex_resume_provider(&v, &mut step) {
+                return step;
+            }
             step.done = true;
             step.error = Some(pretty(error));
             return step;
