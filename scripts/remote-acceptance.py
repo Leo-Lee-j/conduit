@@ -38,6 +38,15 @@ REQUIRED = {
         "app::remote::desktop::workspace::tests::creation_is_workspace_scoped_and_pending_request_survives_closing",
         "app::remote::desktop::workspace::tests::workspace_row_opens_remote_reader_without_stacking_dialogs_or_touching_local_draft",
     ],
+    "native_models": [
+        "remote::client::models::tests::model_catalog_rejects_wrong_identity_duplicate_choices_and_malformed_selections",
+        "remote::client::commands::model_tests::model_command_binds_selection_version_and_saved_receipt",
+        "remote::server::tests::native_models::native_models_fetch_validate_and_recover_patch_without_duplicate_execution",
+        "app::remote::desktop::reader::models::tests::model_edits_reject_stale_catalog_epoch_and_busy_state_and_preserve_drafts",
+        "app::remote::desktop::reader::models::tests::native_model_picker_clicks_select_and_save_without_changing_local_session",
+        "app::remote::coverage::remote_models_validate_version_catalog_and_busy_state_and_save_to_target",
+        "app::remote::coverage::remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice",
+    ],
     "stream_and_recovery": [
         "remote::server::tests::native_commands::native_sse_auth_refresh_live_reconnect_and_revocation",
         "app::remote::desktop::reader::realtime::tests::stream_epoch_disconnect_and_close_invalidate_controls_without_losing_draft",

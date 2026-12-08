@@ -384,6 +384,7 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
             let catalog = app.remote_read(&host, Read::Models(2), cx).unwrap();
             assert!(!catalog.to_string().contains("api_key"));
             assert!(!catalog.to_string().contains("base_url"));
+            crate::remote::client::models::Catalog::parse(catalog.clone(), "2").unwrap();
             let expected = catalog["version"].as_str().unwrap().to_owned();
             let change = |version: String, model: &str| Write::Model {
                 session: 2,

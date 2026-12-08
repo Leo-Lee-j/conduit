@@ -1,0 +1,315 @@
+//! Model edits are bound to the host epoch and the catalog shown when opened.
+use super::*;
+use crate::providers::ModelChannel;
+use crate::remote::client::models::Catalog;
+
+pub(super) struct ModelEdit {
+    epoch: String,
+    catalog: Catalog,
+    channel: ModelChannel,
+    model: Option<String>,
+    search: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+impl RemoteReader {
+    fn can_change_model(&self) -> bool {
+        self.writable()
+            && self.session.as_ref().is_some_and(|session| {
+                session["id"] == self.id && session["state"] == "idle" && session["queued"] == false
+            })
+            && self.models.as_ref().is_some_and(|catalog| {
+                catalog.session_id == self.id
+                    && catalog.can_change
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session["engine"] == catalog.engine)
+            })
+    }
+
+    fn edit_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_change_model() {
+            return;
+        }
+        let Some(epoch) = self.epoch.clone() else {
+            return;
+        };
+        let catalog = self.models.as_ref().unwrap().clone();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(text("model_search")));
+        let subscription = cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify());
+        self.model_edit_revision = self.model_edit_revision.wrapping_add(1);
+        self.model_edit = Some(ModelEdit {
+            epoch,
+            channel: catalog.channel.clone(),
+            model: catalog.model.clone(),
+            catalog,
+            search,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn model_edit_current(&self) -> bool {
+        self.model_edit.as_ref().is_some_and(|edit| {
+            self.epoch.as_deref() == Some(&edit.epoch)
+                && self
+                    .models
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.same_choices(&edit.catalog))
+        })
+    }
+
+    fn choose_model(
+        &mut self,
+        revision: u64,
+        channel: ModelChannel,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if revision != self.model_edit_revision
+            || !self.can_change_model()
+            || !self.model_edit_current()
+        {
+            return;
+        }
+        let edit = self.model_edit.as_mut().unwrap();
+        if !edit.catalog.contains(&channel, model.as_deref()) {
+            return;
+        }
+        edit.channel = channel;
+        edit.model = model;
+        self.model_edit_revision = self.model_edit_revision.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn save_model(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if revision != self.model_edit_revision
+            || !self.can_change_model()
+            || !self.model_edit_current()
+        {
+            return;
+        }
+        let edit = self.model_edit.as_ref().unwrap();
+        if edit.channel == edit.catalog.channel && edit.model == edit.catalog.model {
+            return;
+        }
+        match Command::model(
+            &self.system,
+            self.models.as_ref().unwrap(),
+            &edit.channel,
+            edit.model.as_deref(),
+        ) {
+            Ok(command) => self.start_command(command, cx),
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_models(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(catalog) = &self.models else {
+            return div().into_any_element();
+        };
+        let current_channel = catalog
+            .channels
+            .iter()
+            .find(|channel| channel.id == catalog.channel)
+            .unwrap();
+        let current_model = current_channel
+            .models
+            .iter()
+            .find(|model| Some(&model.id) == catalog.model.as_ref())
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| text("model_default"));
+        let mut body = v_flex().gap_2().flex_shrink_0().min_w_0().child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(format!("{} · {}", current_channel.name, current_model)),
+                )
+                .child(
+                    Button::new("remote-model-edit")
+                        .debug_selector(|| "remote-model-edit".into())
+                        .small()
+                        .ghost()
+                        .label(text("model_change"))
+                        .disabled(!self.can_change_model())
+                        .on_click(
+                            cx.listener(|reader, _, window, cx| reader.edit_model(window, cx)),
+                        ),
+                ),
+        );
+        if !catalog.can_change {
+            body = body.child(div().text_xs().child(text("model_busy")));
+        }
+        let Some(edit) = &self.model_edit else {
+            return body.into_any_element();
+        };
+        let changed = !self.model_edit_current();
+        let revision = self.model_edit_revision;
+        let disabled = changed || !self.can_change_model();
+        let mut editor = v_flex()
+            .id("remote-model-editor")
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .gap_2()
+            .child(div().flex_shrink_0().text_xs().child(text("model_help")));
+        if changed {
+            editor = editor.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(text("models_changed")),
+            );
+        }
+        let mut channels = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .flex_shrink_0()
+            .id("remote-model-channels")
+            .max_h(px(72.))
+            .overflow_y_scroll();
+        for (index, channel) in edit.catalog.channels.iter().enumerate() {
+            let id = channel.id.clone();
+            let selected = id == edit.channel;
+            channels = channels.child(
+                Button::new(SharedString::from(format!("remote-model-channel-{index}")))
+                    .small()
+                    .ghost()
+                    .label(channel.name.clone())
+                    .selected(selected)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |reader, _, _, cx| {
+                        if !selected {
+                            reader.choose_model(revision, id.clone(), None, cx);
+                        }
+                    })),
+            );
+        }
+        editor = editor.child(channels).child(
+            div()
+                .flex_shrink_0()
+                .child(Input::new(&edit.search).disabled(disabled)),
+        );
+        let query = edit.search.read(cx).value().trim().to_lowercase();
+        let mut choices = v_flex()
+            .id("remote-model-choices")
+            .flex_shrink_0()
+            .max_h(px(144.))
+            .overflow_y_scroll()
+            .gap_1();
+        let id = edit.channel.clone();
+        choices = choices.child(
+            Button::new("remote-model-default")
+                .small()
+                .ghost()
+                .label(text("model_default"))
+                .selected(edit.model.is_none())
+                .disabled(disabled)
+                .on_click(cx.listener(move |reader, _, _, cx| {
+                    reader.choose_model(revision, id.clone(), None, cx)
+                })),
+        );
+        let channel = edit
+            .catalog
+            .channels
+            .iter()
+            .find(|channel| channel.id == edit.channel)
+            .unwrap();
+        let matching = channel
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| {
+                model.id.to_lowercase().contains(&query)
+                    || model.name.to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        for (index, model) in matching.iter().take(100) {
+            let channel = channel.id.clone();
+            let id = model.id.clone();
+            choices = choices.child(
+                Button::new(SharedString::from(format!("remote-model-option-{index}")))
+                    .debug_selector({
+                        let index = *index;
+                        move || format!("remote-model-option-{index}")
+                    })
+                    .small()
+                    .ghost()
+                    .label(if model.name == model.id {
+                        model.name.clone()
+                    } else {
+                        format!("{} · {}", model.name, model.id)
+                    })
+                    .selected(edit.model.as_ref() == Some(&model.id))
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |reader, _, _, cx| {
+                        reader.choose_model(revision, channel.clone(), Some(id.clone()), cx)
+                    })),
+            );
+        }
+        if matching.len() > 100 {
+            choices = choices.child(div().text_xs().child(text("model_search_more")));
+        }
+        if matching.is_empty() {
+            choices = choices.child(div().text_xs().child(text("model_no_matches")));
+        }
+        let selection = channel
+            .models
+            .iter()
+            .find(|model| Some(&model.id) == edit.model.as_ref())
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| text("model_default"));
+        body.child(editor.child(choices))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .child(format!("{} · {}", channel.name, selection)),
+                    )
+                    .child(
+                        Button::new("remote-model-save")
+                            .debug_selector(|| "remote-model-save".into())
+                            .small()
+                            .label(text("model_save"))
+                            .disabled(
+                                disabled
+                                    || (edit.channel == edit.catalog.channel
+                                        && edit.model == edit.catalog.model),
+                            )
+                            .on_click(
+                                cx.listener(move |reader, _, _, cx| {
+                                    reader.save_model(revision, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("remote-model-cancel")
+                            .small()
+                            .ghost()
+                            .label(text("model_cancel"))
+                            .disabled(self.pending.is_some())
+                            .on_click(cx.listener(move |reader, _, _, cx| {
+                                if reader.pending.is_none()
+                                    && reader.model_edit_revision == revision
+                                {
+                                    reader.model_edit = None;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests;

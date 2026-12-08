@@ -4,6 +4,7 @@ use crate::remote::client::page_cursor;
 mod controls;
 mod diffs;
 mod management;
+mod models;
 mod realtime;
 mod tools;
 
@@ -26,6 +27,7 @@ struct Page {
     system: Value,
     session: Value,
     metadata: Option<Value>,
+    models: Option<remote::client::models::Catalog>,
     messages: Value,
     approval: Option<Value>,
     started: Instant,
@@ -100,6 +102,9 @@ pub(super) struct RemoteReader {
     session: Option<Value>,
     metadata: Option<Value>,
     title_edit: Option<management::TitleEdit>,
+    models: Option<remote::client::models::Catalog>,
+    model_edit: Option<models::ModelEdit>,
+    model_edit_revision: u64,
     history: History,
     error: Option<String>,
     busy: bool,
@@ -174,6 +179,9 @@ impl RemoteReader {
             session: None,
             metadata: None,
             title_edit: None,
+            models: None,
+            model_edit: None,
+            model_edit_revision: 0,
             history: History::default(),
             error: None,
             busy: false,
@@ -256,6 +264,11 @@ impl RemoteReader {
                         if approvals["session_id"] != id || !approvals["items"].is_array() {
                             return Err(text("invalid_response"));
                         }
+                        let models = match client.models(&id, &token) {
+                            Ok(value) => Some(value),
+                            Err(remote::client::Error::Http(404 | 405)) => None,
+                            Err(error) => return Err(error.to_string()),
+                        };
                         let latest = client.session(&id, &token).map_err(|e| e.to_string())?;
                         if latest["run_id"] != session["run_id"]
                             || latest["version"] != session["version"]
@@ -278,6 +291,7 @@ impl RemoteReader {
                             system,
                             session: latest,
                             metadata,
+                            models,
                             messages,
                             approval: approvals["items"]
                                 .as_array()
@@ -312,6 +326,7 @@ impl RemoteReader {
                         reader.system = page.system;
                         reader.session = Some(page.session);
                         reader.metadata = page.metadata;
+                        reader.models = page.models;
                         reader.approval = page.approval;
                         if restarted {
                             reader.form = None;
@@ -393,7 +408,9 @@ impl Render for RemoteReader {
                 session["activity"].as_str().unwrap_or("")
             )));
         }
-        body = body.child(self.render_management(cx));
+        body = body
+            .child(self.render_management(cx))
+            .child(self.render_models(cx));
         if let Some(error) = &self.error {
             body = body.child(
                 div()

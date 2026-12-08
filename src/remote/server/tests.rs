@@ -1,6 +1,7 @@
 use super::*;
 mod diffs;
 mod native_commands;
+mod native_models;
 mod session_management;
 
 struct Fixture {

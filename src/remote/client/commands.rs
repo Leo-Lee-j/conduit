@@ -116,11 +116,32 @@ impl Command {
     }
 
     pub(crate) fn edits_metadata(&self) -> bool {
-        self.method == "PATCH"
+        self.method == "PATCH" && self.path.ends_with("/metadata")
     }
 
     pub(crate) fn renames_session(&self) -> bool {
         self.edits_metadata() && self.body["title"].is_string()
+    }
+
+    pub(crate) fn model(
+        system: &Value,
+        catalog: &super::models::Catalog,
+        channel: &crate::providers::ModelChannel,
+        model: Option<&str>,
+    ) -> Result<Self, Error> {
+        if !catalog.can_change || !catalog.contains(channel, model) {
+            return Err(Error::InvalidResponse);
+        }
+        let mut command = Self::base(system, &catalog.session_id)?;
+        command.method = "PATCH";
+        command.path = format!("/sessions/{}/models", catalog.session_id);
+        command.version = Some(catalog.version.clone());
+        command.body = json!({"channel":channel,"model":model});
+        Ok(command)
+    }
+
+    pub(crate) fn edits_model(&self) -> bool {
+        self.method == "PATCH" && self.path.ends_with("/models")
     }
 
     pub(crate) fn new(
@@ -260,7 +281,10 @@ impl Command {
                             .is_some_and(|id| id.parse::<u64>().is_ok())
                 } else {
                     result["session_id"] == self.session
-                        && if self.sent_text().is_some() || self.edits_metadata() {
+                        && if self.sent_text().is_some()
+                            || self.edits_metadata()
+                            || self.edits_model()
+                        {
                             result["saved"] == true
                         } else {
                             result["run_id"].as_str() == self.run.as_deref()
@@ -333,3 +357,6 @@ mod tests {
 
 #[cfg(test)]
 mod management_tests;
+
+#[cfg(test)]
+mod model_tests;
