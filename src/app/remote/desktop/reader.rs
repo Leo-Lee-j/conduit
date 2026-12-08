@@ -2,6 +2,7 @@ use super::*;
 use crate::remote::client::commands::{Action, Command, Progress};
 use crate::remote::client::page_cursor;
 mod controls;
+mod realtime;
 
 pub(super) fn session_state(session: &Value) -> String {
     text(match session["state"].as_str() {
@@ -89,6 +90,8 @@ pub(super) struct RemoteReader {
     detached: bool,
     generation: u64,
     last_render: Instant,
+    open: bool,
+    realtime: realtime::Realtime,
     input: Entity<TextareaState>,
     draft_revision: u64,
     clear_draft: Option<(String, u64)>,
@@ -157,6 +160,8 @@ impl RemoteReader {
             detached: false,
             generation: 0,
             last_render: Instant::now(),
+            open: true,
+            realtime: realtime::Realtime::default(),
             input,
             draft_revision: 0,
             clear_draft: None,
@@ -171,19 +176,12 @@ impl RemoteReader {
             _request: Task::ready(()),
             _timer: cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
                     if this
                         .update(cx, |reader: &mut Self, cx| {
-                            reader.check_command(false, cx);
-                            if reader.last_render.elapsed() < Duration::from_secs(10) {
-                                reader.fetch(None, cx);
-                            } else {
-                                reader.history = History::default();
-                                reader.form = None;
-                                reader.approval = None;
-                                reader.fresh = None;
-                            }
-                            cx.notify();
+                            reader.tick_realtime(cx);
                         })
                         .is_err()
                     {
@@ -201,6 +199,9 @@ impl RemoteReader {
             return;
         }
         self.busy = true;
+        self.realtime.refresh_requested = false;
+        self.realtime.last_fetch = Instant::now();
+        let live_sequence = self.realtime.tail.sequence;
         let (saved, id) = (self.saved.clone(), self.id.clone());
         let generation = self.generation;
         self._request = cx.spawn(async move |this, cx| {
@@ -269,6 +270,14 @@ impl RemoteReader {
                         if restarted {
                             reader.history = History::default();
                         }
+                        if reader
+                            .realtime
+                            .epoch
+                            .as_deref()
+                            .is_some_and(|epoch| epoch != page.epoch)
+                        {
+                            reader.realtime.stop();
+                        }
                         reader.epoch = Some(page.epoch);
                         reader.system = page.system;
                         reader.session = Some(page.session);
@@ -281,7 +290,18 @@ impl RemoteReader {
                         } else {
                             reader.history.apply(page.messages, before).err()
                         };
-                        reader.fresh = reader.error.is_none().then_some(page.started);
+                        if reader.error.is_none() {
+                            reader.realtime.tail.reconcile(
+                                &mut reader.history,
+                                reader.epoch.as_deref().unwrap_or_default(),
+                                reader.session.as_ref().and_then(|s| s["run_id"].as_str()),
+                                live_sequence,
+                                before.is_none(),
+                            );
+                        }
+                        reader.fresh = (reader.error.is_none()
+                            && !reader.realtime.refresh_requested)
+                            .then_some(page.started);
                     }
                     Err(error) => {
                         reader.error = Some(error);
@@ -327,12 +347,13 @@ impl Render for RemoteReader {
                             .on_click(cx.listener(|reader, _, _, cx| reader.fetch(None, cx))),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(palette().muted))
-                    .child(text("control_help")),
-            );
+            .child(div().text_xs().text_color(rgb(palette().muted)).child(text(
+                if self.realtime.connected {
+                    "live_help"
+                } else {
+                    "control_help"
+                },
+            )));
         if let Some(session) = &self.session {
             body = body.child(div().child(format!(
                 "{}  {}",

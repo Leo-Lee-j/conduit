@@ -18,6 +18,7 @@ const API_PATH: &str = "/api/remote/v1";
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) mod commands;
+pub(crate) mod events;
 
 struct SyncBudget {
     started: Instant,

@@ -23,6 +23,37 @@ fn native(fixture: &Fixture) -> (Client, String, Value, Value) {
 }
 
 #[test]
+fn native_sse_auth_refresh_live_reconnect_and_revocation() {
+    use crate::remote::client::events::Event;
+    let fixture = Fixture::new();
+    let (client, token, _, _) = native(&fixture);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        async fn next(stream: &crate::remote::client::events::Subscription) -> Result<Result<Event, crate::remote::client::Error>, tokio::time::error::Elapsed> {
+            tokio::time::timeout(Duration::from_secs(5), stream.recv())
+                .await
+        }
+        let stream = client.events(token.clone(), "42".into()).unwrap();
+        assert!(matches!(next(&stream).await.unwrap().unwrap(), Event::Refresh { epoch, .. } if epoch == fixture.host.epoch()));
+        let live = |text: &str| LiveMessage { id:"reply".into(), run:"turn-1".into(), text:text.into(), truncated:false };
+        fixture.host.publish_live(HashMap::from([(42, live("first")), (99, live("other session"))]));
+        assert!(matches!(next(&stream).await.unwrap().unwrap(), Event::Live { run, item, .. } if run == "turn-1" && item["text_preview"] == "first" && item["session_id"] == "42"));
+        drop(stream);
+        fixture.host.publish_live(HashMap::from([(42, live("after reconnect"))]));
+        let reconnected = client.events(token.clone(), "42".into()).unwrap();
+        assert!(matches!(next(&reconnected).await.unwrap().unwrap(), Event::Refresh { .. }));
+        assert!(matches!(next(&reconnected).await.unwrap().unwrap(), Event::Live { item, .. } if item["text_preview"] == "after reconnect"));
+        fixture.agent.post(fixture.api("/auth/logout")).header("Authorization", format!("Bearer {token}")).send_empty().unwrap();
+        assert!(next(&reconnected).await.unwrap().is_err());
+        let revoked = client.events(token, "42".into()).unwrap();
+        assert!(matches!(next(&revoked).await.unwrap(), Err(crate::remote::client::Error::Http(401))));
+    });
+}
+
+#[test]
 fn native_send_recovers_original_receipt_without_duplicate_execution() {
     let fixture = Fixture::new();
     let (client, token, system, session) = native(&fixture);

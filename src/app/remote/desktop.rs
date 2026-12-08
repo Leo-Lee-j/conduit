@@ -500,6 +500,11 @@ impl ConduitApp {
         };
         let name = saved.profile.name.clone();
         let session = target.session.clone();
+        for (id, reader) in &self.remote.desktop.readers {
+            if id != target {
+                reader.update(cx, |reader, cx| reader.suspend(cx));
+            }
+        }
         let reader = self
             .remote
             .desktop
@@ -510,9 +515,11 @@ impl ConduitApp {
         reader.update(cx, |reader, cx| reader.refresh(cx));
         window.open_dialog(cx, move |dialog, _, _| {
             let reader = reader.clone();
+            let closing = reader.clone();
             dialog
                 .title(format!("{} · {name}", text("remote_session")))
                 .w(px(900.))
+                .on_close(move |_, _, cx| closing.update(cx, |reader, cx| reader.suspend(cx)))
                 .content(move |content, _, _| content.child(reader.clone()))
         });
     }

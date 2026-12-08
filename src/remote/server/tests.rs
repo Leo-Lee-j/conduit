@@ -696,6 +696,7 @@ fn event_stream_pushes_only_the_open_chats_generated_reply() {
     let (cookie, _) = fixture.pair();
     let live = |text: &str| LiveMessage {
         id: "reply".into(),
+        run: "turn-1".into(),
         text: text.into(),
         truncated: false,
     };

@@ -50,6 +50,7 @@ impl RemoteReader {
     }
 
     pub(in crate::app::remote::desktop) fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.suspend(cx);
         self.detached = true;
         self.fresh = None;
         self.form = None;
@@ -62,7 +63,9 @@ impl RemoteReader {
     }
 
     pub(in crate::app::remote::desktop) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
         self.last_render = Instant::now();
+        self.ensure_events(cx);
         self.fetch(None, cx);
     }
 
@@ -222,7 +225,7 @@ impl RemoteReader {
         if self.pending.is_none() {
             self.fresh = None;
             self.generation = self.generation.wrapping_add(1);
-            if self.last_render.elapsed() < Duration::from_secs(10) {
+            if self.open {
                 self.fetch(None, cx);
             }
         }

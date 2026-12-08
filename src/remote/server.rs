@@ -62,6 +62,7 @@ struct Shared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LiveMessage {
     pub(crate) id: String,
+    pub(crate) run: String,
     pub(crate) text: String,
     pub(crate) truncated: bool,
 }
@@ -1261,6 +1262,8 @@ impl EventState {
             if let Some(entry) = entry.filter(|entry| entry.version != self.sent_live) {
                 self.sent_live = entry.version;
                 let data = json!({
+                    "host_epoch": self.host.epoch(),
+                    "run_id": entry.message.run,
                     "session_id": self.session.unwrap_or_default().to_string(),
                     "id": entry.message.id,
                     "kind": "assistant",

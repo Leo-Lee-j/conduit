@@ -657,6 +657,7 @@ impl ConduitApp {
                     id,
                     remote::LiveMessage {
                         id: item.key.clone(),
+                        run: self.session_control.runs[&id].usage_key.clone(),
                         text: text.to_owned(),
                         truncated,
                     },
