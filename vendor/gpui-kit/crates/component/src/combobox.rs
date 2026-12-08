@@ -734,6 +734,7 @@ where
                             self.state.size,
                             self.state.menu_max_h,
                             bounds,
+                            self.state.deferred_context.clone(),
                             footer_el,
                             dismiss_handler,
                             cx,
@@ -1103,6 +1104,7 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
     size: Size,
     menu_max_h: Length,
     bounds: Bounds<Pixels>,
+    registration: Option<gpui_base::DeferredPopover>,
     footer_el: Option<AnyElement>,
     dismiss_handler: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>,
     cx: &mut App,
@@ -1113,6 +1115,11 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
         id,
         bounds,
         v_flex()
+            .on_prepaint(move |bounds, window, _| {
+                if let Some(registration) = &registration {
+                    registration.set_bounds(window.window_handle().window_id(), bounds);
+                }
+            })
             .occlude()
             .map(|this| match menu_width {
                 Length::Auto => this.w(bounds.size.width),

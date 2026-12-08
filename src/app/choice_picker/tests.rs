@@ -3,10 +3,104 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton,
     ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
-    component::{Root, v_flex},
+    component::{Root, button::Button, popover::Popover, v_flex},
     div, px,
 };
 use std::{cell::RefCell, rc::Rc};
+
+struct NestedHarness {
+    selected: usize,
+    commits: usize,
+}
+
+impl Render for NestedHarness {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = cx.entity();
+        let selected = self.selected;
+        div().p_4().child(
+            Popover::new("nested-host")
+                .trigger(
+                    Button::new("nested-trigger")
+                        .debug_selector(|| "nested-trigger".into())
+                        .label("Models"),
+                )
+                .content(move |_, _, _| {
+                    let host = host.clone();
+                    div()
+                        .debug_selector(|| "nested-panel".into())
+                        .w(px(220.))
+                        .child(
+                            ChoicePicker::new("nested-provider")
+                                .debug_selector(|| "nested-provider".into())
+                                .label(format!("Provider {selected}"))
+                                .w_full()
+                                .searchable(false)
+                                .choices(move |mut list, _, _| {
+                                    for index in 0..12 {
+                                        let host = host.clone();
+                                        list = list.item(
+                                            ChoiceItem::new(format!("Provider {index}"))
+                                                .checked(selected == index)
+                                                .selector(format!("nested-option-{index}"))
+                                                .on_select(move |_, cx| {
+                                                    host.update(cx, |host, cx| {
+                                                        host.selected = index;
+                                                        host.commits += 1;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    list
+                                }),
+                        )
+                }),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn combobox_options_outside_parent_popover_keep_parent_open(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let slot = Rc::new(RefCell::new(None));
+    let output = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let host = cx.new(|_| NestedHarness {
+            selected: 0,
+            commits: 0,
+        });
+        *output.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = slot.borrow().clone().unwrap();
+    draw(cx);
+    click(cx, "nested-trigger");
+    click(cx, "nested-provider");
+    let option = cx.debug_bounds("nested-option-3").unwrap().center();
+    assert!(!cx.debug_bounds("nested-panel").unwrap().contains(&option));
+    cx.simulate_mouse_down(option, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("nested-panel").is_some());
+    cx.simulate_mouse_up(option, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("nested-panel").is_some());
+    assert!(cx.debug_bounds("nested-option-3").is_none());
+    cx.update(|_, cx| {
+        assert_eq!(host.read(cx).selected, 3);
+        assert_eq!(host.read(cx).commits, 1);
+    });
+    click(cx, "nested-provider");
+    click(cx, "nested-option-3");
+    assert!(cx.debug_bounds("nested-panel").is_some());
+    cx.update(|_, cx| assert_eq!(host.read(cx).commits, 1));
+    click(cx, "nested-provider");
+    let outside = gpui_kit::point(px(700.), px(450.));
+    cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("nested-panel").is_none());
+    assert!(cx.debug_bounds("nested-option-3").is_none());
+}
 
 struct Harness {
     selected: &'static str,

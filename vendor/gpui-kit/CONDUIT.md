@@ -12,6 +12,11 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/base/src/global_state.rs`, `crates/base/src/popover.rs` and
+  `crates/component/src/combobox.rs`: record deferred popup surface bounds per
+  window. Pressing a dropdown option beyond a parent popover's bounds does not
+  dismiss that parent. Actual outside presses still close the popover.
+
 - `crates/base/src/combobox.rs` and `crates/component/src/combobox.rs`: forward
   accessible names and committed selection values to the native control, and
   allow a stable component ID when migrating single-value selectors from Select.
