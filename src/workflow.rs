@@ -1,6 +1,6 @@
 //! Project tasks, explicit session presets and bounded conversation handoffs.
 use crate::{
-    domain::{ItemKind, PermissionLevel, Provider, SessionRecord},
+    domain::{PermissionLevel, Provider, SessionRecord},
     providers::{ModelChannel, ReasoningEffort},
 };
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 const MAX_ITEMS: usize = 500;
+
+mod handoff;
+pub use handoff::handoff;
 
 fn error(key: &'static str) -> String {
     conduit::i18n::text(key)
@@ -378,61 +381,6 @@ impl Workflow {
     }
 }
 
-/// Explicit visible-message transfer, not a copy of hidden native engine state.
-pub fn handoff(
-    workspace: &Path,
-    session: &SessionRecord,
-    through: usize,
-) -> Result<String, String> {
-    if !session.transcript.loaded || through >= session.messages.len() {
-        return Err(error("workflow.transcript_unavailable"));
-    }
-    let intro = conduit::i18n::format(
-        "workflow.handoff_intro",
-        &[
-            ("workspace", workspace.display().to_string()),
-            ("title", session.title.clone()),
-            ("id", session.id.to_string()),
-            ("engine", session.provider.label().into()),
-            ("through", (through + 1).to_string()),
-        ],
-    );
-    let mut blocks = Vec::new();
-    let mut size = intro.len() + 512;
-    let mut omitted = 0;
-    for (index, item) in session.messages[..=through].iter().enumerate().rev() {
-        if !matches!(item.kind, ItemKind::User | ItemKind::Assistant) {
-            continue;
-        }
-        let role = conduit::i18n::text_static(if item.kind == ItemKind::User {
-            "workflow.user"
-        } else {
-            "workflow.assistant"
-        });
-        let header = format!("\n\n### {} · {role}\n", index + 1);
-        if size + header.len() + item.text.len() > MAX_CONTEXT_BYTES {
-            omitted += 1;
-            continue;
-        }
-        size += header.len() + item.text.len();
-        blocks.push(format!("{header}{}", item.text));
-    }
-    let mut output = intro;
-    if omitted > 0 {
-        output.push_str(&conduit::i18n::format(
-            "workflow.context_omitted",
-            &[("count", omitted.to_string())],
-        ));
-    }
-    for block in blocks.into_iter().rev() {
-        output.push_str(&block);
-    }
-    if output.len() > MAX_CONTEXT_BYTES {
-        return Err(error("workflow.context_limit"));
-    }
-    Ok(output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,18 +402,18 @@ mod tests {
             .unwrap()
         })
         .collect();
-        let context = handoff(Path::new("C:/project"), &session, 2).unwrap();
+        let context = handoff(Path::new("C:/project"), &session, 2, &[]).unwrap();
         assert!(context.contains("first") && context.contains("answer"));
         assert!(!context.contains("private tool payload") && !context.contains("later"));
         session.messages[2].text = "长".repeat(MAX_CONTEXT_BYTES);
-        let context = handoff(Path::new("C:/project"), &session, 2).unwrap();
+        let context = handoff(Path::new("C:/project"), &session, 2, &[]).unwrap();
         assert!(context.len() <= MAX_CONTEXT_BYTES);
         assert!(context.contains(&conduit::i18n::format(
             "workflow.context_omitted",
             &[("count", "1".into())]
         )));
         session.transcript.loaded = false;
-        assert!(handoff(Path::new("C:/project"), &session, 2).is_err());
+        assert!(handoff(Path::new("C:/project"), &session, 2, &[]).is_err());
     }
 
     #[test]

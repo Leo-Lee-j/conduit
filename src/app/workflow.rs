@@ -174,7 +174,7 @@ impl ConduitApp {
             let session = source_session
                 .and_then(|id| self.session(id))
                 .ok_or_else(|| label("workflow.select_session").to_owned())?;
-            workflow::handoff(&workspace, session, index)
+            workflow::handoff(&workspace, session, index, &self.store.workflow.tasks)
         });
         let host = cx.entity();
         let view = self
@@ -654,7 +654,7 @@ impl WorkflowPanel {
                 .ok()
                 .and_then(|i| i.checked_sub(1))
                 .ok_or_else(|| label("workflow.invalid_message").to_owned())?;
-            workflow::handoff(&self.workspace, session, index)
+            workflow::handoff(&self.workspace, session, index, &app.store.workflow.tasks)
         });
         self.apply_handoff(result, window, cx);
     }
