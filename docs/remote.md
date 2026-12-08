@@ -35,6 +35,8 @@ Diff 接口为 `GET /sessions/{session}/diff?message=…&revision=…&epoch=…`
 
 当前原生历史一次最多加载约 1200 条文本消息，单条预览上限沿用 Web 协议的 32 KiB。远端重启时清空旧快照后重新读取；刷新保留已加载的早期历史，更新正在生成的末尾消息。真实跨电脑网络、系统防火墙和 Tailscale 路径仍需在目标设备验收。
 
+本机可运行 `python scripts/remote-acceptance.py`，统一检查配对、历史、流式、控制、工具 Diff 和通知用例，并生成独立报告；具体范围与双机待验步骤见[远控验收说明](remote-acceptance.md)。
+
 ## 启动并在电脑上试用
 
 ```powershell

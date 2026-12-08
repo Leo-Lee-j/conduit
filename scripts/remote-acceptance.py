@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Run isolated local remote-control acceptance and retain auditable evidence."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+
+ROOT = Path(__file__).resolve().parent.parent
+HELPER = "remote::tailscale::tests::command_test_child"
+# These are coverage gates, not the complete selection. Every discovered test in
+# app::remote and remote runs, so newly added cases are picked up automatically.
+REQUIRED = {
+    "pairing": [
+        "remote::server::tests::native_pairing_coexists_with_browser_and_only_revokes_its_own_device",
+        "remote::server::tests::tailscale_pairing_survives_restart_until_revoked",
+        "remote::host_store::tests::profiles_roundtrip_with_protected_credentials_and_corruption_is_preserved",
+    ],
+    "history_and_navigation": [
+        "remote::server::tests::native_client_reads_all_pages_and_history_without_local_session_state",
+        "app::remote::desktop::tests::remote_sidebar_opens_scoped_session_without_touching_local_selection_or_draft",
+    ],
+    "stream_and_recovery": [
+        "remote::server::tests::native_commands::native_sse_auth_refresh_live_reconnect_and_revocation",
+        "app::remote::desktop::reader::realtime::tests::stream_epoch_disconnect_and_close_invalidate_controls_without_losing_draft",
+        "app::remote::desktop::reader::realtime::tests::newer_stream_text_survives_slow_snapshots_but_later_snapshots_are_authoritative",
+    ],
+    "send_stop_and_receipts": [
+        "remote::server::tests::native_commands::native_send_recovers_original_receipt_without_duplicate_execution",
+        "remote::server::tests::native_commands::native_lost_post_response_queries_the_original_operation",
+        "remote::server::tests::native_commands::native_missing_receipt_retries_same_request_but_old_epoch_or_expiry_requires_review",
+        "app::remote::tests::web_control_preserves_desktop_draft_and_rejects_old_run",
+        "app::remote::desktop::reader::controls::tests::remote_receipts_preserve_edits_failures_and_only_clear_confirmed_original_draft",
+    ],
+    "approvals_and_answers": [
+        "remote::server::tests::native_commands::native_approvals_encode_ticket_ids_and_preserve_exact_answers_and_failed_receipts",
+        "app::remote::tests::web_control_answers_only_the_current_run_first_question",
+        "app::remote::tests::web_control_decisions_are_single_use_and_bound_to_the_active_run",
+        "app::remote::messages::tests::secret_question_payload_and_answer_records_are_withheld",
+    ],
+    "tools_and_diff": [
+        "app::remote::desktop::reader::tools::tests::native_tool_card_expands_refreshes_and_collapses_without_changing_drafts",
+        "remote::server::tests::diffs::diff_route_authenticates_binds_epoch_and_encodes_message_identity",
+        "remote::server::tests::diffs::diff_client_rejects_mismatched_identity_and_revocation_during_read",
+        "app::remote::diffs::tests::background_diff_read_rechecks_snapshot_and_releases_its_worker_slot",
+        "app::remote::desktop::reader::diffs::tests::diff_file_switch_close_and_stale_responses_preserve_both_drafts",
+    ],
+    "notifications": [
+        "remote::notices::tests::short_turns_report_explicit_outcomes_once_and_initial_history_stays_silent",
+        "app::remote::desktop::notifications::tests::remote_notification_opens_only_its_host_session_and_preserves_local_draft",
+    ],
+    "tailscale_setup_simulation": [
+        "remote::tailscale::tests::setup_reuses_existing_proxy_and_never_mutates_conflicting_services",
+        "remote::tailscale::tests::command_wait_can_be_cancelled_or_timed_out",
+    ],
+}
+PENDING = [
+    ("two_machine_lan", "Two computers: LAN routing, firewall and native pairing"),
+    ("two_machine_tailscale", "Two computers: real Tailscale login, Serve HTTPS and reconnect"),
+    ("real_cli", "Real CLI send, stop, approval, answer and persisted result"),
+    ("native_windows", "Two visible native windows: rendering, selection, scrolling and focus"),
+    ("system_notifications", "OS toast delivery and navigation with the controller in background"),
+]
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", *args], cwd=ROOT, timeout=30, **hidden_process()
+    ).decode("utf-8", errors="replace").strip()
+
+
+def hidden_process():
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def source_snapshot():
+    paths = git(
+        "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+        "src", "crates", "vendor", "assets", "locales", ".cargo", "Cargo.toml",
+        "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml",
+    ).split("\0")
+    return {
+        "scope": "Git tracked and nonignored build inputs; external dependency cache excluded",
+        "head": git("rev-parse", "HEAD"),
+        "status": git("status", "--short"),
+        "files": {name: sha256(ROOT / name) if (ROOT / name).is_file() else None
+                  for name in sorted(set(paths)) if name},
+    }
+
+
+def stop_process(process):
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        # Only the process launched by this run and its children, never an image
+        # name shared with a user's application or another Cargo invocation.
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+            **hidden_process(),
+        )
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=15)
+
+
+def run_process(command, log, env, timeout):
+    """No shell; inherited stdin cannot turn a test failure into a prompt."""
+    started = time.monotonic()
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [str(arg) for arg in command], cwd=ROOT, env=env,
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            start_new_session=os.name != "nt", **hidden_process(),
+        )
+        try:
+            while True:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError(f"Timed out after {timeout}s; see {log.name}")
+                try:
+                    return process.wait(timeout=min(15, remaining))
+                except subprocess.TimeoutExpired:
+                    print(f"Waiting: {log.name} ({int(time.monotonic() - started)}s)", flush=True)
+        finally:
+            stop_process(process)
+
+
+def built_binary(output):
+    paths = set()
+    for line in output.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        if (item.get("reason") == "compiler-artifact"
+                and item.get("target", {}).get("name") == "conduit"
+                and "bin" in item.get("target", {}).get("kind", [])
+                and item.get("profile", {}).get("test")
+                and item.get("executable")):
+            paths.add(item["executable"])
+    if len(paths) != 1:
+        raise ValueError("Cargo must report exactly one conduit test executable")
+    return Path(paths.pop()).resolve(strict=True)
+
+
+def discover(output):
+    names = re.findall(r"^((?:app::remote::|remote::)\S+): test$", output, re.MULTILINE)
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate test names in discovery")
+    required = {name for group in REQUIRED.values() for name in group} | {HELPER}
+    missing = sorted(required - set(names))
+    if missing:
+        raise ValueError("Missing required tests (build with --features ui-tests): " + ", ".join(missing))
+    return sorted(names)
+
+
+def evaluate(output, names, exit_code):
+    results = {}
+    errors = []
+    for name, state in re.findall(r"^test (\S+) \.\.\. (ok|FAILED|ignored)(?:[^\r\n]*)$", output, re.MULTILINE):
+        if name in results:
+            errors.append(f"Duplicate result: {name}")
+        results[name] = state
+    if set(results) != set(names):
+        errors.append("Test results do not match discovery (missing or unexpected cases)")
+    counts = {state: sum(value == state for value in results.values())
+              for state in ("ok", "FAILED", "ignored")}
+    summaries = re.findall(
+        r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", output, re.MULTILINE
+    )
+    if (len(summaries) != 1 or summaries[0][0] != "ok"
+            or tuple(map(int, summaries[0][1:])) != tuple(counts.values())):
+        errors.append("Missing, failed or inconsistent libtest summary")
+    if exit_code != 0:
+        errors.append(f"Test process exited with {exit_code}")
+    for name, state in results.items():
+        expected = "ignored" if name == HELPER else "ok"
+        if state != expected:
+            errors.append(f"{name}: {state} (expected {expected})")
+    return results, errors
+
+
+def write_reports(directory, report):
+    (directory / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    results = report.get("tests", {})
+    lines = [
+        "# Local remote-control acceptance", "",
+        f"Local status: **{report['status']}**", "",
+        "Scope: synthetic fixtures, loopback HTTP/SSE, protocol and GPUI test contexts.",
+        "This is not two-computer, visible-window or real-CLI acceptance.", "",
+        f"Binary provenance: {report['provenance']}", "",
+        f"Passed: {sum(x == 'ok' for x in results.values())}; "
+        f"failed: {sum(x == 'FAILED' for x in results.values())}; "
+        f"ignored subprocess helper: {sum(x == 'ignored' for x in results.values())}.", "",
+        "## Required coverage", "", "| Area | Result |", "| --- | --- |",
+    ]
+    for group, cases in REQUIRED.items():
+        state = "passed" if all(results.get(case) == "ok" for case in cases) else "not passed"
+        lines.append(f"| {group} | {state} |")
+    lines += ["", "## Pending manual acceptance", ""]
+    lines += [f"- [ ] {description}" for _, description in PENDING]
+    if report.get("errors"):
+        lines += ["", "## Errors", "", "```text", *report["errors"], "```"]
+    lines += ["", "Full per-case results, binary SHA-256 and source context: `report.json`.",
+              "Process output: `build.log` (when built), `discovery.log`, `tests.log`.", ""]
+    (directory / "report.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def positive(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return number
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test-binary", type=Path, help="Reuse a trusted Rust test executable; source correspondence is unverified")
+    parser.add_argument("--build-timeout", type=positive, default=1800, metavar="SECONDS")
+    parser.add_argument("--test-timeout", type=positive, default=180, metavar="SECONDS")
+    args = parser.parse_args(argv)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    directory = ROOT / "target" / "remote-acceptance" / f"{stamp}-{uuid.uuid4().hex[:8]}"
+    data = directory / "data"
+    data.mkdir(parents=True)
+    env = os.environ.copy()
+    env["CONDUIT_DATA_DIR"] = str(data)
+    env["RUST_TEST_NOCAPTURE"] = "0"
+    report = {
+        "schema": 1, "started_at": stamp, "status": "failed", "scope": "local_only",
+        "platform": platform.platform(), "data_dir": str(data),
+        "provenance": "prebuilt; source correspondence unverified" if args.test_binary else "build not yet verified",
+        "manual": [{"id": key, "status": "pending", "description": description} for key, description in PENDING],
+        "errors": [],
+    }
+    print(f"Artifacts: {directory}", flush=True)
+    started = time.monotonic()
+    try:
+        report["source_before"] = source_snapshot()
+        if args.test_binary:
+            binary = args.test_binary.resolve(strict=True)
+        else:
+            command = ["cargo", "test", "--locked", "--features", "ui-tests", "--bin", "conduit",
+                       "--no-run", "--message-format=json"]
+            report["build_command"] = command
+            print("Building remote + ui-tests using the repository's Cargo profile...", flush=True)
+            if run_process(command, directory / "build.log", env, args.build_timeout) != 0:
+                raise RuntimeError("Build failed; see build.log")
+            binary = built_binary((directory / "build.log").read_text(encoding="utf-8", errors="replace"))
+            report["source_after_build"] = source_snapshot()
+            if report["source_before"]["files"] != report["source_after_build"]["files"]:
+                raise RuntimeError("Build inputs changed during compilation; rerun with stable sources")
+            report["provenance"] = "built by this run; recorded build inputs stable during compilation"
+        report["binary"] = {"path": str(binary), "sha256": sha256(binary)}
+        if run_process([binary, "--list", "--format", "pretty"], directory / "discovery.log", env, 30) != 0:
+            raise RuntimeError("Test discovery failed; see discovery.log")
+        names = discover((directory / "discovery.log").read_text(encoding="utf-8", errors="replace"))
+        report["discovered"] = names
+        # Exact names exclude unrelated review::remote tests and run every
+        # remote test once. No ignored test is force-enabled.
+        command = [str(binary), "--exact", *names, "--test-threads=1", "--color=never", "--format=pretty"]
+        if os.name == "nt" and len(subprocess.list2cmdline(command)) > 30000:
+            raise RuntimeError("Test selection exceeds Windows command-line limit; split the acceptance suite")
+        report["test_command"] = command
+        print(f"Running {len(names)} discovered cases in isolated data...", flush=True)
+        exit_code = run_process(command, directory / "tests.log", env, args.test_timeout)
+        report["test_exit_code"] = exit_code
+        report["tests"], errors = evaluate(
+            (directory / "tests.log").read_text(encoding="utf-8", errors="replace"), names, exit_code
+        )
+        report["errors"].extend(errors)
+        if sha256(binary) != report["binary"]["sha256"]:
+            report["errors"].append("Test executable changed during acceptance")
+        report["source_after_tests"] = source_snapshot()
+        if not args.test_binary and report["source_before"]["files"] != report["source_after_tests"]["files"]:
+            report["errors"].append("Build inputs changed during acceptance; results do not validate current sources")
+        if not report["errors"]:
+            report["status"] = "passed"
+    except (Exception, KeyboardInterrupt) as error:
+        report["errors"].append(str(error) or type(error).__name__)
+    finally:
+        report["duration_seconds"] = round(time.monotonic() - started, 2)
+        write_reports(directory, report)
+    print(f"Local acceptance: {report['status']}. Report: {directory / 'report.md'}", flush=True)
+    for error in report["errors"]:
+        print(error, file=sys.stderr)
+    return 0 if report["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
