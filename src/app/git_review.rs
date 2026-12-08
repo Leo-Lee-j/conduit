@@ -314,7 +314,7 @@ impl GitDiffDialog {
                 return;
             }
         };
-        let mut prompt = conduit::i18n::format(
+        let prompt = conduit::i18n::format(
             "review.ai_prompt",
             &[
                 ("path", self.file.path.clone()),
@@ -331,15 +331,28 @@ impl GitDiffDialog {
                 ),
             ],
         );
-        prompt.push_str("\n\n");
-        prompt.push_str(&capture.instructions());
         if prompt.len() > review::MAX_FEEDBACK_BYTES {
             self.review.error = Some(label("review.patch_limit").into());
             cx.notify();
             return;
         }
+        let query = if self.remote.is_some() {
+            None
+        } else if let Some(request) = &self.commit {
+            Some(review::evidence::CodeQuery::Commit {
+                request: request.clone(),
+                file: self.file.clone(),
+            })
+        } else if let Some(request) = &self.comparison {
+            Some(review::evidence::CodeQuery::Comparison {
+                request: request.clone(),
+                file: self.file.clone(),
+            })
+        } else {
+            Some(review::evidence::CodeQuery::WorkingTree { scope: self.scope })
+        };
         let result = host.update(cx, |app, cx| {
-            app.prepare_structured_review(capture, provider, &prompt, window, cx)
+            app.prepare_structured_review(capture, provider, &prompt, query, window, cx)
         });
         match result {
             Ok(()) => {
@@ -708,6 +721,19 @@ impl GitDiffDialog {
                         .text_size(ui_text_size(12.))
                         .child(comment.display_text()),
                 )
+                .children(comment.ai.as_ref().and_then(|origin| {
+                    host.as_ref().map(|host| {
+                        let app = host.read(cx);
+                        div().text_size(ui_text_size(11.)).child(
+                            app.review_evidence_label(
+                                origin.evidence.as_deref(),
+                                app.store.reviews.ai.iter().find(|r| r.key == origin.review),
+                                (!self.loading && self.error.is_none())
+                                    .then_some(self.review.fingerprint.as_str()),
+                            ),
+                        )
+                    })
+                }))
                 .child(
                     div()
                         .text_size(ui_text_size(11.))

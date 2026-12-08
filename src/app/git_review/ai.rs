@@ -1,6 +1,7 @@
 //! Bind structured findings to an explicitly prepared review and its immutable patch.
 use super::*;
 use crate::review::ai::{Rejection, Review};
+use crate::review::evidence::{CodeQuery, Evidence, Freshness};
 
 impl ConduitApp {
     pub(super) fn prepare_structured_review(
@@ -8,15 +9,40 @@ impl ConduitApp {
         mut review: Review,
         provider: Provider,
         prompt: &str,
+        query: Option<CodeQuery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.store.reviews.can_capture_ai(review.patch.len())?;
+        let source = self
+            .store
+            .workspaces
+            .iter()
+            .find(|w| w.path == review.target.workspace)
+            .and_then(|w| {
+                w.sessions
+                    .iter()
+                    .find(|s| Some(s.id) == self.selected_session && !s.archived)
+            });
+        let (evidence, context) = Evidence::capture(
+            review.target.clone(),
+            review.fingerprint.clone(),
+            source,
+            &self.store.workflow.tasks,
+            query,
+            review::evidence::now(),
+        )?;
+        review.evidence = Some(Arc::new(evidence));
+        let prompt = format!("{prompt}\n\n{context}\n\n{}", review.instructions());
+        if prompt.len() > review::MAX_FEEDBACK_BYTES {
+            return Err(label("review.evidence_limit").into());
+        }
+        review.request_fingerprint = Some(review::fingerprint(&prompt));
         self.append_review_draft(
             &review.target.workspace,
             None,
             Some(provider),
-            prompt,
+            &prompt,
             window,
             cx,
         )?;
@@ -25,8 +51,10 @@ impl ConduitApp {
             .expect("review draft session exists");
         review.session = session.id;
         review.session_created_at = session.created_at;
+        let key = review.key.clone();
         self.store.reviews.ai.push(review);
         self.persist();
+        self.recheck_review_evidence(&key, cx);
         cx.notify();
         Ok(())
     }
@@ -52,11 +80,12 @@ impl ConduitApp {
                 && request.session_created_at == session.created_at
                 && request.target.workspace == workspace.path
                 && !request.state.complete()
-                && session
-                    .messages
-                    .iter()
-                    .find(|m| m.kind == ItemKind::User)
-                    .is_some_and(|m| m.text.contains(&request.key))
+                && (request.request_fingerprint.is_some()
+                    || session
+                        .messages
+                        .iter()
+                        .find(|m| m.kind == ItemKind::User)
+                        .is_some_and(|m| m.text.contains(&request.key)))
         }) else {
             return;
         };
@@ -70,6 +99,18 @@ impl ConduitApp {
         let message = reply.map(|m| m.key.clone());
         let text = if incomplete {
             Err(Rejection::Incomplete)
+        } else if request
+            .request_fingerprint
+            .as_ref()
+            .is_some_and(|expected| {
+                session
+                    .messages
+                    .iter()
+                    .find(|m| m.kind == ItemKind::User)
+                    .is_none_or(|m| &review::fingerprint(&m.text) != expected)
+            })
+        {
+            Err(Rejection::RequestChanged)
         } else {
             reply.map(|m| m.text.as_str()).ok_or(Rejection::NoReply)
         };
@@ -91,6 +132,116 @@ impl ConduitApp {
             );
         }
         self.persist();
+        self.recheck_review_evidence(&key, cx);
+        cx.notify();
+    }
+
+    pub(super) fn review_evidence_label(
+        &self,
+        evidence: Option<&Evidence>,
+        report: Option<&Review>,
+        preview: Option<&str>,
+    ) -> String {
+        let Some(evidence) = evidence else {
+            return Freshness::Legacy.label();
+        };
+        let source = evidence.binding.source.as_ref().and_then(|source| {
+            self.store
+                .workspaces
+                .iter()
+                .find(|w| w.path == evidence.binding.target.workspace)
+                .and_then(|w| w.sessions.iter().find(|s| s.id == source.session))
+        });
+        let context = evidence.context_status(source, &self.store.workflow.tasks);
+        let check = report
+            .filter(|r| {
+                r.evidence
+                    .as_ref()
+                    .is_some_and(|e| e.fingerprint == evidence.fingerprint)
+            })
+            .map(|r| &r.check);
+        let digest = preview.or_else(|| {
+            check
+                .and_then(|c| c.result.as_ref())
+                .and_then(|r| r.as_ref().ok())
+                .map(String::as_str)
+        });
+        let code = match digest {
+            Some(digest) if digest == evidence.binding.patch => Freshness::Matches,
+            Some(_) => Freshness::CodeChanged,
+            _ => Freshness::CodeUnknown,
+        };
+        let status = match (context, code) {
+            (Freshness::SourceChanged | Freshness::RequirementsChanged, _) => context,
+            (_, Freshness::CodeChanged) => code,
+            (Freshness::SourceUnknown, _) => context,
+            _ => code,
+        };
+        let mut text = if status == Freshness::Matches && preview.is_some() {
+            conduit::i18n::text("review.evidence_preview_matches")
+        } else {
+            status.label()
+        };
+        if let Some(check) = check.filter(|c| c.checked_at > 0 && preview.is_none()) {
+            text.push_str(&conduit::i18n::format(
+                "review.evidence_checked_at",
+                &[(
+                    "time",
+                    chrono::DateTime::from_timestamp(check.checked_at as i64, 0)
+                        .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                        .unwrap_or_default(),
+                )],
+            ));
+        }
+        text
+    }
+
+    pub(super) fn recheck_review_evidence(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(review) = self.store.reviews.ai.iter_mut().find(|r| r.key == key) else {
+            return;
+        };
+        let Some(evidence) = review
+            .evidence
+            .as_ref()
+            .filter(|e| e.valid(&review.target, &review.fingerprint))
+        else {
+            return;
+        };
+        let Some(query) = evidence.binding.query.clone() else {
+            return;
+        };
+        if review.check.running {
+            return;
+        }
+        // Reloading/removing a report must not reuse an in-flight callback's ticket.
+        static NEXT_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        review.check.generation = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
+        review.check.running = true;
+        review.check.result = None;
+        review.check.checked_at = 0;
+        let generation = review.check.generation;
+        let identity = evidence.fingerprint.clone();
+        let target = review.target.clone();
+        let key = key.to_owned();
+        cx.spawn(async move |this, cx| {
+            let (result, checked_at) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = query.read(&target, &AtomicBool::new(false));
+                    (result, review::evidence::now())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app
+                    .store
+                    .reviews
+                    .finish_evidence_check(&key, &identity, generation, result, checked_at)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 

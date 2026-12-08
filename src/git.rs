@@ -16,6 +16,7 @@ mod ignored;
 mod locks;
 mod log;
 mod push_preview;
+mod review;
 mod selected;
 mod stash;
 pub use branches::{
@@ -31,6 +32,7 @@ pub use log::{
     load_commit_diff, load_history,
 };
 pub use push_preview::{PushPreview, load_push_preview};
+pub use review::review_file_diff;
 pub use stash::{StashEntry, StashProbe};
 use std::{
     fs::{self, File},
@@ -70,7 +72,7 @@ pub fn worktree_root(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChangedFile {
     /// Porcelain v1 index status (`X`).
     pub index: char,
@@ -233,7 +235,7 @@ fn quote_diff_path(path: &str, quote_unicode: bool) -> String {
     out
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileDiffScope {
     Staged,
     Unstaged,
@@ -4573,5 +4575,75 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("仓库范围"));
+    }
+
+    #[test]
+    fn review_evidence_rechecks_exact_file_scope_after_staging_edits_and_commit() {
+        let _locale = crate::test_support::chinese();
+        let repo = TestRepository::new().expect("Git required for evidence regression");
+        let cancel = AtomicBool::new(false);
+        repo.stage("old\n");
+        repo.run(&["commit", "-qm", "seed"]);
+        repo.stage("staged\n");
+        let staged =
+            review_file_diff(&repo.path, "tracked.txt", FileDiffScope::Staged, &cancel).unwrap();
+        std::fs::write(repo.path.join("tracked.txt"), "disk\n").unwrap();
+        let before = read_repository_bytes(&repo.path);
+        assert_eq!(
+            review_file_diff(&repo.path, "tracked.txt", FileDiffScope::Staged, &cancel).unwrap(),
+            staged
+        );
+        let all = review_file_diff(&repo.path, "tracked.txt", FileDiffScope::All, &cancel).unwrap();
+        assert!(all.patch.contains("+disk"));
+        assert_ne!(all.patch, staged.patch);
+        assert_eq!(read_repository_bytes(&repo.path), before);
+        std::fs::write(repo.path.join("new[1].txt"), "untracked\n").unwrap();
+        let untracked =
+            review_file_diff(&repo.path, "new[1].txt", FileDiffScope::All, &cancel).unwrap();
+        assert!(untracked.patch.contains("+untracked"));
+        repo.run(&["--literal-pathspecs", "add", "--", "new[1].txt"]);
+        std::fs::write(repo.path.join("new[1].txt"), "new disk version\n").unwrap();
+        assert!(
+            review_file_diff(&repo.path, "new[1].txt", FileDiffScope::All, &cancel)
+                .unwrap()
+                .patch
+                .contains("+new disk version")
+        );
+        repo.run(&["add", "--all"]);
+        repo.run(&["commit", "-qm", "apply"]);
+        assert!(
+            review_file_diff(&repo.path, "tracked.txt", FileDiffScope::All, &cancel)
+                .unwrap()
+                .patch
+                .is_empty()
+        );
+        repo.run(&["mv", "new[1].txt", "renamed.txt"]);
+        let renamed = changed_file("renamed.txt", 'R', ' ');
+        let renamed = ChangedFile {
+            original: Some("new[1].txt".into()),
+            ..renamed
+        };
+        let expected =
+            load_file_diff_scoped(&repo.path, &renamed, FileDiffScope::Staged, &cancel).unwrap();
+        assert_eq!(
+            review_file_diff(&repo.path, "renamed.txt", FileDiffScope::Staged, &cancel).unwrap(),
+            expected
+        );
+        std::fs::remove_file(repo.path.join("tracked.txt")).unwrap();
+        assert!(
+            review_file_diff(&repo.path, "tracked.txt", FileDiffScope::All, &cancel)
+                .unwrap()
+                .patch
+                .contains("-disk")
+        );
+        assert!(
+            review_file_diff(
+                &repo.path,
+                "tracked.txt",
+                FileDiffScope::All,
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
     }
 }

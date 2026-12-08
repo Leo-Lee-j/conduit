@@ -60,6 +60,19 @@ impl ConduitApp {
         let Some(workspace) = self.selected_workspace_path() else {
             return;
         };
+        let keys: Vec<_> = self
+            .store
+            .reviews
+            .ai
+            .iter()
+            .rev()
+            .filter(|r| r.target.workspace == workspace)
+            .take(10)
+            .map(|r| r.key.clone())
+            .collect();
+        for key in keys {
+            self.recheck_review_evidence(&key, cx);
+        }
         let host = cx.entity();
         let view = cx.new(|cx| ReviewInbox {
             host: host.downgrade(),
@@ -246,6 +259,7 @@ impl Render for ReviewInbox {
         }
         for report in reports.iter().take(self.reports_shown) {
             let key = report.key.clone();
+            let check_key = key.clone();
             let id = report.session;
             let created_at = report.session_created_at;
             body = body.child(
@@ -267,9 +281,64 @@ impl Render for ReviewInbox {
                             .child(report.state.label()),
                     )
                     .child(
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(app.review_evidence_label(
+                                report.evidence.as_deref(),
+                                Some(report),
+                                None,
+                            )),
+                    )
+                    .child(
                         h_flex()
                             .flex_wrap()
                             .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("ai-review-check-{key}")))
+                                    .small()
+                                    .ghost()
+                                    .label(label(if report.check.running {
+                                        "review.evidence_checking"
+                                    } else {
+                                        "review.evidence_recheck"
+                                    }))
+                                    .disabled(
+                                        report.check.running
+                                            || app.closing
+                                            || report
+                                                .evidence
+                                                .as_ref()
+                                                .is_none_or(|e| e.binding.query.is_none()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(host) = this.host.upgrade() {
+                                            host.update(cx, |app, cx| {
+                                                app.recheck_review_evidence(&check_key, cx)
+                                            });
+                                        }
+                                    })),
+                            )
+                            .children(
+                                report
+                                    .evidence
+                                    .as_ref()
+                                    .and_then(|e| e.binding.source.as_ref())
+                                    .map(|source| {
+                                        let id = source.session;
+                                        let created_at = source.created_at;
+                                        Button::new(SharedString::from(format!(
+                                            "ai-review-development-{key}"
+                                        )))
+                                        .small()
+                                        .ghost()
+                                        .label(label("review.evidence_open_development"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_source(id, created_at, window, cx)
+                                            }),
+                                        )
+                                    }),
+                            )
                             .child(
                                 Button::new(SharedString::from(format!("ai-review-source-{key}")))
                                     .small()
@@ -335,6 +404,15 @@ impl Render for ReviewInbox {
                             .text_size(ui_text_size(12.))
                             .child(note.display_text()),
                     )
+                    .children(note.ai.as_ref().map(|origin| {
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(app.review_evidence_label(
+                                origin.evidence.as_deref(),
+                                app.store.reviews.ai.iter().find(|r| r.key == origin.review),
+                                None,
+                            ))
+                    }))
                     .child(
                         div()
                             .text_size(ui_text_size(11.))

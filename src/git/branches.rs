@@ -1,13 +1,13 @@
 //! Branch mutations use explicit refs and optimistic checks against the menu snapshot.
 use super::*;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchContext {
     pub current_ref: Option<String>,
     pub head: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchInfo {
     pub name: String,
     pub full_ref: String,

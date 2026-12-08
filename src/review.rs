@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 pub mod ai;
+pub mod evidence;
 pub mod remote;
 
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
@@ -290,6 +291,18 @@ impl Reviews {
                     &[("session", origin.session.to_string())],
                 ));
                 output.push('\n');
+                if let Some(evidence) = &origin.evidence {
+                    let encoded = serde_json::to_string_pretty(evidence)
+                        .map_err(|error| error.to_string())?;
+                    let quoted = encoded
+                        .lines()
+                        .map(|line| format!("    {line}\n"))
+                        .collect::<String>();
+                    output.push_str(&conduit::i18n::format(
+                        "review.evidence_feedback",
+                        &[("evidence", quoted)],
+                    ));
+                }
             }
             // Quoted source cannot close a Markdown code fence supplied by the user.
             for line in comment.anchor.snippet.split('\n') {

@@ -36,6 +36,10 @@ pub struct Origin {
     pub message: String,
     pub priority: Priority,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<std::sync::Arc<super::evidence::Evidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +52,7 @@ pub enum Rejection {
     Storage,
     Incomplete,
     NoReply,
+    RequestChanged,
 }
 
 impl Rejection {
@@ -65,6 +70,7 @@ impl Rejection {
                 Self::Format => "review.ai_bad_format",
                 Self::TooLarge => "review.ai_reply_limit",
                 Self::Snapshot => "review.ai_snapshot_changed",
+                Self::RequestChanged => "review.evidence_request_changed",
                 Self::Storage => "review.storage_limit",
                 Self::Incomplete => "review.ai_incomplete",
                 Self::NoReply => "review.ai_no_reply",
@@ -109,6 +115,12 @@ pub struct Review {
     pub fingerprint: String,
     pub state: ReportState,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<std::sync::Arc<super::evidence::Evidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_fingerprint: Option<String>,
+    #[serde(skip)]
+    pub check: super::evidence::Check,
 }
 
 impl Review {
@@ -131,15 +143,21 @@ impl Review {
             fingerprint: fingerprint(patch),
             state: ReportState::Waiting,
             message: None,
+            evidence: None,
+            request_fingerprint: None,
+            check: Default::default(),
         })
     }
 
     pub fn instructions(&self) -> String {
-        let example = serde_json::json!({
-            "version": 1, "review_id": self.key, "fingerprint": self.fingerprint,
+        let mut example = serde_json::json!({
+            "version": if self.evidence.is_some() { 2 } else { 1 }, "review_id": self.key, "fingerprint": self.fingerprint,
             "findings": [{"path":self.target.path, "side":"new", "start_line":1, "end_line":1,
                 "priority":"P1", "title":"...", "body":"..."}]
         });
+        if let Some(evidence) = &self.evidence {
+            example["evidence_fingerprint"] = serde_json::json!(evidence.fingerprint);
+        }
         conduit::i18n::format(
             "review.ai_format",
             &[("example", serde_json::to_string_pretty(&example).unwrap())],
@@ -153,6 +171,8 @@ struct Report {
     version: u32,
     review_id: String,
     fingerprint: String,
+    #[serde(default)]
+    evidence_fingerprint: Option<String>,
     findings: Vec<Finding>,
 }
 
@@ -203,7 +223,15 @@ fn parse(review: &Review, text: &str) -> Result<Vec<Candidate>, Rejection> {
         trimmed
     };
     let report: Report = serde_json::from_str(json).map_err(|_| Rejection::Format)?;
-    if report.version != 1
+    let evidence_matches = match &review.evidence {
+        Some(evidence) => {
+            report.version == 2
+                && report.evidence_fingerprint.as_deref() == Some(&evidence.fingerprint)
+                && evidence.valid(&review.target, &review.fingerprint)
+        }
+        None => report.version == 1 && report.evidence_fingerprint.is_none(),
+    };
+    if !evidence_matches
         || report.review_id != review.key
         || report.fingerprint != review.fingerprint
         || fingerprint(&review.patch) != review.fingerprint
@@ -258,6 +286,31 @@ fn parse(review: &Review, text: &str) -> Result<Vec<Candidate>, Rejection> {
 }
 
 impl Reviews {
+    /// Ignore observations from removed/replaced reports and superseded background checks.
+    pub fn finish_evidence_check(
+        &mut self,
+        key: &str,
+        identity: &str,
+        generation: u64,
+        result: Result<String, String>,
+        checked_at: u64,
+    ) -> bool {
+        let Some(review) = self.ai.iter_mut().find(|r| {
+            r.key == key
+                && r.check.running
+                && r.check.generation == generation
+                && r.evidence
+                    .as_ref()
+                    .is_some_and(|e| e.fingerprint == identity)
+        }) else {
+            return false;
+        };
+        review.check.running = false;
+        review.check.result = Some(result);
+        review.check.checked_at = checked_at;
+        true
+    }
+
     pub fn can_capture_ai(&self, bytes: usize) -> Result<(), String> {
         let total = self
             .ai
@@ -317,6 +370,8 @@ impl Reviews {
                             message: message.clone().unwrap_or_default(),
                             priority: candidate.priority,
                             title: candidate.title,
+                            evidence: review.evidence.clone(),
+                            request_fingerprint: review.request_fingerprint.clone(),
                         }),
                     });
                 }

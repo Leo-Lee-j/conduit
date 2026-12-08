@@ -27,6 +27,88 @@ fn report(review: &Review, findings: Vec<Value>) -> Value {
     json!({"version":1,"review_id":review.key,"fingerprint":review.fingerprint,"findings":findings})
 }
 
+fn bound_request() -> Review {
+    let mut review = request();
+    let source = crate::app::tests::session();
+    let (evidence, _) = super::super::evidence::Evidence::capture(
+        review.target.clone(),
+        review.fingerprint.clone(),
+        Some(&source),
+        &[],
+        None,
+        50,
+    )
+    .unwrap();
+    review.evidence = Some(std::sync::Arc::new(evidence));
+    review
+}
+
+#[test]
+fn evidence_bound_reports_reject_replayed_or_modified_bindings_and_keep_provenance() {
+    let review = bound_request();
+    let mut output = report(&review, vec![finding()]);
+    assert_eq!(rejection(&review, output.clone()), Rejection::Snapshot);
+    output["version"] = json!(2);
+    output["evidence_fingerprint"] = json!(review.evidence.as_ref().unwrap().fingerprint);
+    assert_eq!(parse(&review, &output.to_string()).unwrap().len(), 1);
+    let mut changed = review.clone();
+    std::sync::Arc::make_mut(changed.evidence.as_mut().unwrap())
+        .binding
+        .captured_at += 1;
+    assert_eq!(rejection(&changed, output.clone()), Rejection::Snapshot);
+    let mut wrong = output.clone();
+    wrong["evidence_fingerprint"] = json!("other request with the same patch");
+    assert_eq!(rejection(&review, wrong), Rejection::Snapshot);
+    let mut reviews = Reviews {
+        ai: vec![review.clone()],
+        ..Default::default()
+    };
+    reviews.accept_ai(
+        &review.key,
+        Some("review-turn-reply".into()),
+        Ok(&output.to_string()),
+    );
+    assert_eq!(reviews.comments[0].status, Status::NeedsReview);
+    reviews.ai.clear();
+    let restored: Reviews =
+        serde_json::from_str(&serde_json::to_string(&reviews).unwrap()).unwrap();
+    let origin = restored.comments[0].ai.as_ref().unwrap();
+    assert_eq!(origin.message, "review-turn-reply");
+    assert_eq!(
+        origin.evidence.as_ref().unwrap().fingerprint,
+        review.evidence.as_ref().unwrap().fingerprint
+    );
+    assert!(
+        restored
+            .feedback(&review.target, &[restored.comments[0].id], "")
+            .unwrap()
+            .contains(&origin.evidence.as_ref().unwrap().fingerprint)
+    );
+}
+
+#[test]
+fn evidence_checks_ignore_late_callbacks_and_do_not_restore_cached_matches() {
+    let mut review = bound_request();
+    review.check.generation = 2;
+    review.check.running = true;
+    let key = review.key.clone();
+    let identity = review.evidence.as_ref().unwrap().fingerprint.clone();
+    let mut reviews = Reviews {
+        ai: vec![review],
+        ..Default::default()
+    };
+    assert!(!reviews.finish_evidence_check(&key, &identity, 1, Ok("old".into()), 10));
+    assert!(!reviews.finish_evidence_check(&key, "different binding", 2, Ok("old".into()), 10));
+    assert!(reviews.finish_evidence_check(&key, &identity, 2, Ok(fingerprint(PATCH)), 20));
+    assert!(!reviews.finish_evidence_check(&key, &identity, 2, Ok("duplicate".into()), 30));
+    let restored: Reviews =
+        serde_json::from_str(&serde_json::to_string(&reviews).unwrap()).unwrap();
+    assert!(restored.ai[0].check.result.is_none());
+    assert!(!restored.ai[0].check.running);
+    reviews.ai.clear();
+    assert!(!reviews.finish_evidence_check(&key, &identity, 2, Ok("removed".into()), 40));
+}
+
 fn rejection(review: &Review, value: Value) -> Rejection {
     parse(review, &value.to_string())
         .err()

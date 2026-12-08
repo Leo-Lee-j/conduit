@@ -213,6 +213,71 @@ mod structured {
     };
     use serde_json::json;
 
+    #[gpui_kit::test]
+    fn evidence_review_binds_development_session_requirements_and_response_turn(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-evidence-binding");
+        cx.update(|window, cx| app.update(cx, |app, cx| {
+            app.persistence.flush();
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.session_mut(1).unwrap().messages = serde_json::from_value(json!([
+                {"key":"development-user", "kind":"User", "text":"Keep drafts"},
+                {"key":"development-reply", "kind":"Assistant", "text":"Fixed"}
+            ])).unwrap();
+            app.store.workflow.tasks.push(serde_json::from_value(json!({
+                "id":8, "workspace":root, "title":"Draft safety", "goal":"Preserve drafts",
+                "sessions":[1], "criteria":[{"id":9,"text":"Cancel retains input", "done":false}],
+                "status":"Active", "archived":false, "created_at":10, "acceptance_revision":3
+            })).unwrap());
+            app.input.update(cx, |input, cx| input.set_value("development draft", window, cx));
+            let review = Review::capture(Target {workspace:root.clone(), path:"a.rs".into(), source:"working-tree:All".into()}, PATCH).unwrap();
+            app.prepare_structured_review(review, Provider::Claude, "Review this captured patch", None, window, cx).unwrap();
+            let review = app.store.reviews.ai[0].clone();
+            let evidence = review.evidence.as_ref().unwrap();
+            assert_eq!(evidence.binding.source.as_ref().unwrap().session, 1);
+            assert_eq!(evidence.binding.requirements[0].revision, 3);
+            assert_eq!(app.drafts[&1], "development draft");
+            assert!(app.session_control.runs.is_empty());
+            let draft = app.input.read(cx).value().to_string();
+            assert!(draft.contains("Cancel retains input"));
+            assert!(draft.contains(&evidence.fingerprint));
+            assert!(draft.contains("\"version\": 2"));
+            let status = app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint));
+            assert!(status.contains("displayed patch"), "{status}");
+            app.store.workflow.tasks[0].criteria[0].text.push_str(" on error too");
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint)).contains("acceptance requirements changed"));
+            app.store.workflow.tasks[0].criteria[0].text = "Cancel retains input".into();
+            app.session_mut(1).unwrap().messages[0].text.push_str(" and attachments");
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint)).contains("source conversation"));
+            app.session_mut(1).unwrap().messages[0].text = "Keep drafts".into();
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some("changed")).contains("file patch differs"));
+            app.session_mut(review.session).unwrap().messages = serde_json::from_value(json!([
+                {"key":"review-user", "kind":"User", "text":draft},
+                {"key":"review-turn-reply", "kind":"Assistant", "text":json!({"version":2,
+                    "review_id":review.key,"fingerprint":review.fingerprint,"evidence_fingerprint":evidence.fingerprint,
+                    "findings":[]}).to_string()}
+            ])).unwrap();
+            // Background completion must keep the selected development draft intact.
+            app.switch(0, Some(1), window, cx);
+            let original_request = app.session(review.session).unwrap().messages[0].text.clone();
+            app.session_mut(review.session).unwrap().messages[0].text.push_str("\nChanged requirements");
+            app.finish_ai_review(review.session, "review-turn", false, cx);
+            assert!(matches!(app.store.reviews.ai[0].state, ReportState::Rejected(Rejection::RequestChanged)));
+            assert!(app.store.reviews.comments.is_empty());
+            app.session_mut(review.session).unwrap().messages[0].text = original_request;
+            app.finish_ai_review(review.session, "review-turn", false, cx);
+            assert!(matches!(app.store.reviews.ai[0].state, ReportState::NoFindings));
+            assert_eq!(app.store.reviews.ai[0].message.as_deref(), Some("review-turn-reply"));
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(app.input.read(cx).value().as_ref(), "development draft");
+            assert!(app.store.reviews.viewed.is_empty());
+            app.persistence.flush();
+            app.writable = false;
+        }));
+    }
+
     fn prepare(app: &mut ConduitApp, workspace: &std::path::Path) -> String {
         app.persistence =
             crate::persistence::Persistence::new(workspace.join("ai-review-state.json"));
@@ -454,6 +519,7 @@ mod structured {
                         review,
                         Provider::Claude,
                         "new review",
+                        None,
                         window,
                         cx
                     )
