@@ -1,5 +1,6 @@
 //! Saved feedback remains reachable after a file is renamed, committed or removed.
 use super::*;
+mod controlled;
 mod execution;
 mod follow_up;
 mod remote;
@@ -246,6 +247,7 @@ impl Render for ReviewInbox {
                 conduit::i18n::format("review.save_failed", &[("error", error.clone())]),
             ));
         }
+        body = body.child(self.controlled_records(&app.store.reviews.verifications, writable, cx));
         let reports: Vec<_> = app
             .store
             .reviews

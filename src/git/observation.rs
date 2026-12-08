@@ -47,6 +47,29 @@ impl Unavailable {
 
 /// Resolve only the recorded launch cwd, never silently substitute the workspace.
 pub fn read(workspace: &Path, cwd: &Path) -> Result<Snapshot, Unavailable> {
+    capture_inner(workspace, cwd, None)
+}
+
+/// Owned bytes from the same scan that produced the fingerprint. Callers must
+/// materialize these bytes, never re-read the mutable source after capture.
+type CapturedFiles = Vec<(String, Option<Vec<u8>>)>;
+
+pub(crate) struct Frozen {
+    pub snapshot: Snapshot,
+    pub files: CapturedFiles,
+}
+
+pub(crate) fn freeze(workspace: &Path, cwd: &Path) -> Result<Frozen, Unavailable> {
+    let mut files = Vec::new();
+    let snapshot = capture_inner(workspace, cwd, Some(&mut files))?;
+    Ok(Frozen { snapshot, files })
+}
+
+fn capture_inner(
+    workspace: &Path,
+    cwd: &Path,
+    files: Option<&mut CapturedFiles>,
+) -> Result<Snapshot, Unavailable> {
     let started = Instant::now();
     if !cwd.is_absolute() {
         return Err(Unavailable::OutsideWorkspace);
@@ -68,8 +91,8 @@ pub fn read(workspace: &Path, cwd: &Path) -> Result<Snapshot, Unavailable> {
     }
     // Two complete reads detect ordinary concurrent edits. Equal reads still do
     // not freeze the tree, rule out edit/revert races, or certify execution inputs.
-    let first = scan(&git, &root, started)?;
-    let second = scan(&git, &root, started)?;
+    let first = scan(&git, &root, started, files)?;
+    let second = scan(&git, &root, started, None)?;
     if first != second {
         return Err(Unavailable::Changed);
     }
@@ -106,7 +129,12 @@ fn field(hash: &mut Sha256, bytes: &[u8]) {
     hash.update(bytes);
 }
 
-fn scan(git: &Path, root: &Path, started: Instant) -> Result<Snapshot, Unavailable> {
+fn scan(
+    git: &Path,
+    root: &Path,
+    started: Instant,
+    mut files: Option<&mut CapturedFiles>,
+) -> Result<Snapshot, Unavailable> {
     let head = command(git, root, &["rev-parse", "--verify", "HEAD"], started)?;
     let head = std::str::from_utf8(&head)
         .map_err(|_| Unavailable::Unsupported)?
@@ -183,6 +211,9 @@ fn scan(git: &Path, root: &Path, started: Instant) -> Result<Snapshot, Unavailab
         }
         if missing {
             field(&mut hash, b"missing");
+            if let Some(files) = &mut files {
+                files.push(((*name).to_owned(), None));
+            }
             continue;
         }
         let metadata = std::fs::symlink_metadata(&path).map_err(|_| Unavailable::Io)?;
@@ -215,6 +246,9 @@ fn scan(git: &Path, root: &Path, started: Instant) -> Result<Snapshot, Unavailab
         }
         field(&mut hash, b"file");
         field(&mut hash, &content);
+        if let Some(files) = &mut files {
+            files.push(((*name).to_owned(), Some(content)));
+        }
     }
     if started.elapsed() >= TIMEOUT {
         return Err(Unavailable::Limit);

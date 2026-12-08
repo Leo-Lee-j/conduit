@@ -8,6 +8,7 @@ pub mod evidence;
 pub mod execution;
 pub mod follow_up;
 pub mod remote;
+pub mod verification;
 
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
 pub const MAX_SNIPPET_BYTES: usize = 32 * 1024;
@@ -109,6 +110,8 @@ pub struct Reviews {
     pub ai: Vec<ai::Review>,
     #[serde(default)]
     pub remote: Vec<remote::SavedThread>,
+    #[serde(default)]
+    pub verifications: verification::Ledger,
     #[serde(default)]
     next_id: u64,
 }
