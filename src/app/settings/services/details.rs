@@ -60,7 +60,7 @@ impl ConduitApp {
                                 .child(
                                     div()
                                         .font_semibold()
-                                        .text_size(ui_text_size(14.))
+                                        .text_size(ui_text_size(18.))
                                         .child(label),
                                 )
                                 .when(current, |row| {
@@ -93,29 +93,6 @@ impl ConduitApp {
             .refine_style(&settings_group_style().p_0().border_0())
             .text_size(ui_text_size(14.))
             .child(header);
-        if let Some(provider) = provider {
-            detail = detail.child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .pb_3()
-                    .gap_2()
-                    .child(service_property(
-                        "service-endpoint",
-                        service_text("settings.models.request_address"),
-                        provider.base_url.clone(),
-                    ))
-                    .child(service_property(
-                        "service-source",
-                        service_text("settings.services.source"),
-                        if imported {
-                            format!("cc-switch · {}", display_path(&self.ccs.database_path))
-                        } else {
-                            service_text("settings.services.local").into()
-                        },
-                    )),
-            );
-        }
         if native && engine.descriptor().capabilities.model_services {
             let mut tabs = h_flex().w_full().pb_2().gap_2().flex_wrap();
             for (index, (candidate, title)) in [
@@ -181,6 +158,35 @@ impl ConduitApp {
                     )
                     .child(models),
             )
+            .when_some(provider, |detail, provider| {
+                detail.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .py_3()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(rgb(palette().border))
+                        .child(service_section_heading(
+                            service_text("settings.services.connection_details"),
+                            None,
+                        ))
+                        .child(service_property(
+                            "service-endpoint",
+                            service_text("settings.models.request_address"),
+                            provider.base_url.clone(),
+                        ))
+                        .child(service_property(
+                            "service-source",
+                            service_text("settings.services.source"),
+                            if imported {
+                                format!("cc-switch · {}", display_path(&self.ccs.database_path))
+                            } else {
+                                service_text("settings.services.local").into()
+                            },
+                        )),
+                )
+            })
             .child(
                 v_flex()
                     .id("service-sessions-section")
@@ -388,7 +394,7 @@ impl ConduitApp {
                 Button::new("service-detail-default")
                     .debug_selector(|| "service-detail-default".into())
                     .settings_control()
-                    .primary()
+                    .outline()
                     .label(service_text(if current {
                         "settings.services.current_default"
                     } else {

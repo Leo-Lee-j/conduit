@@ -584,7 +584,7 @@ mod general;
 mod management;
 mod model_management;
 mod services;
-use management::{management_badge, management_toolbar};
+use management::{management_badge, management_body, management_toolbar};
 #[path = "settings/models.rs"]
 mod model_sync;
 pub(super) use connections::ConnectionsUi;

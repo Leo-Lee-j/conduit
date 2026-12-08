@@ -4,6 +4,8 @@ use super::*;
 pub(in crate::app) struct SettingsUi {
     /// The component dialog owns its backdrop, animation, and return focus.
     pub open: bool,
+    /// Session-only presentation choice; resizing never recreates live editors.
+    pub expanded: bool,
     pub presentation_id: usize,
     pub focus: FocusHandle,
     /// Legacy numeric identities are retained for direct entry points and extensions.
@@ -359,7 +361,21 @@ impl ConduitApp {
                         ),
                         page.into_page(self.settings_ui.group, view.clone()),
                     );
-                    SettingsContent::new(controls)
+                    let content = SettingsContent::new(controls);
+                    if route == SettingsRoute::Sessions
+                        && self.settings_ui.group.is_none_or(|group| group == 0)
+                    {
+                        content.with_toolbar(management_toolbar(
+                            content_width,
+                            self.connection_settings.engine,
+                            false,
+                            None,
+                            None,
+                            view.clone(),
+                        ))
+                    } else {
+                        content
+                    }
                 }
             }
         };

@@ -1,6 +1,14 @@
 //! Shared layout for CLI, model, Skill and MCP management.
 use super::*;
 
+/// Consistent spacing and typography below management page toolbars.
+pub(super) fn management_body(id: &'static str) -> Stateful<Div> {
+    settings_scroll_area(id)
+        .pt_3()
+        .gap_3()
+        .text_size(ui_text_size(14.))
+}
+
 pub(super) fn management_badge(label: impl Into<SharedString>, active: bool) -> Div {
     div()
         .flex_shrink_0()
@@ -26,44 +34,31 @@ pub(super) fn engine_tabs(
     extensions: bool,
     view: Entity<ConduitApp>,
 ) -> AnyElement {
-    let mut tabs = h_flex()
-        .id("management-engines")
-        .debug_selector(|| "management-engines".into())
+    let mut tabs = TabBar::new("management-engines")
+        .small()
+        .underline()
         .flex_1()
         .min_w_0()
-        .flex_wrap()
-        .gap_1();
+        .selected_index(
+            Provider::ALL
+                .iter()
+                .position(|candidate| *candidate == engine)
+                .unwrap_or_default(),
+        );
     for (index, candidate) in Provider::ALL.into_iter().enumerate() {
         let view = view.clone();
-        let selected = candidate == engine;
         tabs = tabs.child(
-            Button::new(("management-engine", index))
-                .settings_control()
+            Tab::new()
                 .debug_selector(move || {
                     format!(
                         "{}-engine-{index}",
                         if extensions { "extensions" } else { "settings" }
                     )
                 })
-                .accessibility_label(candidate.label())
-                .tooltip(candidate.label())
-                .ghost()
-                .selected(selected)
+                .label(candidate.label())
+                .prefix(provider_icon(candidate))
                 .flex_shrink_0()
-                .px_2()
-                .child(
-                    h_flex()
-                        .debug_selector(move || format!("management-engine-content-{index}"))
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(provider_icon(candidate))
-                        .child(div().whitespace_nowrap().child(candidate.label())),
-                )
-                .when(selected, |tab| {
-                    tab.bg(rgb(palette().surface))
-                        .text_color(rgb(palette().text))
-                        .font_semibold()
-                })
+                .text_size(ui_text_size(14.))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |app, cx| {
                         app.select_settings_engine(candidate, window, cx);
@@ -71,7 +66,12 @@ pub(super) fn engine_tabs(
                 }),
         );
     }
-    tabs.into_any_element()
+    h_flex()
+        .debug_selector(|| "management-engines".into())
+        .flex_1()
+        .min_w_0()
+        .child(tabs)
+        .into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -138,19 +138,25 @@ impl RenderOnce for ManagementToolbar {
         } else {
             engine_tabs(engine, extensions, self.view)
         };
-        h_flex()
+        let primary = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .flex_wrap()
+            .child(tabs)
+            .when_some(self.actions, |bar, actions| bar.child(actions));
+        v_flex()
             .debug_selector(|| "management-engine-bar".into())
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .flex_wrap()
-            .items_center()
             .gap_2()
             .px(px(settings_content_inset()))
             .py_2()
-            .child(tabs)
-            .when_some(self.mode_tabs, |bar, modes| bar.child(modes))
-            .when_some(self.actions, |bar, actions| bar.child(actions))
+            .child(primary)
+            .when_some(self.mode_tabs, |bar, modes| {
+                bar.child(h_flex().w_full().min_w_0().child(modes))
+            })
     }
 }
 
@@ -186,6 +192,9 @@ impl ConduitApp {
             return;
         }
         if self.connection_settings.engine != engine {
+            self.connection_settings
+                .engine_scroll
+                .set_offset(point(px(0.), px(0.)));
             self.connection_settings.service_selection = None;
             self.connection_settings.service_detail_open = false;
             self.connection_settings.service_tab = super::services::DetailTab::Models;

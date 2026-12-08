@@ -9,9 +9,7 @@ pub(in crate::app) struct ConnectionsUi {
     pub path_help: bool,
     pub syncing: bool,
     pub saving: bool,
-    pub(super) engine_detail_open: bool,
     pub(super) engine_scroll: ScrollHandle,
-    pub(super) engine_detail_scroll: ScrollHandle,
     pub model_search: Entity<InputState>,
     pub model_limit: usize,
     pub(super) service_selection: Option<(Provider, ModelChannel)>,
@@ -31,9 +29,7 @@ impl ConnectionsUi {
             path_help: false,
             syncing: false,
             saving: false,
-            engine_detail_open: false,
             engine_scroll: ScrollHandle::new(),
-            engine_detail_scroll: ScrollHandle::new(),
             model_search,
             model_limit: 50,
             service_selection: None,
@@ -222,191 +218,56 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> SettingsContent {
         let engine = self.connection_settings.engine;
-        let scale = self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
-        let split = available_width - settings_content_inset() * 2. >= 720. * scale;
-        let detail_only = !split && self.connection_settings.engine_detail_open;
-        let mut list = v_flex()
-            .id("settings-engine-list")
-            .debug_selector(|| "settings-engine-list".into())
-            .w_full()
-            .min_w_0()
-            .refine_style(&settings_group_style().p_0().border_0());
-        for (index, candidate) in Provider::ALL.into_iter().enumerate() {
-            let select = view.clone();
-            let enabled = self.store.cli.enabled(candidate);
-            list = list.child(
-                Button::new(("management-engine", index))
-                    .debug_selector(move || format!("settings-engine-{index}"))
-                    .accessibility_label(candidate.label())
-                    .tooltip(candidate.label())
+        let skills = view.clone();
+        let mcp = view.clone();
+        let links = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("settings-view-extensions")
+                    .settings_control()
                     .ghost()
-                    .selected(candidate == engine)
-                    .w_full()
-                    .min_w_0()
-                    .h_auto()
-                    .px_2()
-                    .py_2()
-                    .rounded(px(4.))
-                    .border_b_1()
-                    .border_color(settings_group_border())
-                    .when(candidate == engine, |row| {
-                        row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
-                    })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .child(provider_icon(candidate))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_medium()
-                                            .text_size(ui_text_size(14.))
-                                            .child(candidate.label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(ui_text_size(12.))
-                                            .text_color(rgb(palette().muted))
-                                            .child(conduit::i18n::text_static(if enabled {
-                                                "settings.plugins.enabled"
-                                            } else {
-                                                "settings.plugins.disabled"
-                                            })),
-                                    ),
-                            ),
-                    )
+                    .icon(FullIconName::Blocks)
+                    .label(conduit::i18n::text_static(
+                        "settings.connections.manage_skills",
+                    ))
                     .on_click(move |_, window, cx| {
-                        select.update(cx, |app, cx| {
-                            if app.connection_settings.engine != candidate {
-                                app.connection_settings
-                                    .engine_detail_scroll
-                                    .set_offset(point(px(0.), px(0.)));
-                            }
-                            app.select_settings_engine(candidate, window, cx);
-                            app.connection_settings.engine_detail_open = true;
-                            cx.notify();
+                        skills.update(cx, |app, cx| {
+                            app.select_settings_page(4, window, cx);
+                        })
+                    }),
+            )
+            .child(
+                Button::new("settings-view-mcp")
+                    .settings_control()
+                    .ghost()
+                    .icon(FullIconName::Server)
+                    .label(conduit::i18n::text_static(
+                        "settings.connections.manage_mcp",
+                    ))
+                    .on_click(move |_, window, cx| {
+                        mcp.update(cx, |app, cx| {
+                            app.select_settings_page(9, window, cx);
                         })
                     }),
             );
-        }
-        let back = view.clone();
-        let skills = view.clone();
-        let mcp = view.clone();
-        let body = settings_scroll_area("settings-engines-scroll")
-            .text_size(ui_text_size(14.))
-            .track_scroll(if detail_only {
-                &self.connection_settings.engine_detail_scroll
-            } else {
-                &self.connection_settings.engine_scroll
-            })
+        let body = management_body("settings-engines-scroll")
+            .track_scroll(&self.connection_settings.engine_scroll)
             .child(
-                h_flex()
+                v_flex()
                     .debug_selector(|| "engine-workbench".into())
                     .w_full()
                     .min_w_0()
-                    .items_start()
-                    .gap_4()
-                    .when(!detail_only, |row| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .flex_shrink_0()
-                                .when(split, |column| {
-                                    column
-                                        .w(ui_text_size(248.))
-                                        .pr_3()
-                                        .border_r_1()
-                                        .border_color(settings_group_border())
-                                })
-                                .when(!split, |column| column.w_full().max_w(ui_text_size(440.)))
-                                .child(list),
-                        )
-                    })
-                    .when(split || detail_only, |row| {
-                        row.child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .max_w(ui_text_size(680.))
-                                .gap_3()
-                                .when(detail_only, |detail| {
-                                    detail.child(
-                                        h_flex().child(
-                                            Button::new("engine-detail-back")
-                                                .debug_selector(|| "engine-detail-back".into())
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::ArrowLeft)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.cli.back_to_list",
-                                                ))
-                                                .on_click(move |_, _, cx| {
-                                                    back.update(cx, |app, cx| {
-                                                        app.connection_settings
-                                                            .engine_detail_open = false;
-                                                        cx.notify();
-                                                    })
-                                                }),
-                                        ),
-                                    )
-                                })
-                                .child(self.settings_provider_detail(
-                                    engine,
-                                    disabled,
-                                    view.clone(),
-                                ))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .flex_wrap()
-                                        .pt_2()
-                                        .border_t_1()
-                                        .border_color(settings_group_border())
-                                        .child(
-                                            Button::new("settings-view-extensions")
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::Blocks)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.connections.manage_skills",
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    skills.update(cx, |app, cx| {
-                                                        app.select_settings_engine(
-                                                            engine, window, cx,
-                                                        );
-                                                        app.select_settings_page(4, window, cx);
-                                                    })
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new("settings-view-mcp")
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::Server)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.connections.manage_mcp",
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    mcp.update(cx, |app, cx| {
-                                                        app.select_settings_engine(
-                                                            engine, window, cx,
-                                                        );
-                                                        app.select_settings_page(9, window, cx);
-                                                    })
-                                                }),
-                                        ),
-                                ),
-                        )
-                    }),
+                    .gap_3()
+                    .child(self.settings_provider_detail(engine, disabled, view.clone())),
             );
-        SettingsContent::new(body)
+        SettingsContent::new(body).with_toolbar(management_toolbar(
+            available_width,
+            engine,
+            false,
+            None,
+            Some(links.into_any_element()),
+            view,
+        ))
     }
 }

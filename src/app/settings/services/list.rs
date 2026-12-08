@@ -82,7 +82,32 @@ impl ConduitApp {
             .w_full()
             .min_w_0()
             .refine_style(&settings_group_style().p_0().border_0())
-            .gap_0();
+            .gap_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .pb_1()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(ui_text_size(14.))
+                            .font_semibold()
+                            .child(service_text("settings.services.browse_services")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_text_size(180.))
+                            .text_size(ui_text_size(12.))
+                            .line_height(relative(1.5))
+                            .text_color(rgb(palette().muted))
+                            .child(service_text("settings.services.browse_hint")),
+                    ),
+            );
         for imported in [true, false] {
             let group: Vec<_> = providers
                 .iter()
@@ -97,7 +122,7 @@ impl ConduitApp {
                         .w_full()
                         .gap_2()
                         .px_2()
-                        .pt_2()
+                        .pt_1()
                         .pb_1()
                         .child(div().text_size(ui_text_size(12.)).font_medium().child(
                             if imported {
@@ -144,11 +169,9 @@ impl ConduitApp {
                         .w_full()
                         .min_w_0()
                         .h_auto()
-                        .px_1()
+                        .px_2()
                         .py_2()
                         .rounded_md()
-                        .border_b_1()
-                        .border_color(settings_group_border())
                         .when(active, |row| {
                             row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
                         })
@@ -225,14 +248,31 @@ impl ConduitApp {
             }
         }
         if providers.is_empty() {
+            let add = view.clone();
             list = list.child(
-                div()
+                v_flex()
                     .p_3()
+                    .gap_3()
+                    .items_start()
                     .text_size(ui_text_size(12.))
                     .text_color(rgb(palette().muted))
                     .child(service_text(
                         "settings.models.no_model_services_yet_add_endpoints_and",
-                    )),
+                    ))
+                    .child(
+                        Button::new("service-empty-add")
+                            .debug_selector(|| "service-empty-add".into())
+                            .settings_control()
+                            .outline()
+                            .icon(FullIconName::Plus)
+                            .label(service_text("settings.connections.add_service"))
+                            .disabled(
+                                !self.writable || self.closing || self.connection_settings.saving,
+                            )
+                            .on_click(move |_, window, cx| {
+                                add.update(cx, |app, cx| app.open_provider_editor(None, window, cx))
+                            }),
+                    ),
             );
         }
         let native = view;

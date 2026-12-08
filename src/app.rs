@@ -917,6 +917,7 @@ impl ConduitApp {
             connection_settings: settings::ConnectionsUi::new(new_session_provider, model_search),
             settings_ui: settings::SettingsUi {
                 open: false,
+                expanded: false,
                 presentation_id: 0,
                 focus: cx.focus_handle(),
                 page: 0,
@@ -927,7 +928,7 @@ impl ConduitApp {
                 appearance_filter,
                 appearance_modified_only: false,
                 appearance_group: None,
-                appearance_preview_open: false,
+                appearance_preview_open: true,
                 auto_collapse_inactive_days,
                 naming_expanded: false,
                 git_expanded: false,

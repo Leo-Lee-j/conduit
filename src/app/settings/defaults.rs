@@ -197,17 +197,7 @@ impl ConduitApp {
             conduit::i18n::text_static("settings.defaults.new_session_defaults"),
             engine.label(),
         ))
-        .items(vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.models.service_engine"),
-                SettingField::render(move |_, _, _| {
-                    super::management::engine_tabs(engine, false, view.clone())
-                }),
-            )
-            .layout(Axis::Vertical),
-            route,
-            model,
-        ])
+        .items(vec![route, model])
     }
 
     pub(super) fn provider_configuration_references(&self, id: &str) -> Vec<String> {

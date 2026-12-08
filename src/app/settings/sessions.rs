@@ -5,7 +5,7 @@ use gpui_kit::component::switch::Switch;
 
 impl ConduitApp {
     /// Stable route 10 groups: defaults, permission, chat display, automatic naming.
-    /// The defaults group owns its engine selector; permission and display are global.
+    /// The page toolbar selects the defaults engine; permission and display are global.
     pub(in crate::app) fn settings_conversation_page(
         &self,
         disabled: bool,

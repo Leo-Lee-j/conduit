@@ -14,8 +14,13 @@ impl ConduitApp {
             let margin = if viewport.width < px(700.) { 12. } else { 24. };
             let app = view.read(cx);
             let scale = (app.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-            let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
-            let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
+            let (max_width, max_height) = if app.settings_ui.expanded {
+                (1360., 900.)
+            } else {
+                (1000., 680.)
+            };
+            let width = (f32::from(viewport.width) - margin * 2.).clamp(0., max_width * scale);
+            let height = (f32::from(viewport.height) - margin * 2.).clamp(0., max_height * scale);
             if initial_focus.replace(false) {
                 let view = view.downgrade();
                 // Wait until this instance has a focus tree. A closing dialog
@@ -67,6 +72,13 @@ impl ConduitApp {
                     content.size_full().min_h_0().p_0().children(workspace.ok())
                 })
         });
+    }
+
+    pub(super) fn toggle_settings_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_ui.expanded = !self.settings_ui.expanded;
+        // Refresh the retained dialog's bounds; keep its focus tree and drafts.
+        cx.notify();
+        window.refresh();
     }
 
     pub(in crate::app) fn render_settings_workspace(
@@ -186,6 +198,29 @@ impl ConduitApp {
                                 ))
                                 .cleanable(true),
                         ),
+                    )
+                    .child(
+                        Button::new("settings-toggle-expanded")
+                            .debug_selector(|| "settings-toggle-expanded".into())
+                            .settings_control()
+                            .ghost()
+                            .flex_shrink_0()
+                            .selected(self.settings_ui.expanded)
+                            .label(conduit::i18n::text_static(if self.settings_ui.expanded {
+                                "settings.workspace.restore_size"
+                            } else {
+                                "settings.workspace.expand"
+                            }))
+                            .accessibility_label(conduit::i18n::text_static(
+                                if self.settings_ui.expanded {
+                                    "settings.workspace.restore_size"
+                                } else {
+                                    "settings.workspace.expand"
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_settings_expanded(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("settings-close")
@@ -319,11 +354,7 @@ impl ConduitApp {
                 self.clear_appearance_filters(window, cx);
                 return;
             }
-            if self.settings_ui.page == 3 && self.connection_settings.engine_detail_open {
-                self.connection_settings.engine_detail_open = false;
-                self.settings_ui.focus.focus(window, cx);
-                cx.notify();
-            } else if self.settings_ui.page == 8 && self.connection_settings.service_detail_open {
+            if self.settings_ui.page == 8 && self.connection_settings.service_detail_open {
                 self.connection_settings.service_detail_open = false;
                 self.settings_ui.focus.focus(window, cx);
                 cx.notify();

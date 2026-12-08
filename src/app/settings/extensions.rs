@@ -715,8 +715,9 @@ impl ConduitApp {
                     .w_full()
                     .flex_shrink_0()
                     .px(px(settings_content_inset()))
-                    .py_2()
-                    .gap_1()
+                    .pt_3()
+                    .pb_3()
+                    .gap_2()
                     .child(toolbar)
                     .child(settings_description(conduit::i18n::text_static(if mcp {
                         "settings.extensions.connection_session_hint"
@@ -750,9 +751,9 @@ impl ConduitApp {
                     .child(
                         v_flex()
                             .size_full()
-                            .rounded(px(4.))
+                            .rounded(px(8.))
                             .border_1()
-                            .border_color(rgb(palette().border))
+                            .border_color(settings_group_border())
                             .overflow_hidden()
                             .child(
                                 h_flex()
@@ -763,7 +764,7 @@ impl ConduitApp {
                                     .gap_2()
                                     .flex_wrap()
                                     .justify_between()
-                                    .bg(rgb(palette().surface_strong))
+                                    .bg(chrome_background(palette().surface))
                                     .text_size(ui_text_size(12.))
                                     .text_color(rgb(palette().muted))
                                     .child(if mcp {

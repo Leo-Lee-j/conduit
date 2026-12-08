@@ -238,10 +238,28 @@ fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
         }
 
         (1, 1) => {
-            assert!(
-                cx.debug_bounds("appearance-reset-group-1").is_some(),
-                "font search must reveal the merged typography controls"
-            );
+            for selector in [
+                "appearance-property-ui_font_family",
+                "appearance-property-ui_font_size",
+                "appearance-property-chat_font_size",
+                "appearance-property-code_font_size",
+            ] {
+                assert!(
+                    cx.debug_bounds(selector).is_some(),
+                    "font search must reveal the actual typography control: {selector}"
+                );
+            }
+            let font_picker = elements(cx)
+                .into_iter()
+                .find(|element| {
+                    element.role() == Some(Role::ComboBox)
+                        && element.label()
+                            == Some(conduit::i18n::text_static(
+                                "settings.appearance.application_interface_font",
+                            ))
+                })
+                .expect("font search exposes the interface font picker");
+            assert_eq!(font_picker.disabled(), Some(true));
         }
         _ => panic!("unrecognized regression target {page}/{group}"),
     }

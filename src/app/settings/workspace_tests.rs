@@ -41,6 +41,9 @@ fn draw(cx: &mut VisualTestContext) {
 
 /// Opt-in visual evidence from the real renderer, without OS input automation.
 /// cargo test --features ui-tests --bin conduit settings_workspace_native_snapshots -- --ignored --nocapture --test-threads=1
+/// Optional: CONDUIT_SETTINGS_SNAPSHOT_PAGES=appearance,appearance-preview,services;
+/// CONDUIT_SETTINGS_SNAPSHOT_DIR selects an artifact directory; set
+/// CONDUIT_SETTINGS_SNAPSHOT_EXPANDED=1 to capture the enlarged settings dialog.
 #[test]
 #[ignore = "requires a real Windows desktop and GPU"]
 fn settings_workspace_native_snapshots() {
@@ -52,14 +55,26 @@ fn settings_workspace_native_snapshots() {
         crate::app::install_theme_packs(cx);
         cx.spawn(async move |cx| {
             let mut previous = None;
+            let requested_pages = std::env::var("CONDUIT_SETTINGS_SNAPSHOT_PAGES").ok();
+            let output_dir = std::env::var_os("CONDUIT_SETTINGS_SNAPSHOT_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| "target/settings-native-snapshots".into());
+            let expanded = std::env::var("CONDUIT_SETTINGS_SNAPSHOT_EXPANDED")
+                .is_ok_and(|value| value == "1");
             let pages = [(0, "general"), (1, "appearance"), (2, "shortcuts"),
                 (3, "engines"), (8, "services"), (10, "sessions"),
                 (6, "git"), (4, "skills"), (9, "mcp"), (11, "plugins"), (7, "maintenance"),
-                (3, "engines-detail"), (8, "services-detail"), (1, "appearance-preview"),
+                (3, "engines-detail"), (8, "services-detail"), (1, "appearance-preview"), (1, "appearance-no-preview"),
                 (3, "engines-advanced"), (10, "sessions-naming"), (6, "git-generation"),
                 (8, "service-editor"), (8, "service-new"), (9, "mcp-editor"), (4, "skill-editor")];
+            let pages = pages.into_iter().filter(|(_, label)| {
+                requested_pages.as_ref().is_none_or(|requested| {
+                    requested.split(',').any(|value| value.trim() == *label)
+                })
+            }).collect::<Vec<_>>();
+            assert!(!pages.is_empty(), "no snapshot page matched CONDUIT_SETTINGS_SNAPSHOT_PAGES");
             for (width, height, font_size, dark) in [(1200., 800., 16., true), (850., 500., 16., true), (1200., 800., 20., false), (640., 720., 16., true), (1600., 900., 16., true)] {
-                for (page, label) in pages {
+                for &(page, label) in &pages {
                     let handle = cx.update(|cx| cx.open_window(WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(40.), px(40.)), size(px(width), px(height))))),
                         focus: false,
@@ -81,15 +96,15 @@ fn settings_workspace_native_snapshots() {
                             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
                             app.connection_settings.syncing = true;
                             app.connection_settings.engine = crate::domain::Provider::Claude;
-                            app.connection_settings.engine_detail_open = matches!(label, "engines-detail" | "engines-advanced");
                             app.connection_settings.path_help = label == "engines-advanced";
                             app.connection_settings.service_detail_open = label == "services-detail";
                             app.connection_settings.service_selection = Some((crate::domain::Provider::Claude, crate::providers::ModelChannel::Provider("visual-local".into())));
                             app.settings_ui.page = page;
+                            app.settings_ui.expanded = expanded;
                             app.settings_ui.naming_expanded = label == "sessions-naming";
                             app.settings_ui.git_expanded = label == "git-generation";
                             if label == "sessions-naming" { app.settings_ui.group = Some(3); }
-                            app.settings_ui.appearance_preview_open = label == "appearance-preview";
+                            app.settings_ui.appearance_preview_open = label != "appearance-no-preview";
                             app.extensions_ui.mcp = page == 9;
                             app.extensions_ui.engine = crate::domain::Provider::Claude;
                             app.extensions_ui.initialized = true;
@@ -139,13 +154,14 @@ fn settings_workspace_native_snapshots() {
                     cx.background_executor().timer(Duration::from_millis(settle_ms)).await;
                     let saved = std::rc::Rc::new(std::cell::Cell::new(false));
                     let completed = saved.clone();
+                    let output_dir = output_dir.clone();
                     handle.update(cx, |_, window, cx| window.defer(cx, move |window, cx| {
                         window.refresh();
                         window.draw(cx).clear(cx);
                         let image = window.render_to_image().unwrap();
-                        std::fs::create_dir_all("target/settings-native-snapshots").unwrap();
+                        std::fs::create_dir_all(&output_dir).unwrap();
                         let name = format!("{label}-{width:.0}-{font_size:.0}-{}.png", if dark { "dark" } else { "light" });
-                        image.save(format!("target/settings-native-snapshots/{name}")).unwrap();
+                        image.save(output_dir.join(&name)).unwrap();
                         println!("saved {name}: {}x{}", image.width(), image.height());
                         completed.set(true);
                     })).unwrap();
@@ -242,6 +258,98 @@ fn settings_modal_bounds_focus_and_dismissal_preserve_the_workbench(cx: &mut Tes
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(cx.debug_bounds("dialog-0").is_none());
+}
+
+#[gpui_kit::test]
+fn settings_expansion_preserves_search_route_focus_and_workbench_draft(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.select_settings_page(1, window, cx);
+            app.input.update(cx, |input, cx| {
+                input.set_value("retained workbench draft", window, cx);
+                input.set_selected_range(2..8, cx);
+            });
+            app.settings_ui.search.update(cx, |input, cx| {
+                input.set_value("字体", window, cx);
+            });
+            app.settings_ui.appearance_filter.update(cx, |input, cx| {
+                input.set_value("code", window, cx);
+            });
+        });
+    });
+    draw(cx);
+    let before = app.read_with(cx, |app, _| {
+        (
+            app.settings_ui.presentation_id,
+            app.settings_ui.search.entity_id(),
+            app.settings_ui.appearance_filter.entity_id(),
+            serde_json::to_value(&app.store).unwrap(),
+        )
+    });
+    let compact = cx.debug_bounds("dialog-0").unwrap();
+    let toggle = cx
+        .debug_bounds("settings-toggle-expanded")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(toggle, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(toggle, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    let enlarged = cx.debug_bounds("dialog-0").unwrap();
+    assert!(app.read_with(cx, |app, _| app.settings_ui.expanded));
+    assert!(enlarged.size.width > compact.size.width);
+    assert!(enlarged.size.height > compact.size.height);
+    assert!(enlarged.size.width <= px(1360.) && enlarged.size.height <= px(900.));
+    for (width, height) in [(640., 720.), (1600., 1000.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let modal = cx.debug_bounds("dialog-0").unwrap();
+        assert!(modal.left() >= px(12.) && modal.top() >= px(12.));
+        assert!(modal.right() <= px(width - 12.) && modal.bottom() <= px(height - 12.));
+        assert!(modal.contains(&cx.debug_bounds("settings-close").unwrap().center()));
+        assert!(
+            modal.contains(
+                &cx.debug_bounds("settings-toggle-expanded")
+                    .unwrap()
+                    .center()
+            )
+        );
+    }
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.settings_ui
+                .search
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            app.toggle_settings_expanded(window, cx);
+        });
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("dialog-0").unwrap().size, compact.size);
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        assert!(!app.settings_ui.expanded);
+        assert_eq!(app.settings_ui.page, 1);
+        assert_eq!(app.settings_ui.presentation_id, before.0);
+        assert_eq!(app.settings_ui.search.entity_id(), before.1);
+        assert_eq!(app.settings_ui.appearance_filter.entity_id(), before.2);
+        assert_eq!(serde_json::to_value(&app.store).unwrap(), before.3);
+        assert_eq!(app.settings_ui.search.read(cx).value(), "字体");
+        assert_eq!(app.settings_ui.appearance_filter.read(cx).value(), "code");
+        assert!(
+            app.settings_ui
+                .search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        assert_eq!(app.input.read(cx).value(), "retained workbench draft");
+        assert_eq!(app.input.read(cx).selected_range(), 2..8);
+        assert_eq!(window.active_dialog_count(cx), 1);
+    });
 }
 
 #[gpui_kit::test]
@@ -342,7 +450,9 @@ fn settings_component_dialog_closes_and_reopens_without_losing_the_workbench(
 }
 
 #[gpui_kit::test]
-fn independent_settings_restore_workbench_state_and_preview_is_opt_in(cx: &mut TestAppContext) {
+fn settings_contextual_previews_toggle_without_changing_preferences_or_workbench(
+    cx: &mut TestAppContext,
+) {
     let _locale = crate::test_support::chinese();
     let (app, cx) = fixture(cx);
     cx.simulate_resize(size(px(1600.), px(900.)));
@@ -361,7 +471,10 @@ fn independent_settings_restore_workbench_state_and_preview_is_opt_in(cx: &mut T
     });
     draw(cx);
     let before = app.read_with(cx, |app, _| serde_json::to_value(&app.store).unwrap());
-    assert!(cx.debug_bounds("appearance-preview-rail").is_none());
+    assert!(
+        cx.debug_bounds("appearance-interface-preview-panel")
+            .is_some()
+    );
     let preview = cx
         .debug_bounds("appearance-toggle-preview")
         .unwrap()
@@ -369,10 +482,24 @@ fn independent_settings_restore_workbench_state_and_preview_is_opt_in(cx: &mut T
     cx.simulate_mouse_down(preview, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(preview, MouseButton::Left, Modifiers::default());
     draw(cx);
-    assert!(cx.debug_bounds("appearance-preview-rail").is_some());
+    assert!(
+        cx.debug_bounds("appearance-interface-preview-panel")
+            .is_none()
+    );
+    let preview = cx
+        .debug_bounds("appearance-toggle-preview")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(preview, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(preview, MouseButton::Left, Modifiers::default());
+    draw(cx);
     for width in [640., 1600.] {
         cx.simulate_resize(size(px(width), px(900.)));
         draw(cx);
+        assert!(
+            cx.debug_bounds("appearance-interface-preview-panel")
+                .is_some()
+        );
         app.read_with(cx, |app, _| {
             assert_eq!(
                 app.plugins.dock.width, 410.,
@@ -521,7 +648,6 @@ fn settings_engine_management_is_readonly_and_disabled_launches_preserve_history
         app.update(cx, |app, cx| {
             app.connection_settings.engine = Provider::Codex;
             app.select_settings_page(3, window, cx);
-            app.connection_settings.engine_detail_open = true;
             app.set_engine_enabled(Provider::Codex, false, cx);
             assert!(
                 app.store.cli.enabled(Provider::Codex),
@@ -609,7 +735,6 @@ fn settings_cli_updates_report_versions_errors_and_discard_changed_paths(cx: &mu
             app.update(cx, |app, cx| {
                 app.connection_settings.engine = provider;
                 app.select_settings_page(3, window, cx);
-                app.connection_settings.engine_detail_open = true;
                 let path = cli::resolve(provider, &app.store.cli).unwrap().path;
                 let (probe, sender) = VersionProbe::test_pending(path, true);
                 app.probes.insert(provider, probe);
@@ -1705,7 +1830,10 @@ fn settings_change_defaults_opens_new_session_controls(cx: &mut TestAppContext) 
     app.read_with(cx, |app, _| {
         assert_eq!((app.settings_ui.page, app.settings_ui.group), (10, Some(0)))
     });
-    assert!(cx.debug_bounds("management-engines").is_some());
+    assert!(
+        cx.debug_bounds("management-engines").is_some()
+            || cx.debug_bounds("management-engine-picker").is_some()
+    );
     assert!(
         cx.debug_bounds("default-channel-0").is_some()
             || cx.debug_bounds("default-channel-1").is_some()

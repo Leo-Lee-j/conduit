@@ -140,10 +140,7 @@ impl ConduitApp {
             width - inset * 2. >= 720. * (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE);
         let selected = self.selected_service_channel(engine);
         let detail_only = !split && self.connection_settings.service_detail_open;
-        let body = settings_scroll_area("model-services-scroll")
-            .pt_2()
-            .gap_3()
-            .text_size(ui_text_size(14.))
+        let body = management_body("model-services-scroll")
             .test_support()
             .track_scroll(if detail_only {
                 &self.connection_settings.service_detail_scroll
@@ -319,18 +316,23 @@ impl ConduitApp {
                     .flatten()
             })
             .unwrap_or_else(|| service_text("settings.defaults.use_service_default_model").into());
-        h_flex()
+        v_flex()
             .debug_selector(|| "service-default-summary".into())
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .flex_wrap()
+            .px_3()
             .py_2()
-            .border_b_1()
+            .rounded(px(8.))
+            .border_1()
             .border_color(settings_group_border())
-            .gap_2()
+            .bg(chrome_background(palette().surface))
+            .gap_1()
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
                     .gap_2()
                     .flex_wrap()
                     .child(div().text_size(ui_text_size(14.)).font_semibold().child(
@@ -358,28 +360,63 @@ impl ConduitApp {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap_4()
                     .flex_wrap()
                     .child(
-                        div()
-                            .debug_selector(|| "services-default-name".into())
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(ui_text_size(14.))
-                            .font_medium()
-                            .child(label),
+                        h_flex()
+                            .flex_1()
+                            .min_w(ui_text_size(160.))
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(service_text("settings.services.service")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "services-default-name".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_size(14.))
+                                    .font_medium()
+                                    .child(label),
+                            ),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(model),
+                        h_flex()
+                            .flex_1()
+                            .min_w(ui_text_size(160.))
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(service_text("settings.services.model_label")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "services-default-model".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_size(14.))
+                                    .font_medium()
+                                    .child(model),
+                            ),
                     ),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .line_height(relative(1.5))
+                    .text_color(rgb(palette().muted))
+                    .child(service_text("settings.services.new_sessions_only")),
             )
             .into_any_element()
     }

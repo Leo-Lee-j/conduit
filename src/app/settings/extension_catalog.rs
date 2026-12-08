@@ -210,16 +210,15 @@ impl ConduitApp {
         let discover = self.extensions_ui.discovery[index].discover;
         let installed_view = view.clone();
         let discover_view = view.clone();
-        let tabs = h_flex()
-            .debug_selector(|| "extension-mode-tabs".into())
-            .gap_1()
+        let tabs = TabBar::new("extension-mode-tabs")
+            .small()
+            .segmented()
+            .selected_index(usize::from(discover))
             .flex_shrink_0()
             .child(
-                resource_button("extensions-installed-tab")
-                    .small()
-                    .ghost()
+                Tab::new()
+                    .debug_selector(|| "extensions-installed-tab".into())
                     .label(text("installed"))
-                    .selected(!discover)
                     .on_click(move |_, _, cx| {
                         installed_view.update(cx, |app, cx| {
                             app.extensions_ui.discovery[index].discover = false;
@@ -229,12 +228,9 @@ impl ConduitApp {
                     }),
             )
             .child(
-                resource_button("extensions-discover-tab")
-                    .small()
-                    .ghost()
+                Tab::new()
                     .debug_selector(|| "extensions-discover-tab".into())
                     .label(text("discover"))
-                    .selected(discover)
                     .on_click(move |_, window, cx| {
                         discover_view.update(cx, |app, cx| {
                             app.show_extension_discovery(index, window, cx)
@@ -488,7 +484,7 @@ impl ConduitApp {
         let mut body = v_flex().size_full().min_w_0().min_h_0().child(
             v_flex()
                 .px(px(settings_content_inset()))
-                .pt_2()
+                .pt_3()
                 .gap_2()
                 .flex_shrink_0()
                 .child(
@@ -692,7 +688,7 @@ impl ConduitApp {
                     )
                 }),
         );
-        let mut entries = settings_scroll_area("extension-catalog-list");
+        let mut entries = management_body("extension-catalog-list");
         let mut resources = resource_list();
         if state.entries.is_empty() && !state.loading && state.feedback.is_none() {
             entries = entries.child(note(text("empty")));

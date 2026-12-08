@@ -34,10 +34,11 @@ impl ConduitApp {
             appearance,
             Theme,
             "settings.appearance.theme",
-            SettingField::render(move |_, _, _| theme_options(
+            SettingField::render(move |_, _, cx| theme_options(
                 appearance,
                 theme_view.clone(),
-                disabled
+                disabled,
+                cx
             ))
         );
         field!(
