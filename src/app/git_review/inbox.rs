@@ -317,10 +317,13 @@ impl Render for ReviewInbox {
                                     .disabled(
                                         report.check.running
                                             || app.closing
-                                            || report
-                                                .evidence
-                                                .as_ref()
-                                                .is_none_or(|e| e.binding.query.is_none()),
+                                            || report.evidence.as_ref().is_none_or(|e| {
+                                                e.binding.query.is_none()
+                                                    && e.binding
+                                                        .controlled
+                                                        .as_ref()
+                                                        .is_none_or(|r| r.records.is_empty())
+                                            }),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(host) = this.host.upgrade() {
@@ -610,6 +613,8 @@ mod tests {
                 session.provider = source.provider;
                 session.messages = source.messages;
                 session.command_observations = source.command_observations;
+                app.store.reviews.verifications =
+                    review::verification::evidence::tests::ledger(&root);
                 let review = review::ai::Review::capture(
                     Target {
                         workspace: root.clone(),
@@ -631,6 +636,20 @@ mod tests {
                 let review = &app.store.reviews.ai[0];
                 let key = review.key.clone();
                 assert!(app.input.read(cx).value().contains("cargo test"));
+                assert!(app.input.read(cx).value().contains("failure output"));
+                assert_eq!(
+                    review
+                        .evidence
+                        .as_ref()
+                        .unwrap()
+                        .binding
+                        .controlled
+                        .as_ref()
+                        .unwrap()
+                        .records
+                        .len(),
+                    1
+                );
                 assert!(
                     app.input
                         .read(cx)
@@ -656,6 +675,36 @@ mod tests {
             })
         });
         draw(cx);
+        click(
+            cx,
+            SharedString::from(format!("bound-controlled-report-{key}")),
+        );
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(
+                    app.store
+                        .reviews
+                        .verifications
+                        .remove(&root, "controlled-check")
+                );
+                let evidence = app.store.reviews.ai[0].evidence.as_ref().unwrap();
+                assert_eq!(
+                    evidence.binding.controlled.as_ref().unwrap().records[0]
+                        .record
+                        .result
+                        .as_ref()
+                        .unwrap()
+                        .outcome,
+                    review::verification::Outcome::Exited(1)
+                );
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(
+            cx,
+            SharedString::from(format!("bound-controlled-report-{key}")),
+        );
         click(
             cx,
             SharedString::from(format!("review-commands-report-{key}")),

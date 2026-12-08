@@ -31,6 +31,7 @@ fn capture(session: &SessionRecord, tasks: &[WorkItem]) -> Evidence {
             scope: git::FileDiffScope::All,
         }),
         50,
+        &Default::default(),
     )
     .unwrap()
     .0
@@ -205,7 +206,8 @@ fn oversized_requirement_context_fails_without_truncation() {
             Some(&source),
             &[task],
             None,
-            50
+            50,
+            &Default::default(),
         )
         .is_err()
     );

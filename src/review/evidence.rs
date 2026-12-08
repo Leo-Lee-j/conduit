@@ -211,6 +211,8 @@ pub struct Binding {
     pub query: Option<CodeQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<super::execution::Commands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled: Option<super::verification::evidence::Runs>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +229,7 @@ impl Evidence {
         tasks: &[WorkItem],
         query: Option<CodeQuery>,
         captured_at: u64,
+        verifications: &super::verification::Ledger,
     ) -> Result<(Self, String), String> {
         let commands = source.map(super::execution::Commands::capture);
         let source = source.map(Source::capture);
@@ -239,6 +242,10 @@ impl Evidence {
             return Err(conduit::i18n::text("review.evidence_limit"));
         }
         let binding = Binding {
+            controlled: super::verification::evidence::Runs::capture(
+                verifications,
+                &target.workspace,
+            ),
             target,
             patch,
             captured_at,
@@ -280,6 +287,10 @@ impl Evidence {
         if evidence.binding.commands.is_some() {
             context.push_str("\n\n");
             context.push_str(&conduit::i18n::text("review.commands_hint"));
+        }
+        if evidence.binding.controlled.is_some() {
+            context.push_str("\n\n");
+            context.push_str(&conduit::i18n::text("review.controlled_binding_hint"));
         }
         if context.len() > super::MAX_FEEDBACK_BYTES {
             return Err(conduit::i18n::text("review.evidence_limit"));
@@ -379,7 +390,14 @@ pub struct Check {
     pub generation: u64,
     pub running: bool,
     pub result: Option<Result<String, String>>,
+    pub worktree: Option<Result<git::observation::Snapshot, String>>,
     pub checked_at: u64,
+}
+
+/// Patch and whole-worktree observations share the same asynchronous ticket.
+pub struct Checked {
+    pub patch: Result<String, String>,
+    pub worktree: Option<Result<git::observation::Snapshot, String>>,
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use std::{
 };
 
 mod copy;
+pub mod evidence;
 mod process;
 #[cfg(test)]
 mod tests;

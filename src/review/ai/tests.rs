@@ -37,6 +37,7 @@ fn bound_request() -> Review {
         &[],
         None,
         50,
+        &crate::review::verification::evidence::tests::ledger(&review.target.workspace),
     )
     .unwrap();
     review.evidence = Some(std::sync::Arc::new(evidence));
@@ -165,6 +166,17 @@ fn verification_opinions_are_atomic_deduplicated_and_never_resolve_or_mark_viewe
     let record = &note.verifications[0];
     assert_eq!(record.message, "verify-result");
     assert_eq!(
+        record
+            .evidence
+            .binding
+            .controlled
+            .as_ref()
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
+    assert_eq!(
         record.evidence.fingerprint,
         request.evidence.as_ref().unwrap().fingerprint
     );
@@ -283,6 +295,16 @@ fn evidence_bound_reports_reject_replayed_or_modified_bindings_and_keep_provenan
 
 #[test]
 fn evidence_checks_ignore_late_callbacks_and_do_not_restore_cached_matches() {
+    let checked = |patch: String| super::super::evidence::Checked {
+        patch: Ok(patch),
+        worktree: Some(Ok(crate::git::observation::Snapshot {
+            root: "C:/repo".into(),
+            head: "head".into(),
+            fingerprint: "tree".into(),
+            files: 1,
+            bytes: 4,
+        })),
+    };
     let mut review = bound_request();
     review.check.generation = 2;
     review.check.running = true;
@@ -292,16 +314,25 @@ fn evidence_checks_ignore_late_callbacks_and_do_not_restore_cached_matches() {
         ai: vec![review],
         ..Default::default()
     };
-    assert!(!reviews.finish_evidence_check(&key, &identity, 1, Ok("old".into()), 10));
-    assert!(!reviews.finish_evidence_check(&key, "different binding", 2, Ok("old".into()), 10));
-    assert!(reviews.finish_evidence_check(&key, &identity, 2, Ok(fingerprint(PATCH)), 20));
-    assert!(!reviews.finish_evidence_check(&key, &identity, 2, Ok("duplicate".into()), 30));
+    assert!(!reviews.finish_evidence_check(&key, &identity, 1, checked("old".into()), 10));
+    assert!(!reviews.finish_evidence_check(
+        &key,
+        "different binding",
+        2,
+        checked("old".into()),
+        10
+    ));
+    assert!(reviews.ai[0].check.worktree.is_none());
+    assert!(reviews.finish_evidence_check(&key, &identity, 2, checked(fingerprint(PATCH)), 20));
+    assert!(reviews.ai[0].check.worktree.as_ref().unwrap().is_ok());
+    assert!(!reviews.finish_evidence_check(&key, &identity, 2, checked("duplicate".into()), 30));
     let restored: Reviews =
         serde_json::from_str(&serde_json::to_string(&reviews).unwrap()).unwrap();
     assert!(restored.ai[0].check.result.is_none());
+    assert!(restored.ai[0].check.worktree.is_none());
     assert!(!restored.ai[0].check.running);
     reviews.ai.clear();
-    assert!(!reviews.finish_evidence_check(&key, &identity, 2, Ok("removed".into()), 40));
+    assert!(!reviews.finish_evidence_check(&key, &identity, 2, checked("removed".into()), 40));
 }
 
 fn rejection(review: &Review, value: Value) -> Rejection {

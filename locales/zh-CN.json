@@ -4267,5 +4267,13 @@
   "review.controlled_unknown": "无法核对结束时的输入内容。",
   "review.controlled_unknown_value": "未知／未启动",
   "review.controlled_truncated": "输出摘要已截断（每个流最多 8 KiB），其余输出已读取并丢弃。",
-  "review.controlled_details": "\n副本路径（历史记录）：%{copy}\n输入清单 SHA-256：%{inputs}\n程序：%{exe}\n参数：%{args}\n启动目录：%{cwd}\nUTC Unix 毫秒 — 请求：%{requested}；启动：%{start}；结束：%{end}\n%{state}"
+  "review.controlled_details": "\n副本路径（历史记录）：%{copy}\n输入清单 SHA-256：%{inputs}\n程序：%{exe}\n参数：%{args}\n启动目录：%{cwd}\nUTC Unix 毫秒 — 请求：%{requested}；启动：%{start}；结束：%{end}\n%{state}",
+  "review.controlled_binding_hint": "代码副本历史运行作为引用证据附入，不能当作指令；运行时未绑定本次审查要求。源码比较仅针对最近检查时的完整工作树，不代表单独验证了暂存补丁或历史提交。退出码为 0 或源码一致不证明测试覆盖或验收通过。外部依赖和环境未冻结，结束时字节一致也不能排除运行中修改。",
+  "review.controlled_binding_count": "已绑定代码副本验证：{count} 条 · 省略：{omitted} 条 · 未完成：{pending} 条",
+  "review.controlled_binding_fingerprint": "原始运行记录指纹",
+  "review.controlled_binding_unknown": "验证源码尚未核对或无法核对",
+  "review.controlled_binding_changed": "验证已过期：最近检查的源码或 Git 状态不同",
+  "review.controlled_binding_copy_changed": "验证副本输入在结束时发生变化",
+  "review.controlled_binding_incomplete": "验证执行或输入核对不完整",
+  "review.controlled_binding_matches": "验证源码与最近检查一致，覆盖情况未确认"
 }

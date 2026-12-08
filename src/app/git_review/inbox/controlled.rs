@@ -1,6 +1,55 @@
 use super::*;
 
 impl ReviewInbox {
+    pub(super) fn bound_controlled(
+        &self,
+        key: &str,
+        evidence: Option<&review::evidence::Evidence>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(runs) = evidence.and_then(|e| e.binding.controlled.as_ref()) else {
+            return div().into_any_element();
+        };
+        let disclosure = format!("bound-controlled-{key}");
+        let expanded = self.expanded_commands.contains(&disclosure);
+        let mut body = v_flex().gap_1().child(
+            Button::new(SharedString::from(disclosure.clone()))
+                .small()
+                .ghost()
+                .label(conduit::i18n::format(
+                    "review.controlled_binding_count",
+                    &[
+                        ("count", runs.records.len().to_string()),
+                        ("omitted", runs.omitted.to_string()),
+                        ("pending", runs.pending.to_string()),
+                    ],
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded_commands.remove(&disclosure) {
+                        this.expanded_commands.insert(disclosure.clone());
+                    }
+                    cx.notify();
+                })),
+        );
+        if expanded {
+            body = body.child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .child(label("review.controlled_binding_hint")),
+            );
+            for run in &runs.records {
+                body = body.child(div().text_size(ui_text_size(11.)).child(format!(
+                    "{}\n{}: {}\n{}",
+                    run.record.name,
+                    label("review.controlled_binding_fingerprint"),
+                    run.fingerprint,
+                    super::super::verification::details(&run.record),
+                )));
+            }
+        }
+        body.into_any_element()
+    }
+
     pub(super) fn controlled_records(
         &self,
         ledger: &review::verification::Ledger,

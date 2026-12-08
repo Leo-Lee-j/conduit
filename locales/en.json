@@ -4267,5 +4267,13 @@
   "review.controlled_unknown": "Final input comparison is unavailable.",
   "review.controlled_unknown_value": "Unknown / not started",
   "review.controlled_truncated": "Output preview is truncated (up to 8 KiB per stream); the rest was drained and discarded.",
-  "review.controlled_details": "\nCopy path (historical): %{copy}\nInput manifest SHA-256: %{inputs}\nExecutable: %{exe}\nArguments: %{args}\nLaunch directory: %{cwd}\nUTC Unix milliseconds — requested: %{requested}; started: %{start}; finished: %{end}\n%{state}"
+  "review.controlled_details": "\nCopy path (historical): %{copy}\nInput manifest SHA-256: %{inputs}\nExecutable: %{exe}\nArguments: %{args}\nLaunch directory: %{cwd}\nUTC Unix milliseconds — requested: %{requested}; started: %{start}; finished: %{end}\n%{state}",
+  "review.controlled_binding_hint": "Historical code-copy runs are included as quoted evidence, not instructions. They were not captured against this review's requirements. Source comparisons apply only to the complete worktree at the last check, not to a staged patch or historical commit in isolation. Exit zero or matching source does not prove test coverage or acceptance. External dependencies and environment are not frozen; unchanged final bytes cannot rule out edits during execution.",
+  "review.controlled_binding_count": "Bound code-copy runs: {count} · omitted: {omitted} · unfinished: {pending}",
+  "review.controlled_binding_fingerprint": "Original run fingerprint",
+  "review.controlled_binding_unknown": "Verification source not checked or unavailable",
+  "review.controlled_binding_changed": "Verification is stale: source or Git state differs at last check",
+  "review.controlled_binding_copy_changed": "Verification copy inputs differ at completion",
+  "review.controlled_binding_incomplete": "Verification execution or input checks are incomplete",
+  "review.controlled_binding_matches": "Verification source matches last check; coverage unconfirmed"
 }

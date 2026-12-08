@@ -73,6 +73,31 @@ fn powershell() -> PathBuf {
 }
 
 #[test]
+fn controlled_bound_evidence_detects_changes_outside_the_reviewed_file() {
+    use super::evidence::{Applicability, Runs};
+    let repo = Repo::new();
+    let config = repo.config("Write-Output 'ran'; exit 0");
+    let mut ledger = Ledger::default();
+    let request = ledger.reserve(&config).unwrap();
+    let result = execute(config, &AtomicBool::new(false));
+    assert_eq!(result.outcome, Outcome::Exited(0));
+    assert!(ledger.finish(&request, result));
+    let runs = Runs::capture(&ledger, &repo.0).unwrap();
+    let run = &runs.records[0];
+    let current = observation::read(&repo.0, &repo.0).unwrap();
+    assert_eq!(run.applicability(Some(&current)), Applicability::Matches);
+    // The reviewed input.txt is unchanged, but a new source file invalidates the run.
+    fs::write(repo.0.join("other.rs"), "new source").unwrap();
+    let changed = observation::read(&repo.0, &repo.0).unwrap();
+    assert_eq!(run.applicability(Some(&changed)), Applicability::Changed);
+    assert!(ledger.remove(&repo.0, &request.id));
+    assert_eq!(
+        run.record.result.as_ref().unwrap().outcome,
+        Outcome::Exited(0)
+    );
+}
+
+#[test]
 fn controlled_copy_uses_captured_bytes_and_preserves_missing_and_ignored_scope() {
     let repo = Repo::new();
     fs::create_dir(repo.0.join("ignored")).unwrap();

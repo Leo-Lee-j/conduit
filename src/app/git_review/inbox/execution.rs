@@ -8,6 +8,19 @@ impl ReviewInbox {
         evidence: Option<&Evidence>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        v_flex()
+            .gap_1()
+            .child(self.transcript_evidence(key, evidence, cx))
+            .child(self.bound_controlled(key, evidence, cx))
+            .into_any_element()
+    }
+
+    fn transcript_evidence(
+        &self,
+        key: &str,
+        evidence: Option<&Evidence>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(evidence) = evidence else {
             return div().into_any_element();
         };

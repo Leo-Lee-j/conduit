@@ -378,7 +378,7 @@ impl Reviews {
         key: &str,
         identity: &str,
         generation: u64,
-        result: Result<String, String>,
+        result: super::evidence::Checked,
         checked_at: u64,
     ) -> bool {
         let Some(review) = self.ai.iter_mut().find(|r| {
@@ -392,7 +392,8 @@ impl Reviews {
             return false;
         };
         review.check.running = false;
-        review.check.result = Some(result);
+        review.check.result = Some(result.patch);
+        review.check.worktree = result.worktree;
         review.check.checked_at = checked_at;
         true
     }

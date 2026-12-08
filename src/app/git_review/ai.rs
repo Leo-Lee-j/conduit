@@ -32,6 +32,7 @@ impl ConduitApp {
             &self.store.workflow.tasks,
             query,
             review::evidence::now(),
+            &self.store.reviews.verifications,
         )?;
         review.evidence = Some(Arc::new(evidence));
         review.brief = Some(Brief::new(format!("{prompt}\n\n{context}")));
@@ -217,7 +218,26 @@ impl ConduitApp {
         } else {
             status.label()
         };
-        if let Some(check) = check.filter(|c| c.checked_at > 0 && preview.is_none()) {
+        if let Some(runs) = &evidence.binding.controlled {
+            let current = check
+                .and_then(|c| c.worktree.as_ref())
+                .and_then(|r| r.as_ref().ok());
+            for run in &runs.records {
+                text.push_str(&format!(
+                    "\n{} · {} · {}",
+                    run.record.name,
+                    run.record
+                        .result
+                        .as_ref()
+                        .map(|r| r.outcome.label())
+                        .unwrap_or_else(|| label("review.controlled_pending").to_owned()),
+                    run.applicability(current).label()
+                ));
+            }
+        }
+        if let Some(check) = check.filter(|c| {
+            c.checked_at > 0 && (preview.is_none() || evidence.binding.controlled.is_some())
+        }) {
             text.push_str(&conduit::i18n::format(
                 "review.evidence_checked_at",
                 &[(
@@ -242,9 +262,15 @@ impl ConduitApp {
         else {
             return;
         };
-        let Some(query) = evidence.binding.query.clone() else {
+        let query = evidence.binding.query.clone();
+        let check_worktree = evidence
+            .binding
+            .controlled
+            .as_ref()
+            .is_some_and(|runs| !runs.records.is_empty());
+        if query.is_none() && !check_worktree {
             return;
-        };
+        }
         if review.check.running {
             return;
         }
@@ -253,6 +279,7 @@ impl ConduitApp {
         review.check.generation = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
         review.check.running = true;
         review.check.result = None;
+        review.check.worktree = None;
         review.check.checked_at = 0;
         let generation = review.check.generation;
         let identity = evidence.fingerprint.clone();
@@ -262,7 +289,17 @@ impl ConduitApp {
             let (result, checked_at) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = query.read(&target, &AtomicBool::new(false));
+                    let patch = query.map_or_else(
+                        || Err(label("review.evidence_unavailable").to_owned()),
+                        |query| query.read(&target, &AtomicBool::new(false)),
+                    );
+                    let worktree = check_worktree.then(|| {
+                        let _permit = review::execution::observation::Permit::acquire()
+                            .ok_or_else(|| label("review.snapshot_busy").to_owned())?;
+                        git::observation::read(&target.workspace, &target.workspace)
+                            .map_err(|error| error.label().to_owned())
+                    });
+                    let result = review::evidence::Checked { patch, worktree };
                     (result, review::evidence::now())
                 })
                 .await;
