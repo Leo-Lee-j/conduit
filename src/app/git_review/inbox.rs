@@ -1,5 +1,6 @@
 //! Saved feedback remains reachable after a file is renamed, committed or removed.
 use super::*;
+mod follow_up;
 mod remote;
 
 struct ReviewInbox {
@@ -280,6 +281,7 @@ impl Render for ReviewInbox {
                             .text_size(ui_text_size(11.))
                             .child(report.state.label()),
                     )
+                    .child(self.report_follow_up(report, cx))
                     .child(
                         div()
                             .text_size(ui_text_size(11.))
@@ -419,6 +421,7 @@ impl Render for ReviewInbox {
                             .text_color(rgb(palette().muted))
                             .child(note.anchor.snippet.clone()),
                     )
+                    .child(self.finding_follow_up(note, cx))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -507,6 +510,67 @@ mod tests {
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(cx);
+    }
+
+    #[gpui_kit::test]
+    fn inbox_repair_claim_is_explicit_and_never_resolves_a_finding(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-repair-claim");
+        cx.simulate_resize(gpui_kit::size(px(1000.), px(850.)));
+        let id = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                let patch =
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+                let id = app
+                    .store
+                    .reviews
+                    .add(
+                        Target {
+                            workspace: root.clone(),
+                            path: "a.rs".into(),
+                            source: "working-tree:All".into(),
+                        },
+                        review::Anchor::capture(patch, review::Side::Modified, 1, 1).unwrap(),
+                        "Handle an empty input",
+                    )
+                    .unwrap();
+                app.prepare_repair(&root, id, Some(1), window, cx).unwrap();
+                app.open_review_inbox(window, cx);
+                id
+            })
+        });
+        draw(cx);
+        click(cx, ("review-repaired", id));
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            let note = &app.store.reviews.comments[0];
+            assert_eq!(note.status, Status::Open);
+            assert!(note.repair.as_ref().unwrap().reported_at.is_some());
+            assert!(note.verifications.is_empty());
+            assert!(app.session_control.runs.is_empty());
+            assert!(app.store.reviews.viewed.is_empty());
+        });
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.writable = false;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, ("review-repaired", id));
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.store.reviews.comments[0]
+                    .repair
+                    .as_ref()
+                    .unwrap()
+                    .revision,
+                2
+            );
+        });
     }
 
     #[gpui_kit::test]

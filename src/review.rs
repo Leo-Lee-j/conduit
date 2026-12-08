@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 pub mod ai;
 pub mod evidence;
+pub mod follow_up;
 pub mod remote;
 
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
@@ -71,6 +72,10 @@ pub struct Comment {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<ai::Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<follow_up::Repair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verifications: Vec<follow_up::Verification>,
 }
 
 impl Comment {
@@ -225,6 +230,8 @@ impl Reviews {
             text: text.to_owned(),
             status: Status::Open,
             ai: None,
+            repair: None,
+            verifications: Vec::new(),
         });
         Ok(id)
     }
@@ -303,6 +310,20 @@ impl Reviews {
                         &[("evidence", quoted)],
                     ));
                 }
+            }
+            if comment.repair.is_some() || !comment.verifications.is_empty() {
+                let history = serde_json::to_string_pretty(&serde_json::json!({
+                    "repair":comment.repair, "latest_model_opinion":comment.verifications.last()
+                }))
+                .map_err(|error| error.to_string())?;
+                let history = history
+                    .lines()
+                    .map(|line| format!("    {line}\n"))
+                    .collect::<String>();
+                output.push_str(&conduit::i18n::format(
+                    "review.repair_feedback",
+                    &[("history", history)],
+                ));
             }
             // Quoted source cannot close a Markdown code fence supplied by the user.
             for line in comment.anchor.snippet.split('\n') {

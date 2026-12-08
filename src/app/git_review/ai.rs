@@ -2,6 +2,7 @@
 use super::*;
 use crate::review::ai::{Rejection, Review};
 use crate::review::evidence::{CodeQuery, Evidence, Freshness};
+use crate::review::follow_up::{Brief, Reviewer};
 
 impl ConduitApp {
     pub(super) fn prepare_structured_review(
@@ -33,10 +34,27 @@ impl ConduitApp {
             review::evidence::now(),
         )?;
         review.evidence = Some(Arc::new(evidence));
-        let prompt = format!("{prompt}\n\n{context}\n\n{}", review.instructions());
+        review.brief = Some(Brief::new(format!("{prompt}\n\n{context}")));
+        self.save_structured_review(review, provider, window, cx)
+    }
+
+    pub(super) fn save_structured_review(
+        &mut self,
+        mut review: Review,
+        provider: Provider,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let brief = review
+            .brief
+            .as_ref()
+            .filter(|b| b.valid())
+            .ok_or_else(|| label("review.cross_unavailable").to_owned())?;
+        let prompt = format!("{}\n\n{}", brief.text, review.instructions());
         if prompt.len() > review::MAX_FEEDBACK_BYTES {
             return Err(label("review.evidence_limit").into());
         }
+        self.store.reviews.can_capture_ai(review.storage_bytes())?;
         review.request_fingerprint = Some(review::fingerprint(&prompt));
         self.append_review_draft(
             &review.target.workspace,
@@ -51,6 +69,10 @@ impl ConduitApp {
             .expect("review draft session exists");
         review.session = session.id;
         review.session_created_at = session.created_at;
+        review.reviewer = Some(Reviewer {
+            provider: session.provider,
+            model: session.model.clone(),
+        });
         let key = review.key.clone();
         self.store.reviews.ai.push(review);
         self.persist();
@@ -90,6 +112,10 @@ impl ConduitApp {
             return;
         };
         let key = request.key.clone();
+        let reviewer = Reviewer {
+            provider: session.provider,
+            model: session.model.clone(),
+        };
         let turn_prefix = format!("{prefix}-");
         let reply = session
             .messages
@@ -114,6 +140,10 @@ impl ConduitApp {
         } else {
             reply.map(|m| m.text.as_str()).ok_or(Rejection::NoReply)
         };
+        // This records the session configuration, not a service-reported model identity.
+        if let Some(request) = self.store.reviews.ai.iter_mut().find(|r| r.key == key) {
+            request.reviewer = Some(reviewer);
+        }
         let Some(status) = self.store.reviews.accept_ai(&key, message, text) else {
             return;
         };

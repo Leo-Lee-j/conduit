@@ -291,6 +291,16 @@ impl GitDiffDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_review(provider, false, window, cx);
+    }
+
+    fn prepare_review(
+        &mut self,
+        provider: Provider,
+        verify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.review_writable(cx) || self.loading || self.error.is_some() {
             return;
         }
@@ -306,7 +316,7 @@ impl GitDiffDialog {
         let Some(host) = self.review_host() else {
             return;
         };
-        let capture = match review::ai::Review::capture(self.review_target(), patch) {
+        let mut capture = match review::ai::Review::capture(self.review_target(), patch) {
             Ok(capture) => capture,
             Err(error) => {
                 self.review.error = Some(error);
@@ -314,6 +324,22 @@ impl GitDiffDialog {
                 return;
             }
         };
+        if verify {
+            let ids: Vec<_> = self.review.selected.iter().copied().collect();
+            match host
+                .read(cx)
+                .store
+                .reviews
+                .verification_targets(&capture.target, &ids)
+            {
+                Ok(follow_up) => capture.follow_up = Some(follow_up),
+                Err(error) => {
+                    self.review.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let prompt = conduit::i18n::format(
             "review.ai_prompt",
             &[
@@ -386,6 +412,8 @@ impl GitDiffDialog {
             .into_iter()
             .filter(|p| host.read(cx).store.cli.enabled(*p))
             .collect();
+        let verification_engines = engines.clone();
+        let verification_owner = owner.clone();
         h_flex()
             .w_full()
             .flex_wrap()
@@ -437,6 +465,32 @@ impl GitDiffDialog {
                                 move |_, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.prepare_ai_review(provider, window, cx)
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .child(
+                Button::new("review-verify")
+                    .label(label("review.verify_selected"))
+                    .tooltip(label("review.verify_hint"))
+                    .small()
+                    .ghost()
+                    .disabled(
+                        !ready
+                            || self.review.selected.is_empty()
+                            || verification_engines.is_empty(),
+                    )
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for provider in &verification_engines {
+                            let provider = *provider;
+                            let owner = verification_owner.clone();
+                            menu = menu.item(PopupMenuItem::new(provider.label()).on_click(
+                                move |_, window, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.prepare_review(provider, true, window, cx)
                                     });
                                 },
                             ));
@@ -838,4 +892,5 @@ impl ConduitApp {
 mod tests;
 
 mod ai;
+mod follow_up;
 mod inbox;
