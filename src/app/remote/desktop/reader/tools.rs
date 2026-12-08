@@ -196,6 +196,9 @@ impl RemoteReader {
         if item["content_truncated"] == true {
             card = card.child(div().text_xs().child(text("tool_truncated")));
         }
+        if let Some(diff) = self.render_diff(item, cx) {
+            card = card.child(diff);
+        }
         card.into_any_element()
     }
 }

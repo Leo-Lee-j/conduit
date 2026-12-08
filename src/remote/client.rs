@@ -225,6 +225,37 @@ impl Client {
         Ok(page)
     }
 
+    pub(crate) fn tool_diff(
+        &self,
+        id: &str,
+        token: &str,
+        epoch: &str,
+        message: &str,
+        revision: &str,
+    ) -> Result<super::diff::Snapshot, Error> {
+        validate_id(id)?;
+        if message.is_empty()
+            || message.len() > 1024
+            || epoch.len() > 128
+            || revision.len() != 64
+            || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("message", message)
+            .append_pair("revision", revision)
+            .append_pair("epoch", epoch)
+            .finish();
+        let value = self.get_json(&format!("/sessions/{id}/diff?{query}"), token)?;
+        let snapshot: super::diff::Snapshot =
+            serde_json::from_value(value).map_err(|_| Error::InvalidResponse)?;
+        if !snapshot.valid(epoch, id, message, revision) {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(snapshot)
+    }
+
     fn request(
         &self,
         method: &str,
@@ -243,7 +274,11 @@ impl Client {
         body: Option<&Value>,
         headers: &[(&str, String)],
     ) -> Result<Value, Error> {
-        if !path.starts_with('/') || path.contains("..") || path.contains('#') || token.is_empty() {
+        if !path.starts_with('/')
+            || path.split('?').next().unwrap_or_default().contains("..")
+            || path.contains('#')
+            || token.is_empty()
+        {
             return Err(Error::InvalidOrigin);
         }
         let url = format!("{}{}{}", self.config.origin, API_PATH, path);

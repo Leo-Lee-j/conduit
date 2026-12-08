@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use serde_json::{Value, json};
 mod activity;
 mod desktop;
+mod diffs;
 mod messages;
 mod tailscale;
 
@@ -23,6 +24,7 @@ pub(super) struct RemoteUi {
     pub(super) completions: remote::notices::CompletionLog,
     server: Option<Serving>,
     pending: Vec<PendingSave>,
+    diff_jobs: usize,
     error: Option<String>,
     activity: HashMap<String, remote::activity::Observation>,
     activity_interests: HashMap<String, Instant>,
@@ -395,11 +397,13 @@ impl ConduitApp {
                 if reply.is_closed() {
                     return;
                 }
-                let _ = reply.send(if active && host.authorized(&device) {
-                    self.remote_read(host, query, cx)
+                if !active || !host.authorized(&device) {
+                    let _ = reply.send(Err(Fault::unavailable()));
+                } else if let Read::ToolDiff(target) = query {
+                    self.remote_tool_diff(host, device, target, reply, cx);
                 } else {
-                    Err(Fault::unavailable())
-                });
+                    let _ = reply.send(self.remote_read(host, query, cx));
+                }
             }
             Request::Write {
                 device,
@@ -537,6 +541,8 @@ impl ConduitApp {
                 }
                 Ok(messages::page(&session.messages, before, tools))
             }
+            // Diff parsing is dispatched separately to the bounded background worker.
+            Read::ToolDiff(_) => Err(Fault::unavailable()),
         }
     }
 

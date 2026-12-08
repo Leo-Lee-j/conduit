@@ -126,6 +126,7 @@ impl RemoteReader {
         self.realtime.stop();
         self.generation = self.generation.wrapping_add(1);
         self._request = Task::ready(());
+        self._diff_request = Task::ready(());
         self.busy = false;
         self.history = History::default();
         self.approval = None;

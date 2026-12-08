@@ -2,6 +2,7 @@ use super::*;
 use crate::remote::client::commands::{Action, Command, Progress};
 use crate::remote::client::page_cursor;
 mod controls;
+mod diffs;
 mod realtime;
 mod tools;
 
@@ -34,6 +35,7 @@ struct History {
     cursor: Option<usize>,
     state: String,
     expanded_tools: HashSet<String>,
+    diff: Option<diffs::Preview>,
 }
 
 impl History {
@@ -84,6 +86,7 @@ impl History {
                 .any(|item| item["id"].as_str() == Some(id.as_str()) && item["kind"] == "tool")
         });
         self.state = state.to_owned();
+        self.prune_diff();
         Ok(())
     }
 }
@@ -115,6 +118,8 @@ pub(super) struct RemoteReader {
     _command: Task<()>,
     scroll: ScrollHandle,
     _request: Task<()>,
+    _diff_request: Task<()>,
+    diff_sequence: u64,
     _timer: Task<()>,
 }
 
@@ -185,6 +190,8 @@ impl RemoteReader {
             _command: Task::ready(()),
             scroll: ScrollHandle::new(),
             _request: Task::ready(()),
+            _diff_request: Task::ready(()),
+            diff_sequence: 0,
             _timer: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -331,6 +338,7 @@ impl Render for RemoteReader {
         self.last_render = Instant::now();
         self.apply_draft_clear(window, cx);
         self.sync_form(window, cx);
+        self.history.prune_diff();
         let mut body = v_flex()
             .id("remote-session-reader")
             .debug_selector(|| "remote-session-reader".into())

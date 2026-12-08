@@ -535,8 +535,8 @@ fn flush_hunk(
         patch.push_str(&line.text);
         patch.push('\n');
     }
-    *old_pos = old_start + old_count;
-    *new_pos = new_start + new_count;
+    *old_pos = old_start.saturating_add(old_count);
+    *new_pos = new_start.saturating_add(new_count);
 }
 
 fn hunk_starts(text: &str) -> Option<(usize, usize)> {

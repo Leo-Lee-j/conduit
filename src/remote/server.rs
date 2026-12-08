@@ -488,6 +488,7 @@ fn router(host: Host) -> Router {
             get(metadata).patch(patch_metadata),
         )
         .route("/sessions/{session}/messages", get(messages))
+        .route("/sessions/{session}/diff", get(tool_diff))
         .route("/sessions/{session}/approvals", get(approvals))
         .route("/sessions/{session}/runs", post(send))
         .route("/sessions/{session}/runs/{run}/cancel", post(cancel))
@@ -922,6 +923,47 @@ async fn messages(
     )
     .await
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffQuery {
+    message: String,
+    revision: String,
+    epoch: String,
+}
+
+async fn tool_diff(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(session): Path<u64>,
+    Query(query): Query<DiffQuery>,
+) -> Result<Response, Fault> {
+    auth(&host, &headers)?;
+    if query.message.is_empty()
+        || query.message.len() > 1024
+        || query.revision.len() != 64
+        || !query.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || query.epoch.len() > 128
+    {
+        return Err(invalid());
+    }
+    if query.epoch != host.epoch() {
+        return Err(Fault::conflict(
+            "The desktop restarted. Refresh the conversation.",
+        ));
+    }
+    read(
+        host,
+        headers,
+        Read::ToolDiff(super::diff::Target {
+            session,
+            message: query.message,
+            revision: query.revision,
+            epoch: query.epoch,
+        }),
+    )
+    .await
+}
+
 async fn approvals(
     State(host): State<Host>,
     headers: HeaderMap,

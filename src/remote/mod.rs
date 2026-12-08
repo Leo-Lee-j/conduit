@@ -2,6 +2,7 @@
 pub(crate) mod access;
 pub(crate) mod activity;
 pub(crate) mod client;
+pub(crate) mod diff;
 pub(crate) mod host_store;
 pub(crate) mod hosts;
 pub(crate) mod notices;
@@ -114,6 +115,7 @@ pub(crate) enum Read {
         before: Option<usize>,
         tools: bool,
     },
+    ToolDiff(diff::Target),
 }
 
 #[derive(Deserialize)]

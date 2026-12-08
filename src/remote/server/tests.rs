@@ -1,4 +1,5 @@
 use super::*;
+mod diffs;
 mod native_commands;
 
 struct Fixture {

@@ -92,12 +92,9 @@ fn tool(item: &ChatItem) -> Value {
         });
     // Question records and their answers are not part of tool history. If the
     // transcript marks a question as secret, also withhold its raw tool payload.
-    let withheld = item
-        .approval
-        .as_ref()
-        .is_some_and(|approval| approval.questions.iter().any(|question| question.secret));
+    let withheld = super::diffs::withheld(item);
     json!({"version": 1, "state": state, "status": shortened(&item.status, 128).0,
-        "approval": approval, "details_withheld": withheld,
+        "approval": approval, "details_withheld": withheld, "diff": super::diffs::descriptor(item),
         "input": preview(if withheld { "" } else { &item.input }),
         "output": preview(if withheld { "" } else { &item.detail })})
 }
