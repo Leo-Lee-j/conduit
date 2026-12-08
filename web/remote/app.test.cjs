@@ -121,6 +121,43 @@ const message = (id) => ({ id: String(id), kind: "assistant", text_preview: `Mes
 const session = (id) => ({ id: String(id), title: String(id), engine: "codex", state: "idle" });
 const range = (from, to, make = message) => Array.from({ length: to - from + 1 }, (_, i) => make(from + i));
 
+test("device read-only permission blocks all controls and retains open forms and drafts", async () => {
+  const f = await fixture(); f.signedIn();
+  f.get("draft").value = "keep my draft";
+  f.get("session-title").value = "keep my title";
+  f.get("engine").value = "codex";
+  f.get("create-dialog").showModal(); f.get("manage-dialog").showModal();
+  f.run(`model.session = {id:'1',state:'idle',run_id:'run'}; model.sessionFresh = true; model.chatReady = true;
+    model.models = {session_id:'1',can_change:true};
+    model.approval = {id:'ticket',kind:'question',title:'Question',supported:true,questions:[{id:'q',custom:true,options:[]}]};
+    renderApproval();`);
+  const answer = f.get("approval").querySelectorAll("input")[0];
+  answer.value = "keep my answer";
+  f.run(`model.system.writable = false; model.system.device_permissions = {read:true, control:false}; online(true);`);
+  for (const id of ["send","stop","manage","new-session","create-save","manage-save","choose-model","model-save"])
+    assert.equal(f.get(id).disabled, true, id);
+  for (const control of f.get("approval").querySelectorAll("button, input")) assert.equal(control.disabled, true);
+  assert.match(f.get("connection").textContent, /只读/);
+  assert.match(f.get("hint").textContent, /只读/);
+  const before = f.calls.length;
+  f.get("create-form").listeners.submit({preventDefault(){}});
+  f.get("manage-form").listeners.submit({preventDefault(){}});
+  f.get("composer").listeners.submit({preventDefault(){}});
+  assert.equal(f.calls.length, before);
+  assert.equal(f.get("create-dialog").open, true);
+  assert.equal(f.get("manage-dialog").open, true);
+  assert.equal(f.get("session-title").value, "keep my title");
+  assert.equal(f.get("draft").value, "keep my draft");
+  assert.equal(answer.value, "keep my answer");
+  f.run(`model.system.writable = true; model.system.device_permissions.control = true; online(true);`);
+  assert.equal(f.get("send").disabled, false);
+  assert.equal(f.get("create-save").disabled, false);
+  assert.equal(f.get("manage-save").disabled, false);
+  assert.equal(answer.disabled, false);
+  assert.equal(answer.value, "keep my answer");
+  assert.equal(f.calls.length, before);
+});
+
 test("external activity is explicit and blocks duplicate sends and model changes until confirmed idle", async () => {
   const f = await fixture(); f.signedIn();
   f.get("draft").value = "keep this draft";

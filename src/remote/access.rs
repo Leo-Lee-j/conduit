@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +22,7 @@ pub(crate) struct SavedDevice {
     pub cookie_hash: String,
     pub name: String,
     pub last_seen: u64,
+    pub control: bool,
 }
 
 impl Access {
@@ -40,7 +41,19 @@ pub(crate) fn path() -> PathBuf {
 
 /// Missing, corrupt, or unsupported files keep Web control off until a new pairing.
 pub(crate) fn load(path: &Path) -> Option<Access> {
-    let access: Access = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value["version"] == 2 {
+        // Version 2 had no permission field and granted control to every device.
+        // Writing version 3 makes older clients reject these grants on downgrade.
+        for device in value["devices"].as_array_mut()? {
+            device
+                .as_object_mut()?
+                .entry("control")
+                .or_insert(true.into());
+        }
+        value["version"] = VERSION.into();
+    }
+    let access: Access = serde_json::from_value(value).ok()?;
     (access.version == VERSION).then_some(access)
 }
 
@@ -81,6 +94,7 @@ mod tests {
             cookie_hash: "hash".into(),
             name: "phone".into(),
             last_seen: 1,
+            control: true,
         });
         save(&path, &access).unwrap();
         assert_eq!(load(&path), Some(access.clone()));
@@ -93,5 +107,34 @@ mod tests {
         clear(&path).unwrap();
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn legacy_grants_migrate_but_missing_or_invalid_current_permissions_are_rejected() {
+        let directory = std::env::temp_dir().join(format!(
+            "conduit-permission-migration-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("access.json");
+        let mut value = serde_json::json!({"version":2,"origin":"https://desk.example.ts.net",
+            "devices":[{"kind":"browser","id":"legacy","cookie_hash":"hash","name":"phone","last_seen":1}]});
+        std::fs::write(&path, value.to_string()).unwrap();
+        let migrated = load(&path).unwrap();
+        assert_eq!(migrated.version, VERSION);
+        assert!(migrated.devices[0].control);
+        save(&path, &migrated).unwrap();
+        assert_eq!(load(&path), Some(migrated));
+        value["version"] = VERSION.into();
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(load(&path).is_none());
+        value["devices"][0]["control"] = "true".into();
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(load(&path).is_none());
+        value["devices"][0]["control"] = false.into();
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(!load(&path).unwrap().devices[0].control);
+        clear(&path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 }

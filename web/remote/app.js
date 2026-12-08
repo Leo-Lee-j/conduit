@@ -71,7 +71,7 @@ function online(value) {
   if (!value) model.sessionFresh = false;
   $("connection").dataset.online = String(value);
   const instance = model.system?.desktop_profile === "development" ? "开发版" : "桌面端";
-  $("connection").textContent = value ? `${instance}已连接` : "电脑未连接";
+  $("connection").textContent = value ? `${instance}已连接${model.system?.device_permissions?.control === false ? " · 只读" : ""}` : "电脑未连接";
   $("connection").title = model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "";
   $("instance").textContent = model.system?.desktop_pid
     ? [model.system.desktop_version && `v${model.system.desktop_version}`, `PID ${model.system.desktop_pid}`].filter(Boolean).join(" · ") : "";
@@ -101,6 +101,8 @@ function controls() {
   const blocked = !model.online || !model.ready || !model.system?.writable;
   $("new-session").disabled = blocked || !model.workspace || !!model.pending;
   $("manage").disabled = blocked || !session || !!model.pending;
+  $("create-save").disabled = $("new-session").disabled;
+  $("manage-save").disabled = $("manage").disabled;
   $("send").disabled = blocked || !model.sessionFresh || !!model.pending || !session || session.archived || session.state !== "idle" || !model.chatReady || session.queued || !$("draft").value.trim();
   $("choose-model").disabled = blocked || !model.sessionFresh || !session || session.state !== "idle" || session.queued || !!model.pending;
   $("model-save").disabled = $("choose-model").disabled || !model.models?.can_change || model.models.session_id !== session?.id;
@@ -108,7 +110,7 @@ function controls() {
   $("stop").disabled = blocked;
   $("more-sessions").disabled = !model.online || model.updating;
   $("older").disabled = !model.online || model.updating || model.loadingOlder;
-  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息"
+  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : model.system?.device_permissions?.control === false ? "此设备为只读，可查看历史和实时回复。请在被控电脑允许控制后再操作。" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息"
     : session?.state === "external_running" ? "会话在其他实例运行，请在原窗口处理。此处显示已保存内容。"
     : session?.state === "external_unknown" ? "尚无法确认原生会话状态，暂不可发送。请检查电脑上的原窗口。" : "";
   syncApprovalControls();
@@ -918,7 +920,7 @@ function submit(request) {
 }
 
 async function startRequest(request) {
-  if (model.pending) return;
+  if (model.pending || !model.online || !model.ready || !model.system?.writable) return;
   notice();
   remember(request);
   await checkPending(true);
@@ -1100,16 +1102,19 @@ $("stop").addEventListener("click", async () => {
   finally { controls(); refreshSoon(); }
 });
 $("new-session").addEventListener("click", () => {
+  if ($("new-session").disabled) return;
   const options = model.system.engines.map(({id, name}) => new Option(name, id));
   $("engine").replaceChildren(...options);
   $("create-dialog").showModal();
 });
 $("create-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if ($("create-save").disabled) return;
   $("create-dialog").close();
   void startRequest(requestInfo("/sessions", "create", {workspace_id: model.workspace.id, engine: $("engine").value}));
 });
 $("manage").addEventListener("click", async () => {
+  if ($("manage").disabled) return;
   try {
     const id = model.session.id;
     const metadata = await api(`/sessions/${id}/metadata`);
@@ -1123,6 +1128,7 @@ $("manage").addEventListener("click", async () => {
 });
 $("manage-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if ($("manage-save").disabled) return;
   const original = model.metadata;
   const patch = {};
   if ($("session-title").value.trim() !== original.title) patch.title = $("session-title").value.trim();

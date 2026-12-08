@@ -422,7 +422,7 @@ impl ConduitApp {
                 command,
             } => {
                 if !active || !self.remote_writable() || !host.can_apply(&device, &operation) {
-                    host.complete(&operation, Err(Fault::unavailable()));
+                    host.fail_queued(&operation, Fault::unavailable());
                     return;
                 }
                 match self.remote_write(host, &operation, command, cx) {

@@ -3899,7 +3899,15 @@
     "qr_hint": "Scan with your phone camera to open pairing. Valid for %{seconds} more seconds; one use only. Your phone must be able to reach this host.",
     "qr_refresh_hint": "Copy and QR use the same link. Refresh immediately invalidates the previous QR code and copied link.",
     "qr_failed": "Could not generate a QR code for this address. Use Copy pairing link.",
-    "qr_unavailable": "This pairing code is no longer valid. Show a new QR code."
+    "qr_unavailable": "This pairing code is no longer valid. Show a new QR code.",
+    "device_control": "Can control",
+    "device_read_only": "Read only",
+    "device_make_read_only": "Make read only",
+    "device_allow_control": "Allow control",
+    "device_read_only_hint": "This device has read-only access to history and live replies. Allow control on the host computer to make changes.",
+    "device_read_only_set": "This device is now read only. Queued commands were rejected; tasks already started keep running.",
+    "device_control_set": "Control is allowed for this device. Previous rejected commands will not run again.",
+    "device_permission_failed": "Could not save the device permission. Remote control has stopped. Check the access file before enabling it again."
   },
   "subagents.open": "Open child conversation: %{title}",
   "subagents.back": "Back to main conversation",

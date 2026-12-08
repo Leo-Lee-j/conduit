@@ -6,6 +6,7 @@ pub(crate) struct PairedDevice {
     pub id: Arc<str>,
     pub name: String,
     pub native: bool,
+    pub control: bool,
 }
 
 impl Host {
@@ -23,6 +24,7 @@ impl Host {
                 id: device.id.clone(),
                 name: device.name.clone(),
                 native: device.kind == DeviceKind::Native,
+                control: device.control,
             })
             .collect()
     }

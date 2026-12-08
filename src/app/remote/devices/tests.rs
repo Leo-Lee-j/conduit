@@ -102,3 +102,48 @@ fn host_device_panel_refreshes_and_revokes_only_clicked_pairing(cx: &mut TestApp
     click(cx, "remote-stop");
     assert!(!host.active());
 }
+
+#[gpui_kit::test]
+fn host_device_permission_clicks_isolate_devices_and_reject_stale_actions(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-device-permissions");
+    let host = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = true;
+            app.remote_start("", cx).unwrap();
+            app.input
+                .update(cx, |input, cx| input.set_value("local draft", window, cx));
+            app.remote_setup_dialog(window, cx);
+            app.remote.server.as_ref().unwrap().host.clone()
+        })
+    });
+    let first = pair(&host, false);
+    std::thread::sleep(Duration::from_millis(410));
+    let second = pair(&host, true);
+    cx.simulate_resize(size(px(850.), px(500.)));
+    cx.update(|_, cx| app.update(cx, |app, cx| app.poll_remote_devices(cx)));
+    draw(cx);
+    let selector: &'static str = Box::leak(format!("remote-permission-{second}").into_boxed_str());
+    let bounds = cx.debug_bounds(selector).unwrap();
+    assert!(
+        bounds.left() >= px(0.) && bounds.right() <= px(850.) && bounds.bottom() <= px(500.),
+        "{bounds:?}"
+    );
+    click(cx, selector);
+    assert_eq!(host.device_control(&first), Some(true));
+    assert_eq!(host.device_control(&second), Some(false));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_remote_device_control("old-epoch", &second, false, cx);
+            app.set_remote_device_control(host.epoch(), &second, true, cx);
+            assert_eq!(host.device_control(&second), Some(false));
+            assert_eq!(app.input.read(cx).value().as_str(), "local draft");
+            assert_eq!(app.selected_session, Some(1));
+        })
+    });
+    click(cx, selector);
+    assert_eq!(host.device_control(&second), Some(true));
+    assert_eq!(host.paired_devices().len(), 2);
+    click(cx, "remote-stop");
+}

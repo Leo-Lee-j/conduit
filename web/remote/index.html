@@ -82,7 +82,7 @@
       <p class="muted">会话归属当前工作空间，并继承该空间的默认设置。</p>
       <label for="engine">引擎</label>
       <select id="engine" required></select>
-      <div class="dialog-actions"><button type="button" data-close>返回</button><button class="primary">新建</button></div>
+      <div class="dialog-actions"><button type="button" data-close>返回</button><button id="create-save" class="primary">新建</button></div>
     </form>
   </dialog>
   <dialog id="manage-dialog" class="sheet">
@@ -94,7 +94,7 @@
         <label class="check"><span>置顶</span><input type="checkbox" id="pinned" role="switch"></label>
         <label class="check"><span>归档<small>归档后需取消归档才能发送</small></span><input type="checkbox" id="archived" role="switch"></label>
       </div>
-      <div class="dialog-actions"><button type="button" data-close>返回</button><button class="primary">保存</button></div>
+      <div class="dialog-actions"><button type="button" data-close>返回</button><button id="manage-save" class="primary">保存</button></div>
     </form>
   </dialog>
   <dialog id="model-dialog" class="sheet">

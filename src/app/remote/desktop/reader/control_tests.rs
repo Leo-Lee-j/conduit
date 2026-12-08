@@ -128,3 +128,41 @@ fn remote_controls_block_stale_state_and_questions_reset_when_run_changes(cx: &m
         });
     });
 }
+
+#[gpui_kit::test]
+fn read_only_remote_controls_preserve_drafts_and_questions_until_control_restored(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (_, cx, _) = fixture(cx, "remote-permission-controls");
+    cx.update(|window, cx| {
+        let view = cx.new(|cx| RemoteReader::new(saved(), "42".into(), window, cx));
+        view.update(cx, |reader, cx| {
+            ready(reader);
+            reader.input.update(cx, |input, cx| input.set_value("keep draft", window, cx));
+            assert!(reader.can_send(cx));
+            reader.system["writable"] = false.into();
+            reader.system["device_permissions"] = json!({"read":true,"control":false});
+            assert!(!reader.can_send(cx));
+            reader.begin(Action::Send("keep draft".into()), cx);
+            assert!(reader.pending.is_none());
+            reader.session.as_mut().unwrap()["state"] = "waiting_input".into();
+            reader.approval = Some(json!({"id":"ticket", "kind":"question", "supported":true,"submitted":false,
+                "questions":[{"id":"q", "question":"Answer", "options":[], "custom":true,"multiple":false}]}));
+            reader.sync_form(window, cx);
+            reader.form.as_mut().unwrap().questions[0].custom.update(cx, |input, cx| input.set_value("keep answer", window, cx));
+            assert!(!reader.can_cancel()); assert!(!reader.can_approve());
+            reader.begin(Action::Cancel, cx); reader.begin(Action::Decide(false), cx);
+            reader.begin(Action::Answer(reader.answers(cx).unwrap()), cx);
+            assert!(reader.pending.is_none());
+            assert_eq!(reader.answers(cx).unwrap()["q"], ["keep answer"]);
+            assert_eq!(reader.input.read(cx).value().as_str(), "keep draft");
+            reader.system["writable"] = true.into();
+            reader.system["device_permissions"]["control"] = true.into();
+            assert!(reader.can_cancel()); assert!(reader.can_approve());
+            assert!(reader.pending.is_none(), "restoring control must not submit a retained draft");
+            reader.session.as_mut().unwrap()["state"] = "idle".into();
+            assert!(reader.can_send(cx));
+        });
+    });
+}

@@ -22,6 +22,14 @@ fn creation_is_workspace_scoped_and_pending_request_survives_closing(cx: &mut Te
                 "engines":[{"id":"codex"}],"session_management":{"version":1}});
             view.fresh = Some(Instant::now()); view.engine = Some("codex".into());
             assert!(view.can_create());
+            view.system["writable"] = false.into();
+            view.system["device_permissions"] = json!({"read":true,"control":false});
+            assert!(!view.can_create());
+            view.create(&json!("epoch"), "codex", cx);
+            assert!(view.pending.is_none());
+            assert_eq!(view.engine.as_deref(), Some("codex"));
+            view.system["writable"] = true.into();
+            view.system["device_permissions"]["control"] = true.into();
             view.last_render = Instant::now() - Duration::from_secs(3);
             view.tick(cx);
             assert!(view.open && view.fresh.is_some(), "normal idle frames must not close the manager before its refresh");

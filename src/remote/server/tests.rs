@@ -4,6 +4,7 @@ mod diffs;
 mod native_commands;
 mod native_models;
 mod pairing;
+mod permissions;
 mod session_management;
 
 struct Fixture {

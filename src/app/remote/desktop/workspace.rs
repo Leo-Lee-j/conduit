@@ -362,6 +362,17 @@ impl Render for WorkspaceView {
             .min_w_0()
             .h((window.viewport_size().height - px(200.)).clamp(px(160.), px(600.)))
             .child(div().text_xs().child(text("create_help")))
+            .when(
+                self.system["device_permissions"]["control"] == false,
+                |body| {
+                    body.child(
+                        div()
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(conduit::i18n::text("remote.device_read_only_hint")),
+                    )
+                },
+            )
             .child(choices)
             .child(
                 h_flex()

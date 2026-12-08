@@ -76,6 +76,8 @@ fn shown_link(app: &Entity<ConduitApp>, cx: &mut VisualTestContext) -> String {
 #[gpui_kit::test]
 fn pairing_qr_clicks_share_refresh_hide_consume_and_reject_stale_hosts(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
+    let countdown = conduit::i18n::format("remote.qr_hint", &[("seconds", "287".into())]);
+    assert!(countdown.contains("287") && !countdown.contains("{seconds}"));
     let (app, cx, _) = fixture(cx, "remote-pairing-qr");
     let host = cx.update(|window, cx| {
         app.update(cx, |app, cx| {

@@ -3899,7 +3899,15 @@
     "qr_hint": "用手机相机扫码打开配对页面。剩余 %{seconds} 秒，仅可使用一次；手机需能访问此主机。",
     "qr_refresh_hint": "复制链接与二维码共用同一配对码。刷新后，旧二维码和已复制的旧链接立即失效。",
     "qr_failed": "无法为此地址生成二维码，请使用「复制配对链接」。",
-    "qr_unavailable": "此配对码已失效，请重新显示二维码。"
+    "qr_unavailable": "此配对码已失效，请重新显示二维码。",
+    "device_control": "可控制",
+    "device_read_only": "只读",
+    "device_make_read_only": "设为只读",
+    "device_allow_control": "允许控制",
+    "device_read_only_hint": "此设备为只读，可查看历史和实时回复。请在被控电脑允许控制后再操作。",
+    "device_read_only_set": "此设备已设为只读。尚未执行的命令已拒绝，已开始的任务会继续运行。",
+    "device_control_set": "已允许此设备控制。此前被拒绝的命令不会重新执行。",
+    "device_permission_failed": "无法保存设备权限，远控已停止。请检查授权文件后再重新开启。"
   },
   "subagents.open": "打开子会话：%{title}",
   "subagents.back": "返回主会话",

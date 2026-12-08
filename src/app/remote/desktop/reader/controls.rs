@@ -356,6 +356,19 @@ impl RemoteReader {
         let mut controls = v_flex()
             .gap_2()
             .flex_shrink_0()
+            .when(
+                self.system["device_permissions"]["control"] == false,
+                |body| {
+                    body.child(
+                        div()
+                            .id("remote-read-only")
+                            .debug_selector(|| "remote-read-only".into())
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(conduit::i18n::text("remote.device_read_only_hint")),
+                    )
+                },
+            )
             .child(
                 Textarea::new(&self.input)
                     .aria_label(text("draft"))
@@ -366,6 +379,7 @@ impl RemoteReader {
                     .gap_2()
                     .child(
                         Button::new("remote-send")
+                            .debug_selector(|| "remote-send".into())
                             .primary()
                             .label(text("send"))
                             .disabled(!self.can_send(cx))
@@ -384,6 +398,7 @@ impl RemoteReader {
                     )
                     .child(
                         Button::new("remote-stop")
+                            .debug_selector(|| "remote-stop".into())
                             .label(text("stop"))
                             .disabled(!self.can_cancel())
                             .on_click(cx.listener(move |reader, _, _, cx| {

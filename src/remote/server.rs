@@ -41,6 +41,7 @@ mod devices;
 pub(crate) use devices::PairedDevice;
 mod pairing;
 pub(crate) use pairing::PairingLink;
+mod permissions;
 
 struct Shared {
     origin: String,
@@ -93,6 +94,7 @@ struct Device {
     csrf: String,
     name: String,
     expires: u64,
+    control: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,7 @@ impl DeviceKind {
 }
 
 struct Operation {
+    device: Arc<str>,
     fingerprint: [u8; 32],
     expires: u64,
     created: u64,
@@ -340,14 +343,12 @@ impl Host {
     pub(crate) fn can_apply(&self, device: &str, operation: &str) -> bool {
         let identity = self.identity();
         self.active()
-            && identity
-                .devices
-                .iter()
-                .any(|current| current.id.as_ref() == device && current.expires > now())
-            && identity
-                .operations
-                .get(operation)
-                .is_some_and(|op| op.expires > now() && op.state == "queued")
+            && identity.devices.iter().any(|current| {
+                current.id.as_ref() == device && current.expires > now() && current.control
+            })
+            && identity.operations.get(operation).is_some_and(|op| {
+                op.device.as_ref() == device && op.expires > now() && op.state == "queued"
+            })
     }
 
     pub(crate) fn saving(&self, id: &str, result: Value) {
@@ -398,6 +399,7 @@ fn saved_device(device: &Device) -> super::access::SavedDevice {
         cookie_hash: URL_SAFE_NO_PAD.encode(device.cookie_hash),
         name: device.name.clone(),
         last_seen: device.expires.saturating_sub(DEVICE_LIFETIME),
+        control: device.control,
     }
 }
 
@@ -428,6 +430,7 @@ fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Vec<Device>>
                 csrf: secret().ok()?,
                 name: saved.name,
                 expires,
+                control: saved.control,
             }))
         })
         .collect()
@@ -747,6 +750,7 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
         csrf: secret().map_err(|_| Fault::unavailable())?,
         name: name.into(),
         expires: now() + DEVICE_LIFETIME,
+        control: true,
     };
     let previous = identity.devices.len();
     identity.devices.push(device.clone());
@@ -804,6 +808,7 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response
 
 async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
+    let system = matches!(&query, Read::System);
     let (reply, receive) = oneshot::channel();
     host.0
         .requests
@@ -813,12 +818,14 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
             reply,
         })
         .map_err(|_| Fault::unavailable())?;
-    let value = tokio::time::timeout(Duration::from_secs(4), receive)
+    let mut value = tokio::time::timeout(Duration::from_secs(4), receive)
         .await
         .map_err(|_| Fault::unavailable())?
         .map_err(|_| Fault::unavailable())??;
-    if !host.authorized(&device.id) {
-        return Err(unauthorized());
+    let control = host.device_control(&device.id).ok_or_else(unauthorized)?;
+    if system {
+        value["writable"] = json!(control && value["writable"] == true);
+        value["device_permissions"] = json!({"read": true, "control": control});
     }
     let etag = value
         .get("version")
@@ -1002,6 +1009,13 @@ fn submit(
     {
         return Err(unauthorized());
     }
+    if !identity
+        .devices
+        .iter()
+        .any(|current| current.id == device.id && current.control)
+    {
+        return Err(permissions::read_only());
+    }
     identity.operations.retain(|_, op| {
         op.expires.saturating_add(REQUEST_LIFETIME) >= current
             || !matches!(op.state, "succeeded" | "failed")
@@ -1027,6 +1041,7 @@ fn submit(
         identity.operations.insert(
             scoped.clone(),
             Operation {
+                device: device.id.clone(),
                 fingerprint,
                 expires,
                 created: current,

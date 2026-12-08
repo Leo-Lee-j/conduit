@@ -21,6 +21,13 @@ HELPER = "remote::tailscale::tests::command_test_child"
 # These are coverage gates, not the complete selection. Every discovered test in
 # app::remote and remote runs, so newly added cases are picked up automatically.
 REQUIRED = {
+    "device_permissions": [
+        "remote::access::tests::legacy_grants_migrate_but_missing_or_invalid_current_permissions_are_rejected",
+        "remote::server::tests::permissions::device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_commands",
+        "remote::server::tests::permissions::device_permissions_persist_and_failed_save_stops_access",
+        "app::remote::devices::tests::host_device_permission_clicks_isolate_devices_and_reject_stale_actions",
+        "app::remote::desktop::reader::controls::tests::read_only_remote_controls_preserve_drafts_and_questions_until_control_restored",
+    ],
     "pairing_qr": [
         "remote::server::tests::pairing::pairing_links_share_deadline_refresh_invalidates_and_success_consumes",
         "remote::server::tests::pairing::pairing_expiry_never_renews_by_observation_or_accepts_an_expired_code",

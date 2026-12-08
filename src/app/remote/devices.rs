@@ -5,6 +5,44 @@ pub(super) fn count_text(count: usize) -> String {
 }
 
 impl ConduitApp {
+    fn set_remote_device_control(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        expected: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active() && host.epoch() == epoch)
+            .cloned()
+        else {
+            return;
+        };
+        match host.set_device_control(id, expected, !expected) {
+            Ok(true) => {
+                self.remote.error = Some(self.remote_settings_text(if expected {
+                    "device_read_only_set"
+                } else {
+                    "device_control_set"
+                }))
+            }
+            Ok(false) => return,
+            Err(error) => {
+                self.remote.stop();
+                self.remote.error = Some(format!(
+                    "{} {error}",
+                    self.remote_settings_text("device_permission_failed")
+                ));
+            }
+        }
+        self.poll_remote_devices(cx);
+        cx.notify();
+    }
+
     pub(super) fn poll_remote_devices(&mut self, cx: &mut Context<Self>) {
         let current = self
             .remote
@@ -79,14 +117,23 @@ impl ConduitApp {
                         let view = view.clone();
                         let epoch = epoch.clone();
                         let selector = format!("remote-revoke-{}", device.id);
+                        let permission_selector = format!("remote-permission-{}", device.id);
+                        let permission_view = view.clone();
+                        let permission_epoch = epoch.clone();
+                        let permission_id = device.id.clone();
                         let detail = format!(
-                            "{} · {}",
+                            "{} · {} · {}",
                             self.remote_settings_text(if device.native {
                                 "device_native"
                             } else {
                                 "device_browser"
                             }),
-                            device.id.chars().take(8).collect::<String>()
+                            device.id.chars().take(8).collect::<String>(),
+                            self.remote_settings_text(if device.control {
+                                "device_control"
+                            } else {
+                                "device_read_only"
+                            })
                         );
                         h_flex()
                             .flex_shrink_0()
@@ -103,6 +150,26 @@ impl ConduitApp {
                                             .text_color(rgb(palette().muted))
                                             .child(detail),
                                     ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(permission_selector.clone()))
+                                    .debug_selector(move || permission_selector.clone())
+                                    .small()
+                                    .label(self.remote_settings_text(if device.control {
+                                        "device_make_read_only"
+                                    } else {
+                                        "device_allow_control"
+                                    }))
+                                    .on_click(move |_, _, cx| {
+                                        permission_view.update(cx, |app, cx| {
+                                            app.set_remote_device_control(
+                                                &permission_epoch,
+                                                &permission_id,
+                                                device.control,
+                                                cx,
+                                            )
+                                        })
+                                    }),
                             )
                             .child(
                                 Button::new(SharedString::from(selector.clone()))
