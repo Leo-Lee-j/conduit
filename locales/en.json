@@ -1311,7 +1311,7 @@
   "settings.general.group_tabs_description": "Keep tabs from the same workspace together in the document tab bar",
   "settings.general.collapse_reasoning": "Collapse thinking by default",
   "settings.general.show_tool_calls": "Show tool call records",
-  "settings.general.show_tool_calls_description": "Show tool calls and file edit cards in chats. Pending approvals, questions and failures stay visible. This only changes display; records and execution are unchanged.",
+  "settings.general.show_tool_calls_description": "Show tool call records in chats. Turning this off also hides failed calls; pending approvals, questions and file edit cards without failures stay visible. This only changes display; records and execution are unchanged.",
   "settings.general.show_reasoning": "Show thinking information",
   "settings.general.show_reasoning_description": "Show published thinking summaries and content in chats. This only changes display; records and model reasoning settings are unchanged.",
   "settings.general.collapse_reasoning_description": "Show only the heading and preview when enabled, or expand the content when disabled. Click any thinking heading to toggle it; manual choices are preserved.",

@@ -1311,7 +1311,7 @@
   "settings.general.group_tabs_description": "在文档标签栏中将同一工作区的标签页放在一起",
   "settings.general.collapse_reasoning": "默认折叠思考过程",
   "settings.general.show_tool_calls": "显示工具调用记录",
-  "settings.general.show_tool_calls_description": "在聊天中显示工具调用与文件编辑卡片。待处理审批、交互问答和失败提示始终保留。仅影响显示，不改变记录与执行。",
+  "settings.general.show_tool_calls_description": "在聊天中显示工具调用记录。关闭后也会隐藏失败调用；待处理审批、交互问答和未失败的文件编辑卡片仍会显示。仅影响显示，不改变记录与执行。",
   "settings.general.show_reasoning": "显示思考信息",
   "settings.general.show_reasoning_description": "在聊天中显示引擎公开的思考摘要与正文。仅影响显示，不改变记录与模型推理设置。",
   "settings.general.collapse_reasoning_description": "开启后仅显示思考标题和摘要，关闭后展开内容。可点击每条思考的标题单独切换，已手动切换的状态不受影响。",
