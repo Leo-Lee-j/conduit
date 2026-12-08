@@ -202,6 +202,12 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
             let done = app.remote_read(&host, Read::Session(2), cx).unwrap();
             assert_eq!(done["state"], "idle");
             assert!(done["run_id"].is_null());
+            let system = app.remote_read(&host, Read::System, cx).unwrap();
+            let completion = &system["notifications"]["items"][0];
+            assert_eq!(completion["session"], "2");
+            assert_eq!(completion["run"], live["run_id"]);
+            assert_eq!(completion["outcome"], "completed");
+            assert_eq!(completion["created_at"], done["created_at"]);
         })
     });
     host.stop();

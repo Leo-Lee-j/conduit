@@ -954,7 +954,12 @@ impl ConduitApp {
         self.dismiss_read_toasts(window, cx);
         self.refresh_notifications(cx);
     }
-    fn open_notification(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_notification(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.closing {
             return;
         }
@@ -965,7 +970,19 @@ impl ConduitApp {
             .and_then(|record| record.target.clone());
         self.read_notification(id, window, cx);
         self.notifications.target_error = None;
+        let remote_target = matches!(&target, Some(Target::RemoteSession { .. }));
         let valid = match target {
+            Some(target @ Target::RemoteSession { .. }) => {
+                #[cfg(feature = "remote")]
+                {
+                    self.open_remote_notification(&target, window, cx)
+                }
+                #[cfg(not(feature = "remote"))]
+                {
+                    let _ = target;
+                    false
+                }
+            }
             Some(target @ Target::Session { session, .. }) => {
                 let index = self.notification_session_index(&target);
                 if let Some(index) = index {
@@ -1020,7 +1037,12 @@ impl ConduitApp {
         if !valid {
             self.notifications.target_error = Some((
                 id,
-                conduit::i18n::text_static("notifications.target_no_longer_exists").into(),
+                conduit::i18n::text_static(if remote_target {
+                    "remote_desktop.notice_unavailable"
+                } else {
+                    "notifications.target_no_longer_exists"
+                })
+                .into(),
             ));
             self.open_right_view(&ViewId::new(builtins::NOTIFICATIONS).unwrap(), window, cx);
         }

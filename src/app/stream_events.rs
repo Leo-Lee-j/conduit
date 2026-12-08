@@ -401,6 +401,19 @@ impl ConduitApp {
                         );
                     }
                     let finished_run = self.session_control.runs.remove(&id);
+                    #[cfg(feature = "remote")]
+                    if let Some(run) = &finished_run
+                        && matches!(run.intent, crate::commands::RequestIntent::Message)
+                        && let Some(created_at) = self.session(id).map(|session| session.created_at)
+                    {
+                        self.remote.completions.record(
+                            id,
+                            created_at,
+                            &run.usage_key,
+                            error.is_some(),
+                            cancelled || run.runtime.is_cancelled(),
+                        );
+                    }
                     let fork = finished_run.as_ref().is_some_and(|run| {
                         matches!(run.intent, crate::commands::RequestIntent::Fork(_))
                     });

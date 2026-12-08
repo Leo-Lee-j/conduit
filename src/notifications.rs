@@ -21,6 +21,7 @@ pub(crate) enum Level {
 pub(crate) enum Source {
     App,
     Session,
+    Remote,
     Git,
     Update,
     Settings,
@@ -32,6 +33,7 @@ impl Source {
         match self {
             Self::App => conduit::i18n::text_static("settings.appearance.application"),
             Self::Session => conduit::i18n::text_static("notifications.session"),
+            Self::Remote => conduit::i18n::text_static("remote_desktop.remote_session"),
             Self::Git => "Git",
             Self::Update => conduit::i18n::text_static("settings.general.application_updates"),
             Self::Settings => conduit::i18n::text_static("files.settings"),
@@ -42,6 +44,12 @@ impl Source {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Target {
+    RemoteSession {
+        host: String,
+        session: String,
+        epoch: String,
+        created_at: u64,
+    },
     Session {
         workspace: PathBuf,
         session: u64,

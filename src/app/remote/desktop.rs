@@ -6,6 +6,7 @@ use crate::remote::{
     hosts::{HostId, HostProfile, HostStatus, RemoteSessionId},
 };
 use std::sync::mpsc;
+mod notifications;
 mod reader;
 
 type StoreJob = mpsc::Receiver<Result<HostStore, String>>;
@@ -20,6 +21,7 @@ pub(super) struct DesktopRemote {
     error: Option<String>,
     expanded: HashSet<String>,
     readers: HashMap<RemoteSessionId, Entity<reader::RemoteReader>>,
+    notices: remote::notices::Tracker,
 }
 
 fn text(key: &str) -> String {
@@ -119,6 +121,7 @@ impl ConduitApp {
         }
         changed |= self.remote.hosts.poll(&desktop.store.hosts);
         if changed {
+            self.poll_remote_notifications(cx);
             self.notify_remote_desktop(cx);
         }
     }
@@ -481,7 +484,7 @@ impl ConduitApp {
         body.into_any_element()
     }
 
-    fn open_remote_session(
+    pub(in crate::app) fn open_remote_session(
         &mut self,
         target: &RemoteSessionId,
         window: &mut Window,

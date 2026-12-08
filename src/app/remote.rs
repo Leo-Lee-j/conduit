@@ -19,6 +19,7 @@ mod tailscale;
 pub(super) struct RemoteUi {
     hosts: remote::hosts::RemoteHostManager,
     desktop: desktop::DesktopRemote,
+    pub(super) completions: remote::notices::CompletionLog,
     server: Option<Serving>,
     pending: Vec<PendingSave>,
     error: Option<String>,
@@ -424,6 +425,7 @@ impl ConduitApp {
                 json!({"api_version": "v1", "host_epoch": host.epoch(), "server_time": remote::now(),
                 "writable": self.remote_writable(), "scope": "all_workspaces", "desktop_pid": std::process::id(),
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
+                "notifications": self.remote.completions.snapshot(),
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
             Read::Workspaces { offset } => {
@@ -702,7 +704,16 @@ impl ConduitApp {
             .session_control
             .locate(&self.store.workspaces, id)
             .map(|(index, _)| workspace_id(host, &self.store.workspaces[index].path));
+        let pending_request = active
+            .and_then(|run| {
+                run.approvals
+                    .front()
+                    .filter(|request| !run.approvals.is_submitted(&request.id))
+                    .filter(|_| matches!(state, "waiting_input" | "waiting_approval"))
+            })
+            .map(|request| json!({"ticket": request.id}));
         json!({"id": id.to_string(), "workspace_id": workspace, "title": shortened(&session.title, 512).0,
+            "created_at": session.created_at, "pending_request": pending_request,
             "version": version(host, id, self.session_control.revision(id)), "engine": engine_id(session.provider),
             "archived": session.archived, "pinned": session.pinned, "state": state,
             "runtime_source": if active.is_none() && state != "busy" && self.remote_external_state(session).is_some() {"native_history"} else {"desktop"},
@@ -1631,6 +1642,9 @@ mod tests {
                     kind: ApprovalKind::QoderUserInput,
                 });
                 let visible = app.remote_read(&host, Read::Approvals(1), cx).unwrap();
+                let summary = app.remote_read(&host, Read::Session(1), cx).unwrap();
+                assert_eq!(summary["state"], "waiting_input");
+                assert_eq!(summary["pending_request"], serde_json::json!({"ticket":"question-1"}));
                 assert_eq!(visible["items"][0]["id"], "question-1");
                 assert_eq!(visible["items"][0]["questions"][0]["options"].as_array().unwrap().len(), 2);
                 let invalid = app.remote_write(
@@ -1662,6 +1676,7 @@ mod tests {
                     cx,
                 ).unwrap();
                 assert!(app.session_control.runs[&1].approvals.is_submitted("question-1"));
+                assert!(app.remote_read(&host, Read::Session(1), cx).unwrap()["pending_request"].is_null());
                 assert!(!app.session_control.runs[&1].runtime.is_cancelled());
                 let (answered_ticket, answers) = take_answer().unwrap();
                 assert_eq!(answered_ticket, "question-1");

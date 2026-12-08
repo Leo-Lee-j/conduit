@@ -4,6 +4,7 @@ pub(crate) mod activity;
 pub(crate) mod client;
 pub(crate) mod host_store;
 pub(crate) mod hosts;
+pub(crate) mod notices;
 mod server;
 pub(crate) mod tailscale;
 
