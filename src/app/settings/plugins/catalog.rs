@@ -9,19 +9,11 @@ impl ConduitApp {
         let discover = self.plugins.packages.catalog.discover;
         let installed_view = view.clone();
         let discovery_view = view.clone();
-        let toolbar = h_flex()
-            .px(px(settings_content_inset()))
-            .py_2()
-            .w_full()
-            .flex_wrap()
-            .gap_1()
+        let tabs = super::super::management::management_mode_tabs("plugin-mode-tabs", discover)
             .child(
-                resource_button("plugins-installed-tab")
+                Tab::new()
                     .debug_selector(|| "plugins-installed-tab".into())
-                    .small()
-                    .ghost()
                     .label(text("installed_tab"))
-                    .selected(!discover)
                     .on_click(move |_, _, cx| {
                         installed_view.update(cx, |app, cx| {
                             app.plugins.packages.catalog.discover = false;
@@ -30,16 +22,20 @@ impl ConduitApp {
                     }),
             )
             .child(
-                resource_button("plugins-discover-tab")
+                Tab::new()
                     .debug_selector(|| "plugins-discover-tab".into())
-                    .small()
-                    .ghost()
                     .label(text("discover_tab"))
-                    .selected(discover)
                     .on_click(move |_, window, cx| {
                         discovery_view.update(cx, |app, cx| app.show_plugin_discovery(window, cx));
                     }),
-            )
+            );
+        let toolbar = h_flex()
+            .px(settings_content_inset())
+            .py_2()
+            .w_full()
+            .flex_wrap()
+            .gap_2()
+            .child(tabs)
             .child(caption(text("application_scope")));
         SettingsContent::new(if discover {
             self.settings_plugin_catalog(view)
@@ -73,7 +69,7 @@ impl ConduitApp {
                     }),
             );
         }
-        let mut list = settings_scroll_area("plugin-catalog-list")
+        let mut list = management_body("plugin-catalog-list")
             .child(
                 h_flex()
                     .w_full()

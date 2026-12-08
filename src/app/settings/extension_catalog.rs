@@ -210,11 +210,7 @@ impl ConduitApp {
         let discover = self.extensions_ui.discovery[index].discover;
         let installed_view = view.clone();
         let discover_view = view.clone();
-        let tabs = TabBar::new("extension-mode-tabs")
-            .small()
-            .segmented()
-            .selected_index(usize::from(discover))
-            .flex_shrink_0()
+        let tabs = super::management::management_mode_tabs("extension-mode-tabs", discover)
             .child(
                 Tab::new()
                     .debug_selector(|| "extensions-installed-tab".into())
@@ -483,7 +479,7 @@ impl ConduitApp {
             .collect();
         let mut body = v_flex().size_full().min_w_0().min_h_0().child(
             v_flex()
-                .px(px(settings_content_inset()))
+                .px(settings_content_inset())
                 .pt_3()
                 .gap_2()
                 .flex_shrink_0()

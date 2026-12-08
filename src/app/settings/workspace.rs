@@ -14,11 +14,7 @@ impl ConduitApp {
             let margin = if viewport.width < px(700.) { 12. } else { 24. };
             let app = view.read(cx);
             let scale = (app.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-            let (max_width, max_height) = if app.settings_ui.expanded {
-                (1360., 900.)
-            } else {
-                (1000., 680.)
-            };
+            let (max_width, max_height) = (1120., 760.);
             let width = (f32::from(viewport.width) - margin * 2.).clamp(0., max_width * scale);
             let height = (f32::from(viewport.height) - margin * 2.).clamp(0., max_height * scale);
             if initial_focus.replace(false) {
@@ -72,13 +68,6 @@ impl ConduitApp {
                     content.size_full().min_h_0().p_0().children(workspace.ok())
                 })
         });
-    }
-
-    pub(super) fn toggle_settings_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_ui.expanded = !self.settings_ui.expanded;
-        // Refresh the retained dialog's bounds; keep its focus tree and drafts.
-        cx.notify();
-        window.refresh();
     }
 
     pub(in crate::app) fn render_settings_workspace(
@@ -169,7 +158,7 @@ impl ConduitApp {
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
-                    .px_4()
+                    .px(settings_content_inset())
                     .py_3()
                     .gap_3()
                     .border_b_1()
@@ -198,29 +187,6 @@ impl ConduitApp {
                                 ))
                                 .cleanable(true),
                         ),
-                    )
-                    .child(
-                        Button::new("settings-toggle-expanded")
-                            .debug_selector(|| "settings-toggle-expanded".into())
-                            .settings_control()
-                            .ghost()
-                            .flex_shrink_0()
-                            .selected(self.settings_ui.expanded)
-                            .label(conduit::i18n::text_static(if self.settings_ui.expanded {
-                                "settings.workspace.restore_size"
-                            } else {
-                                "settings.workspace.expand"
-                            }))
-                            .accessibility_label(conduit::i18n::text_static(
-                                if self.settings_ui.expanded {
-                                    "settings.workspace.restore_size"
-                                } else {
-                                    "settings.workspace.expand"
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_settings_expanded(window, cx);
-                            })),
                     )
                     .child(
                         Button::new("settings-close")
@@ -278,7 +244,7 @@ impl ConduitApp {
                     div()
                         .id("settings-category-bar")
                         .debug_selector(|| "settings-category-bar".into())
-                        .px_4()
+                        .px(settings_content_inset())
                         .py_2()
                         .border_b_1()
                         .border_color(rgb(palette().border))
@@ -294,7 +260,7 @@ impl ConduitApp {
                         .w_full()
                         .min_w_0()
                         .flex_shrink_0()
-                        .px_4()
+                        .px(settings_content_inset())
                         .pt_4()
                         .pb_3()
                         .gap_1()
@@ -305,6 +271,8 @@ impl ConduitApp {
                                 .font_semibold()
                                 .child(if searching {
                                     conduit::i18n::text_static("settings.workspace.search_results")
+                                } else if route == SettingsRoute::Services {
+                                    conduit::i18n::text_static("settings.connections.manage_title")
                                 } else {
                                     conduit::i18n::source(title)
                                 }),
@@ -405,7 +373,7 @@ impl ConduitApp {
             .debug_selector(|| "settings-workspace-footer".into())
             .flex_shrink_0()
             .min_h(px(32.))
-            .px_4()
+            .px(settings_content_inset())
             .py_1()
             .gap_2()
             .flex_wrap()

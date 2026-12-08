@@ -66,9 +66,9 @@ fn settings_page(title: &'static str, icon: FullIconName) -> SettingPage {
 }
 
 /// Horizontal inset for content rendered directly in the settings workspace.
-/// This matches the inset used by the shared `SettingPage` component.
-pub(super) fn settings_content_inset() -> f32 {
-    16.
+/// Scales with the UI font, matching the shared `SettingPage` component.
+pub(super) fn settings_content_inset() -> Rems {
+    ui_text_size(16.)
 }
 
 /// Wider windows add breathing room, not larger forms or controls.
@@ -76,8 +76,8 @@ pub(super) const SETTINGS_CONTENT_MAX_WIDTH: f32 = 1120.;
 
 fn settings_actions_style() -> StyleRefinement {
     StyleRefinement::default()
-        .px(px(settings_content_inset()))
-        .py(px(8.))
+        .px(settings_content_inset())
+        .py_2()
         .border_0()
         .flex_shrink_0()
         .bg(chrome_background(palette().canvas))
@@ -152,7 +152,8 @@ fn settings_scroll_area(id: &'static str) -> Stateful<Div> {
         .min_h_0()
         .min_w_0()
         .overflow_y_scroll()
-        .p_4()
+        .py_4()
+        .px(settings_content_inset())
         .gap_3()
 }
 
@@ -670,9 +671,17 @@ impl ConduitApp {
         self.settings_ui
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        // Root restores the trigger when it survives. A startup opening may
-        // have no trigger, so keep workbench shortcuts reachable in that case.
-        if window.focused(cx).is_none() || self.settings_ui.focus.contains_focused(window, cx) {
+        // Keep Root's restored focus when it still belongs to the visible host.
+        // Home and the compact artwork pane have no mounted composer/sidebar.
+        if self.design_ui.mode != design_mode::WorkMode::Coding {
+            if let Some(focus) = &self.design_ui.lifecycle_focus
+                && !focus.contains_focused(window, cx)
+            {
+                focus.focus(window, cx);
+            }
+        } else if window.focused(cx).is_none()
+            || self.settings_ui.focus.contains_focused(window, cx)
+        {
             if self.selected_workspace.is_some() || self.selected_session.is_some() {
                 self.input.read(cx).focus_handle(cx).focus(window, cx);
             } else {

@@ -3,9 +3,50 @@
 use super::*;
 use gpui_kit::component::switch::Switch;
 
+/// Keep the label beside the control so a short preference never spans the pane.
+fn preference_toggle(
+    id: &'static str,
+    label: &'static str,
+    hint: Option<&'static str>,
+    disabled: bool,
+    view: Entity<ConduitApp>,
+    get: fn(&ConduitApp) -> bool,
+    set: fn(&mut ConduitApp, bool, &mut Context<ConduitApp>),
+) -> SettingItem {
+    SettingItem::render(move |_, _, cx| {
+        let checked = get(view.read(cx));
+        let view = view.clone();
+        Switch::new(id)
+            .small()
+            .label(conduit::i18n::text_static(label))
+            .accessibility_label(conduit::i18n::text_static(label))
+            .checked(checked)
+            .disabled(disabled)
+            .when_some(hint, |control, hint| {
+                control.tooltip(conduit::i18n::text_static(hint))
+            })
+            .on_click(move |value, _, cx| {
+                view.update(cx, |app, cx| {
+                    if !app.writable || app.closing {
+                        return;
+                    }
+                    set(app, *value, cx);
+                });
+            })
+    })
+}
+
+fn preference_section(title: &'static str) -> SettingGroup {
+    settings_section(conduit::i18n::text_static(title))
+        .w_full()
+        .max_w(ui_text_size(640.))
+        .gap_3()
+        .content_style(&settings_group_style().p_4().gap_3().font_normal())
+}
+
 impl ConduitApp {
-    /// Stable route 10 groups: defaults, permission, chat display, automatic naming.
-    /// The page toolbar selects the defaults engine; permission and display are global.
+    /// Keep legacy group indices for search and deep links. The full preferences
+    /// page omits connection defaults, which are configured in CLI settings.
     pub(in crate::app) fn settings_conversation_page(
         &self,
         disabled: bool,
@@ -16,58 +57,130 @@ impl ConduitApp {
             .page
             .title(conduit::i18n::text_static("settings.sessions.title"))
             .icon(FullIconName::MessageSquare);
+        let naming = self
+            .settings_automatic_naming_items(disabled, view.clone())
+            .into_iter()
+            .chain(self.settings_naming_model_items(disabled, view.clone()))
+            .collect();
+        let cleanup = self.settings_empty_session_cleanup_items(disabled, view.clone());
+        let archive = self.settings_auto_archive_items(disabled, view.clone());
+        if self.settings_ui.group.is_none() {
+            page.groups.clear();
+            return page.groups([
+                self.settings_conversation_display_group(disabled, view.clone()),
+                self.settings_conversation_permission_group(disabled, view.clone()),
+                SettingGroup::new()
+                    .variant(GroupBoxVariant::Normal)
+                    .w_full()
+                    .max_w(ui_text_size(640.))
+                    .content_style(&settings_group_style().p_3().gap_0().font_normal())
+                    .items([
+                        self.settings_preferences_disclosure(
+                            0,
+                            "preferences-naming",
+                            "settings.preferences.naming",
+                            self.store.ui.auto_rename,
+                            naming,
+                            view.clone(),
+                        ),
+                        self.settings_preferences_disclosure(
+                            2,
+                            "preferences-cleanup",
+                            "settings.sessions.empty_cleanup",
+                            self.store.ui.auto_cleanup_empty_sessions,
+                            cleanup,
+                            view.clone(),
+                        ),
+                        self.settings_preferences_disclosure(
+                            1,
+                            "preferences-archive",
+                            "settings.sessions.auto_archive",
+                            self.store.ui.auto_archive.enabled,
+                            archive,
+                            view,
+                        ),
+                    ]),
+            ]);
+        }
         page.groups([
             self.settings_conversation_permission_group(disabled, view.clone()),
             self.settings_conversation_display_group(disabled, view.clone()),
-            settings_section(conduit::i18n::text_static(
-                "settings.sessions.naming_section",
-            ))
-            .items(self.settings_automatic_naming_items(disabled, view.clone()))
-            .items(self.settings_naming_model_items(disabled, view.clone())),
-            self.settings_empty_session_cleanup_group(disabled, view.clone()),
-            self.settings_auto_archive_group(disabled, view),
+            preference_section("settings.preferences.naming").items(naming),
+            preference_section("settings.sessions.empty_cleanup").items(cleanup),
+            preference_section("settings.sessions.auto_archive").items(archive),
         ])
     }
 
-    fn settings_auto_archive_group(&self, disabled: bool, view: Entity<Self>) -> SettingGroup {
-        let enabled_view = view.clone();
-        let enabled = SettingField::render(move |_, _, cx| {
-            let view = enabled_view.clone();
-            Switch::new("session-auto-archive-enabled")
-                .small()
-                .checked(view.read(cx).store.ui.auto_archive.enabled)
-                .accessibility_label(conduit::i18n::text_static(
-                    "settings.sessions.auto_archive_enabled",
-                ))
-                .disabled(disabled)
-                .on_click(move |enabled, _, cx| {
-                    view.update(cx, |app, cx| app.set_auto_archive_enabled(*enabled, cx));
-                })
-        })
-        .h(ui_text_size(28.))
-        .flex()
-        .items_center();
-        let keep_recent_view = view.clone();
-        let keep_recent = SettingField::render(move |_, _, cx| {
-            let view = keep_recent_view.clone();
-            Switch::new("session-auto-archive-keep-recent")
-                .small()
-                .checked(view.read(cx).store.ui.auto_archive.keep_recent)
-                .accessibility_label(conduit::i18n::text_static(
-                    "settings.sessions.auto_archive_keep_recent",
-                ))
-                .disabled(disabled)
-                .on_click(move |keep_recent, _, cx| {
-                    view.update(cx, |app, cx| {
-                        app.set_auto_archive_keep_recent(*keep_recent, cx)
-                    });
-                })
-        })
-        .h(ui_text_size(28.))
-        .flex()
-        .items_center();
-        let period = SettingField::render(move |_, _, cx| {
+    #[allow(clippy::too_many_arguments)]
+    fn settings_preferences_disclosure(
+        &self,
+        index: usize,
+        id: &'static str,
+        title: &'static str,
+        enabled: bool,
+        fields: Vec<SettingItem>,
+        view: Entity<Self>,
+    ) -> SettingItem {
+        let expanded = self.settings_ui.preferences_expanded[index];
+        SettingItem::render(move |options, window, cx| {
             let view = view.clone();
+            div()
+                .w_full()
+                .when(index != 0, |row| {
+                    row.border_t_1().border_color(settings_group_border())
+                })
+                .child(settings_accordion(
+                    id,
+                    h_flex()
+                        .debug_selector(move || format!("{id}-heading"))
+                        .w_full()
+                        .min_w_0()
+                        .gap_3()
+                        .child(div().flex_1().child(conduit::i18n::text_static(title)))
+                        .child(
+                            div()
+                                .text_size(ui_text_size(12.))
+                                .text_color(rgb(palette().muted))
+                                .child(conduit::i18n::text_static(if enabled {
+                                    "settings.preferences.on"
+                                } else {
+                                    "settings.preferences.off"
+                                })),
+                        ),
+                    expanded,
+                    accordion_fields(&fields, options, window, cx),
+                    move |open, _, cx| {
+                        view.update(cx, |app, cx| {
+                            app.settings_ui.preferences_expanded[index] = open;
+                            cx.notify();
+                        });
+                    },
+                ))
+        })
+    }
+
+    fn settings_auto_archive_items(&self, disabled: bool, view: Entity<Self>) -> Vec<SettingItem> {
+        let enabled = preference_toggle(
+            "session-auto-archive-enabled",
+            "settings.sessions.auto_archive_enabled",
+            Some("settings.sessions.auto_archive_description"),
+            disabled,
+            view.clone(),
+            |app| app.store.ui.auto_archive.enabled,
+            ConduitApp::set_auto_archive_enabled,
+        );
+        let keep_recent = preference_toggle(
+            "session-auto-archive-keep-recent",
+            "settings.sessions.auto_archive_keep_recent",
+            Some("settings.sessions.auto_archive_keep_recent_description"),
+            disabled || !self.store.ui.auto_archive.enabled,
+            view.clone(),
+            |app| app.store.ui.auto_archive.keep_recent,
+            ConduitApp::set_auto_archive_keep_recent,
+        );
+        let period_view = view.clone();
+        let period = SettingField::render(move |_, _, cx| {
+            let view = period_view.clone();
             let policy = &view.read(cx).store.ui.auto_archive;
             let selected = policy.after;
             settings_choice("session-auto-archive-days")
@@ -77,7 +190,7 @@ impl ConduitApp {
                 .accessibility_label(conduit::i18n::text_static(
                     "settings.sessions.auto_archive_after",
                 ))
-                .disabled(disabled)
+                .disabled(disabled || !policy.enabled)
                 .choices(move |mut menu, _, _| {
                     for after in crate::store::AutoArchiveDays::ALL {
                         let view = view.clone();
@@ -92,63 +205,40 @@ impl ConduitApp {
                     menu
                 })
         });
-        settings_section(conduit::i18n::text_static("settings.sessions.auto_archive")).items(vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.sessions.auto_archive_enabled"),
-                enabled,
-            )
-            .disabled(disabled),
+        vec![
+            enabled,
             SettingItem::new(
                 conduit::i18n::text_static("settings.sessions.auto_archive_after"),
                 period,
             )
-            .disabled(disabled),
-            SettingItem::new(
-                conduit::i18n::text_static("settings.sessions.auto_archive_keep_recent"),
-                keep_recent,
-            )
-            .description(conduit::i18n::text_static(
-                "settings.sessions.auto_archive_keep_recent_description",
-            ))
-            .disabled(disabled),
-        ])
+            .layout(gpui_kit::Axis::Vertical)
+            .disabled(disabled || !self.store.ui.auto_archive.enabled),
+            keep_recent,
+        ]
     }
 
-    fn settings_empty_session_cleanup_group(
+    fn settings_empty_session_cleanup_items(
         &self,
         disabled: bool,
         view: Entity<Self>,
-    ) -> SettingGroup {
-        let read_view = view.clone();
-        let cleanup_empty_sessions = SettingField::switch(
-            move |cx: &App| read_view.read(cx).store.ui.auto_cleanup_empty_sessions,
-            move |value, cx| {
-                view.update(cx, |this, cx| {
-                    if !this.writable || this.closing {
-                        return;
-                    }
-                    this.store.ui.auto_cleanup_empty_sessions = value;
-                    if value {
-                        this.cleanup_stale_empty_sessions(cx);
-                    }
-                    this.persist();
-                    cx.notify();
-                });
+    ) -> Vec<SettingItem> {
+        let cleanup = preference_toggle(
+            "session-cleanup-empty",
+            "settings.sessions.auto_cleanup_empty_sessions",
+            None,
+            disabled,
+            view.clone(),
+            |app| app.store.ui.auto_cleanup_empty_sessions,
+            |app, value, cx| {
+                app.store.ui.auto_cleanup_empty_sessions = value;
+                if value {
+                    app.cleanup_stale_empty_sessions(cx);
+                }
+                app.persist();
+                cx.notify();
             },
-        )
-        .h(ui_text_size(28.))
-        .flex()
-        .items_center();
-        settings_section(conduit::i18n::text_static(
-            "settings.sessions.empty_cleanup",
-        ))
-        .items(vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.sessions.auto_cleanup_empty_sessions"),
-                cleanup_empty_sessions,
-            )
-            .disabled(disabled),
-        ])
+        );
+        vec![cleanup]
     }
 
     fn settings_conversation_permission_group(
@@ -196,17 +286,24 @@ impl ConduitApp {
                     menu
                 })
         });
-        settings_section(conduit::i18n::text_static(
-            "settings.sessions.permission_section",
-        ))
-        .item(
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.default_session_permission"),
-                permission_field,
+        preference_section("settings.preferences.permissions")
+            .item(
+                SettingItem::new(
+                    conduit::i18n::text_static("settings.general.default_session_permission"),
+                    permission_field,
+                )
+                .layout(gpui_kit::Axis::Vertical)
+                .disabled(disabled),
             )
-            .disabled(disabled),
-        )
-        .footer(|_, _| conduit::i18n::text_static("settings.sessions.permission_risk"))
+            .footer(move |_, _| {
+                settings_description(conduit::i18n::text_static(
+                    if permission == PermissionLevel::FullAccess {
+                        "settings.sessions.permission_risk"
+                    } else {
+                        "settings.preferences.permissions_hint"
+                    },
+                ))
+            })
     }
 
     fn settings_conversation_display_group(
@@ -214,56 +311,59 @@ impl ConduitApp {
         disabled: bool,
         view: Entity<Self>,
     ) -> SettingGroup {
-        let show_tools = switch_field(
-            view.clone(),
-            |app| app.store.ui.show_tool_calls,
-            ConduitApp::set_tool_calls_visible,
-        );
-        let show_reasoning = switch_field(
-            view.clone(),
-            |app| app.store.ui.show_reasoning,
-            ConduitApp::set_reasoning_visible,
-        );
-        let collapse_reasoning = switch_field(
-            view.clone(),
-            |app| app.store.ui.collapse_reasoning,
-            ConduitApp::set_reasoning_collapsed,
-        );
-        let collapse_questions = switch_field(
-            view.clone(),
-            |app| app.store.ui.auto_collapse_question_history,
-            ConduitApp::set_question_history_collapsed,
-        );
-        settings_section(conduit::i18n::text_static(
-            "settings.sessions.display_section",
-        ))
-        .items(vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.show_tool_calls"),
-                show_tools,
-            )
-            .description(conduit::i18n::text_static(
-                "settings.general.show_tool_calls_description",
-            ))
-            .disabled(disabled),
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.show_reasoning"),
-                show_reasoning,
-            )
-            .description(conduit::i18n::text_static(
-                "settings.general.show_reasoning_description",
-            ))
-            .disabled(disabled),
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.collapse_reasoning"),
-                collapse_reasoning,
-            )
-            .disabled(disabled || !self.store.ui.show_reasoning),
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.auto_collapse_question_history"),
-                collapse_questions,
-            )
-            .disabled(disabled),
+        preference_section("settings.preferences.display").items([
+            preference_toggle(
+                "preferences-show-tools",
+                "settings.general.show_tool_calls",
+                Some("settings.general.show_tool_calls_description"),
+                disabled,
+                view.clone(),
+                |app| app.store.ui.show_tool_calls,
+                |app, value, cx| {
+                    app.set_tool_calls_visible(value);
+                    app.persist();
+                    cx.notify();
+                },
+            ),
+            preference_toggle(
+                "preferences-show-reasoning",
+                "settings.general.show_reasoning",
+                Some("settings.general.show_reasoning_description"),
+                disabled,
+                view.clone(),
+                |app| app.store.ui.show_reasoning,
+                |app, value, cx| {
+                    app.set_reasoning_visible(value);
+                    app.persist();
+                    cx.notify();
+                },
+            ),
+            preference_toggle(
+                "preferences-collapse-reasoning",
+                "settings.general.collapse_reasoning",
+                None,
+                disabled || !self.store.ui.show_reasoning,
+                view.clone(),
+                |app| app.store.ui.collapse_reasoning,
+                |app, value, cx| {
+                    app.set_reasoning_collapsed(value);
+                    app.persist();
+                    cx.notify();
+                },
+            ),
+            preference_toggle(
+                "preferences-collapse-questions",
+                "settings.general.auto_collapse_question_history",
+                None,
+                disabled,
+                view,
+                |app| app.store.ui.auto_collapse_question_history,
+                |app, value, cx| {
+                    app.set_question_history_collapsed(value);
+                    app.persist();
+                    cx.notify();
+                },
+            ),
         ])
     }
 
@@ -293,34 +393,29 @@ impl ConduitApp {
         disabled: bool,
         view: Entity<Self>,
     ) -> Vec<SettingItem> {
-        let rename_view = view.clone();
-        let rename_read = rename_view.clone();
-        let auto_rename = SettingField::switch(
-            move |cx: &App| rename_read.read(cx).store.ui.auto_rename,
-            move |value, cx| {
-                rename_view.update(cx, |this, cx| {
-                    if !this.writable || this.closing {
-                        return;
-                    }
-                    this.store.ui.auto_rename = value;
-                    if !value {
-                        this.session_control.namings.retain(|_, naming| {
-                            if naming.automatic {
-                                naming.runtime.cancel();
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    }
-                    this.persist();
-                    cx.notify();
-                });
+        let auto_rename = preference_toggle(
+            "preferences-auto-rename",
+            "settings.defaults.automatic_naming",
+            Some("settings.general.manual_ai_renaming_remains_available_when_disabled"),
+            disabled,
+            view.clone(),
+            |app| app.store.ui.auto_rename,
+            |app, value, cx| {
+                app.store.ui.auto_rename = value;
+                if !value {
+                    app.session_control.namings.retain(|_, naming| {
+                        if naming.automatic {
+                            naming.runtime.cancel();
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                app.persist();
+                cx.notify();
             },
-        )
-        .h(ui_text_size(28.))
-        .flex()
-        .items_center();
+        );
         let mode_view = view.clone();
         let mode = SettingField::render(move |_, _, cx| {
             let auto_rename = mode_view.read(cx).store.ui.auto_rename;
@@ -329,13 +424,10 @@ impl ConduitApp {
                 .naming_mode_picker(mode_view.clone(), disabled || !auto_rename)
         });
         vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.defaults.automatic_naming"),
-                auto_rename,
-            )
-            .disabled(disabled),
+            auto_rename,
             SettingItem::new(conduit::i18n::text_static("settings.general.trigger"), mode)
-                .disabled(disabled),
+                .layout(gpui_kit::Axis::Vertical)
+                .disabled(disabled || !self.store.ui.auto_rename),
         ]
     }
 
@@ -367,16 +459,19 @@ impl ConduitApp {
                     conduit::i18n::text_static("settings.general.naming_engine"),
                     provider,
                 )
+                .layout(gpui_kit::Axis::Vertical)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.naming_service"),
                     channel,
                 )
+                .layout(gpui_kit::Axis::Vertical)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.naming_model"),
                     model,
                 )
+                .layout(gpui_kit::Axis::Vertical)
                 .disabled(disabled),
 ],
         )]

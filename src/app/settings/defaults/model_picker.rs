@@ -99,6 +99,7 @@ pub(super) struct DefaultModelPicker {
     pub choices: Vec<ModelChoice>,
     pub selected: Option<String>,
     pub disabled: bool,
+    pub full_width: bool,
 }
 
 impl RenderOnce for DefaultModelPicker {
@@ -130,6 +131,7 @@ impl RenderOnce for DefaultModelPicker {
         div()
             .debug_selector(move || format!("default-model-{engine}"))
             .w(rems(14.))
+            .when(self.full_width, |picker| picker.w_full())
             .max_w_full()
             .child(
                 Combobox::new(&select)

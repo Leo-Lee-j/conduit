@@ -714,7 +714,7 @@ impl ConduitApp {
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(settings_content_inset()))
+                    .px(settings_content_inset())
                     .pt_3()
                     .pb_3()
                     .gap_2()
@@ -746,7 +746,7 @@ impl ConduitApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(px(settings_content_inset()))
+                    .px(settings_content_inset())
                     .pb_4()
                     .child(
                         v_flex()

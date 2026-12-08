@@ -485,6 +485,7 @@ impl ConduitApp {
         let auto_fetch = SettingField::render(move |_, _, _| {
             let view = view.clone();
             Switch::new("git-auto-fetch-incoming")
+                .small()
                 .checked(auto_fetch_enabled)
                 .accessibility_label(conduit::i18n::text_static(
                     "settings.general.auto_fetch_incoming",
@@ -506,7 +507,10 @@ impl ConduitApp {
                         cx.notify();
                     });
                 })
-        });
+        })
+        .h(ui_text_size(28.))
+        .flex()
+        .items_center();
         settings_page(
             conduit::i18n::text_static("settings.general.git_commits"),
             FullIconName::GitFork,

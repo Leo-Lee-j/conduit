@@ -120,6 +120,11 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let focus = self
+            .design_ui
+            .lifecycle_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let title = self.render_workbench_title_bar(cx);
         let content = if self.design_ui.mode == WorkMode::Home {
             self.render_mode_home(window, cx)
@@ -129,6 +134,7 @@ impl ConduitApp {
         v_flex()
             .id("lifecycle-root")
             .debug_selector(|| "lifecycle-root".into())
+            .track_focus(&focus)
             .capture_any_mouse_down(|_, window, _| preview::focus_host_window(window))
             .size_full()
             .bg(rgb(palette().canvas))

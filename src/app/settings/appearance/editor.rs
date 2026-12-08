@@ -215,7 +215,7 @@ impl RenderOnce for PropertyList {
                         .py_2()
                         .gap_2()
                         .border_b_1()
-                        .border_color(rgb(palette().border))
+                        .border_color(settings_group_border())
                         .child(
                             div()
                                 .w(px(4.))
@@ -410,11 +410,9 @@ impl ConduitApp {
             .w_full()
             .min_w_0()
             .flex_wrap()
-            .px_4()
+            .px(settings_content_inset())
             .py_2()
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(palette().border))
             .child(
                 settings_choice("appearance-group-filter")
                     .ghost()

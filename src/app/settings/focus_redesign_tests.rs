@@ -132,7 +132,8 @@ fn assert_layout(cx: &mut VisualTestContext, compact: bool) {
         compact,
         "the actual category control must match the current layout"
     );
-    assert_eq!(cx.debug_bounds("settings-nav-8").is_some(), !compact);
+    assert_eq!(cx.debug_bounds("settings-nav-3").is_some(), !compact);
+    assert!(cx.debug_bounds("settings-nav-8").is_none());
 }
 
 fn resize(cx: &mut VisualTestContext, compact: bool) {
@@ -146,7 +147,7 @@ fn navigation_target(compact: bool) -> ElementId {
     if compact {
         "settings-category-selector".into()
     } else {
-        ("settings-navigation", 8usize).into()
+        ("settings-navigation", 3usize).into()
     }
 }
 

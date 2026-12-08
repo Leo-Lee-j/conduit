@@ -1,6 +1,15 @@
 //! Shared layout for CLI, model, Skill and MCP management.
 use super::*;
 
+/// Installed/discovery navigation shares its size and selected treatment.
+pub(super) fn management_mode_tabs(id: &'static str, discover: bool) -> TabBar {
+    TabBar::new(id)
+        .small()
+        .segmented()
+        .selected_index(usize::from(discover))
+        .flex_shrink_0()
+}
+
 /// Consistent spacing and typography below management page toolbars.
 pub(super) fn management_body(id: &'static str) -> Stateful<Div> {
     settings_scroll_area(id)
@@ -151,7 +160,7 @@ impl RenderOnce for ManagementToolbar {
             .min_w_0()
             .flex_shrink_0()
             .gap_2()
-            .px(px(settings_content_inset()))
+            .px(settings_content_inset())
             .py_2()
             .child(primary)
             .when_some(self.mode_tabs, |bar, modes| {
@@ -199,6 +208,7 @@ impl ConduitApp {
             self.connection_settings.service_detail_open = false;
             self.connection_settings.service_tab = super::services::DetailTab::Models;
             self.connection_settings.models_expanded = false;
+            self.connection_settings.advanced = false;
             self.connection_settings.sources_expanded = false;
             self.connection_settings.model_limit = 50;
             self.connection_settings

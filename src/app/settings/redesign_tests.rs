@@ -11,6 +11,7 @@ use crate::{
     store::{DEFAULT_UI_FONT_SIZE, Store},
 };
 use gpui_kit::Focusable;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, ElementId, Entity, Modifiers, MouseButton, Role, TestAppContext,
@@ -310,6 +311,70 @@ fn settings_redesign_compact_readonly_categories_and_search_work_with_keyboard(
 }
 
 #[gpui_kit::test]
+fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.writable = true;
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+        })
+    });
+    let before = business_state(&app, cx);
+    click(cx, "settings-nav-3");
+    let engine = app.read_with(cx, |app, _| app.connection_settings.engine);
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+    assert!(cx.debug_bounds("settings-nav-8").is_none());
+    assert!(!app.read_with(cx, |app, _| app.connection_settings.advanced));
+
+    assert!(cx.debug_bounds("engine-detail-heading").is_none());
+    click(cx, "settings-add-service");
+    cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 2));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 1));
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+
+    click(cx, "connection-manage-services");
+    app.read_with(cx, |app, _| {
+        assert_eq!((app.settings_ui.page, app.settings_ui.group), (8, None));
+        assert_eq!(
+            navigation::SettingsRoute::from_index(app.settings_ui.page)
+                .unwrap()
+                .navigation_index(),
+            3,
+            "service management remains inside CLI settings"
+        );
+    });
+    assert!(cx.debug_bounds("service-default-summary").is_none());
+    assert!(cx.debug_bounds("service-workbench").is_some());
+    click(cx, "connections-back");
+    app.read_with(cx, |app, _| {
+        assert_eq!((app.settings_ui.page, app.settings_ui.group), (3, None));
+        assert_eq!(app.connection_settings.engine, engine);
+    });
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+
+    click(cx, "settings-nav-10");
+    assert!(control(cx, "default-session-permission").visible());
+    assert!(cx.debug_bounds("management-engines").is_none());
+    assert!(cx.debug_bounds("management-engine-picker").is_none());
+    for selector in DEFAULT_CHANNEL_SELECTORS {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "global usage preferences do not duplicate connection defaults"
+        );
+    }
+    assert_eq!(
+        business_state(&app, cx),
+        before,
+        "browsing setup tasks must not change defaults or session state"
+    );
+}
+
+#[gpui_kit::test]
 fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets(
     cx: &mut TestAppContext,
 ) {
@@ -323,7 +388,11 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
         assert_eq!(route.index(), index);
         assert_eq!(
             route.navigation_index(),
-            if index == 5 { 10 } else { index }
+            match index {
+                5 => 10,
+                8 => 3,
+                _ => index,
+            }
         );
     }
     assert!(navigation::SettingsRoute::from_index(12).is_none());
@@ -538,7 +607,7 @@ fn settings_redesign_resize_and_categories_preserve_engines_and_pending_draft_en
     for (width, height, page, compact) in [
         (640., 500., 10, true),
         (1400., 900., 1, false),
-        (640., 500., 8, true),
+        (640., 500., 3, true),
         (1400., 900., 10, false),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
@@ -675,4 +744,82 @@ fn settings_redesign_ui_font_reset_does_not_reset_chat_or_code_preferences(
             "Interface group reset must preserve chat/code typography"
         );
     });
+}
+
+#[gpui_kit::test]
+fn settings_usage_preferences_reveal_secondary_tasks_and_save_visible_switches(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    select_page(&app, cx, 10);
+    assert!(control(cx, "preferences-show-tools").visible());
+    assert_eq!(control(cx, "preferences-show-tools").disabled(), Some(true));
+    assert!(!elements(cx).iter().any(|element| {
+        element.visible()
+            && element.role() == Some(Role::Switch)
+            && element.label()
+                == Some(conduit::i18n::text_static(
+                    "settings.defaults.automatic_naming",
+                ))
+    }));
+
+    let before = business_state(&app, cx);
+    click(cx, "preferences-naming-heading");
+    assert!(app.read_with(cx, |app, _| app.settings_ui.preferences_expanded[0]));
+    assert!(control(cx, "preferences-auto-rename").visible());
+    assert_eq!(
+        control(cx, "preferences-auto-rename").disabled(),
+        Some(true)
+    );
+    assert_eq!(business_state(&app, cx), before);
+
+    let was_visible = app.read_with(cx, |app, _| app.store.ui.show_tool_calls);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.writable = true;
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let switch = control(cx, "preferences-show-tools");
+    assert!(!switch.disabled().unwrap_or(false));
+    cx.simulate_mouse_down(
+        switch.bounds().center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        switch.bounds().center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    draw(cx);
+    assert_eq!(
+        app.read_with(cx, |app, _| app.store.ui.show_tool_calls),
+        !was_visible
+    );
+
+    // Legacy search groups bypass the collapsed overview and reveal real fields.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_settings_result(
+                search::SettingsResult {
+                    page: 10,
+                    group: Some(5),
+                    title: "archive policy".into(),
+                    description: String::new(),
+                    engine: None,
+                    target: None,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw(cx);
+    assert!(control(cx, "session-auto-archive-enabled").visible());
+    assert!(control(cx, "session-auto-archive-days").visible());
+    assert!(cx.debug_bounds("preferences-archive-heading").is_none());
 }

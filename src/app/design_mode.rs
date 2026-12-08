@@ -33,6 +33,7 @@ pub(crate) enum WorkMode {
 #[derive(Default)]
 pub(super) struct DesignUi {
     pub mode: WorkMode,
+    pub(in crate::app) lifecycle_focus: Option<FocusHandle>,
     home_reason: Option<&'static str>,
     preview: Option<preview::Preview>,
     // An explicit close or a failed open stays closed until the view changes or

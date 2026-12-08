@@ -4,8 +4,6 @@ use super::*;
 pub(in crate::app) struct SettingsUi {
     /// The component dialog owns its backdrop, animation, and return focus.
     pub open: bool,
-    /// Session-only presentation choice; resizing never recreates live editors.
-    pub expanded: bool,
     pub presentation_id: usize,
     pub focus: FocusHandle,
     /// Legacy numeric identities are retained for direct entry points and extensions.
@@ -22,6 +20,7 @@ pub(in crate::app) struct SettingsUi {
     pub appearance_preview_open: bool,
     pub auto_collapse_inactive_days: Entity<InputState>,
     pub naming_expanded: bool,
+    pub preferences_expanded: [bool; 3],
     pub git_expanded: bool,
     pub prompt_expanded: bool,
 }
@@ -71,6 +70,7 @@ impl SettingsRoute {
     pub(super) fn navigation_index(self) -> usize {
         match self {
             Self::AutomaticNaming => Self::Sessions.index(),
+            Self::Services => Self::Engines.index(),
             _ => self.index(),
         }
     }
@@ -106,8 +106,8 @@ pub(super) const PAGES: [(&str, &str, &str); 12] = [
     ("工作台", "快捷键", "键盘 shortcut"),
     (
         "AI 与工作流",
-        "AI 引擎",
-        "CLI Claude Codex OpenCode Qoder 路径 安装 登录 版本 检查更新 一键更新 升级 进度 upgrade latest update PATH 环境变量 启用 停用 能力",
+        "CLI",
+        "AI 引擎 模型与服务 CLI Claude Codex OpenCode Qoder 路径 安装 登录 版本 检查更新 一键更新 升级 进度 upgrade latest update PATH 环境变量 启用 停用 能力",
     ),
     (
         "扩展能力",
@@ -137,7 +137,7 @@ pub(super) const PAGES: [(&str, &str, &str); 12] = [
     ),
     (
         "AI 与工作流",
-        "会话设置",
+        "使用偏好",
         "新会话默认 默认 模型 服务 引擎 新建 对话 权限 聊天 显示 折叠 自动命名 标题 session permission naming",
     ),
     (
@@ -147,7 +147,7 @@ pub(super) const PAGES: [(&str, &str, &str); 12] = [
     ),
 ];
 
-const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 8, 10, 6, 4, 9, 11, 7];
+const PAGE_ORDER: [usize; 10] = [0, 1, 2, 3, 10, 6, 4, 9, 11, 7];
 
 const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
 const SETTINGS_NAV_SECTION_BOTTOM: f32 = 4.;
@@ -362,9 +362,7 @@ impl ConduitApp {
                         page.into_page(self.settings_ui.group, view.clone()),
                     );
                     let content = SettingsContent::new(controls);
-                    if route == SettingsRoute::Sessions
-                        && self.settings_ui.group.is_none_or(|group| group == 0)
-                    {
+                    if route == SettingsRoute::Sessions && self.settings_ui.group == Some(0) {
                         content.with_toolbar(management_toolbar(
                             content_width,
                             self.connection_settings.engine,

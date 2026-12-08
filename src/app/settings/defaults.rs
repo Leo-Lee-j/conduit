@@ -4,7 +4,7 @@ mod model_picker;
 
 /// Resolve a legacy CCS alias only for display, and only to an existing
 /// registry entry for the same engine. Never migrate the persisted selection.
-fn default_channel_for_display(
+pub(super) fn default_channel_for_display(
     engine: Provider,
     channel: &ModelChannel,
     providers: &[crate::providers::ModelProvider],
@@ -64,6 +64,7 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> SettingGroup {
         let engine = self.connection_settings.engine;
+        let stacked = self.settings_ui.page == 3 && self.settings_ui.group.is_none();
         let disabled = disabled || self.connection_settings.saving;
         let selection = self.default_selection(engine);
         let mut channels = vec![(
@@ -104,9 +105,13 @@ impl ConduitApp {
             settings_choice(("default-channel", engine as usize))
                 .debug_selector(move || format!("default-channel-{}", engine as usize))
                 .w(rems(14.))
+                .when(stacked, |picker| picker.w_full())
                 .max_w_full()
                 .label(label.clone())
                 .tooltip(label.clone())
+                .accessibility_label(conduit::i18n::text_static(
+                    "settings.sessions.default_service",
+                ))
                 .disabled(disabled)
                 .choices(move |mut menu, _, _| {
                     for (channel, label) in &channels {
@@ -132,9 +137,18 @@ impl ConduitApp {
                 })
         });
         let route = SettingItem::new(
-            conduit::i18n::text_static("settings.sessions.default_service"),
+            conduit::i18n::text_static(if stacked {
+                "settings.connections.connection_field"
+            } else {
+                "settings.sessions.default_service"
+            }),
             route,
-        );
+        )
+        .layout(if stacked {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        });
         let route = if let Some(warning) = service_warning {
             route.description(settings_description(warning))
         } else {
@@ -176,11 +190,21 @@ impl ConduitApp {
                 .collect(),
             selected: selected_model_id.clone(),
             disabled: disabled || service_unavailable,
+            full_width: stacked,
         });
         let model = SettingItem::new(
-            conduit::i18n::text_static("settings.sessions.default_model"),
+            conduit::i18n::text_static(if stacked {
+                "settings.connections.model_field"
+            } else {
+                "settings.sessions.default_model"
+            }),
             model,
-        );
+        )
+        .layout(if stacked {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        });
         let model = if service_unavailable || model_unconfirmed {
             model.description(settings_description(conduit::i18n::text_static(
                 if service_unavailable {

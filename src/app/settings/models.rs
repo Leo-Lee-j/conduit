@@ -25,6 +25,8 @@ struct ProviderEditor {
     initial: ([String; 3], Provider, bool, Option<String>),
     confirm_discard: bool,
     advanced_open: bool,
+    /// Only newly added services are revealed; editing keeps the originating view.
+    settings_origin: Option<(usize, usize, Provider)>,
 }
 
 impl ProviderEditor {
@@ -98,6 +100,7 @@ impl ProviderEditor {
             ),
             confirm_discard: false,
             advanced_open: true,
+            settings_origin: None,
             key,
             protected_key: provider.as_ref().and_then(|p| p.protected_api_key.clone()),
             env_auth: provider.as_ref().is_some_and(|p| !p.api_key_env.is_empty()),
@@ -274,6 +277,26 @@ impl ProviderEditor {
                 match result {
                     Ok(()) => {
                         window.close_dialog(cx);
+                        if let Some((presentation, page, engine)) = editor.settings_origin {
+                            editor.app.update(cx, |app, cx| {
+                                if app.settings_ui.open
+                                    && !app.closing
+                                    && app.settings_ui.presentation_id == presentation
+                                    && app.settings_ui.page == page
+                                    && app.connection_settings.engine == engine
+                                    && editor.engine == engine
+                                {
+                                    app.open_service_details(
+                                        engine,
+                                        ModelChannel::Provider(id.clone()),
+                                        super::services::DetailTab::Overview,
+                                        window,
+                                        cx,
+                                    );
+                                    app.settings_ui.focus.focus(window, cx);
+                                }
+                            });
+                        }
                     }
                     Err(error) => {
                         editor.error = Some(conduit::i18n::format(
@@ -795,7 +818,18 @@ impl ConduitApp {
         let app = cx.entity();
         // The app is already being updated, so the editor must not read it here.
         let engine = self.connection_settings.engine;
-        let editor = cx.new(|cx| ProviderEditor::new(app, provider, engine, window, cx));
+        let settings_origin =
+            (provider.is_none() && self.settings_ui.open && matches!(self.settings_ui.page, 3 | 8))
+                .then_some((
+                    self.settings_ui.presentation_id,
+                    self.settings_ui.page,
+                    engine,
+                ));
+        let editor = cx.new(|cx| {
+            let mut editor = ProviderEditor::new(app, provider, engine, window, cx);
+            editor.settings_origin = settings_origin;
+            editor
+        });
         window.open_dialog(cx, move |dialog, window, cx| {
             let width = (window.viewport_size().width - px(48.))
                 .clamp(px(0.), ui_text_size(640.).to_pixels(window.rem_size()));
@@ -1097,6 +1131,8 @@ impl ConduitApp {
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::{ConduitApp, ProviderEditor, Store};
+    use gpui_kit::ParentElement as _;
+    use gpui_kit::component::WindowExt as _;
 
     #[gpui_kit::test]
     fn provider_editor_tracks_fields_and_credentials_without_persisting_drafts(
@@ -1164,7 +1200,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn provider_editor_waits_for_disk_and_preserves_draft_for_retry(
+    fn provider_editor_commits_before_revealing_service_and_preserves_context(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let _locale = crate::test_support::chinese();
@@ -1189,6 +1225,8 @@ mod tests {
             let app = cx.new(|cx| {
                 let mut app = ConduitApp::coding_fixture(window, cx, Ok(store), false, false);
                 app.startup = None;
+                app.connection_settings.engine = super::Provider::Codex;
+                app.connection_settings.syncing = true;
                 app.persistence = crate::persistence::Persistence::with_writer(|_| {
                     Err("synthetic write failure".into())
                 });
@@ -1207,7 +1245,19 @@ mod tests {
             gpui_kit::component::Root::new(app, window, cx)
         });
         let (app, editor) = slot.borrow().clone().unwrap();
+        let defaults = app.read_with(cx, |app, _| {
+            serde_json::to_value(&app.store.session_defaults).unwrap()
+        });
         cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_ui.page = 3;
+                app.open_settings(window, cx);
+            });
+            let content = editor.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let content = content.clone();
+                dialog.content(move |container, _, _| container.child(content.clone()))
+            });
             editor.update(cx, |editor, cx| {
                 editor.fields[0]
                     .update(cx, |input, cx| input.set_value("Draft service", window, cx));
@@ -1219,6 +1269,9 @@ mod tests {
         settle_editor(&editor, cx);
         cx.update(|window, cx| {
             assert_eq!(app.read(cx).store.providers[0].name, "Original service");
+            assert_eq!(app.read(cx).settings_ui.page, 3);
+            assert!(app.read(cx).connection_settings.service_selection.is_none());
+            assert_eq!(window.active_dialog_count(cx), 2);
             editor.update(cx, |editor, cx| {
                 assert!(
                     editor
@@ -1239,6 +1292,89 @@ mod tests {
             "Draft service"
         );
         assert!(editor.read_with(cx, |editor, _| editor.error.is_none()));
+        cx.update(|window, cx| {
+            assert_eq!(window.active_dialog_count(cx), 1);
+            let app = app.read(cx);
+            assert_eq!(app.settings_ui.page, 3, "editing keeps the CLI setup page");
+            assert!(app.settings_ui.open);
+            assert!(app.connection_settings.service_selection.is_none());
+            assert!(!app.connection_settings.service_detail_open);
+            assert_eq!(
+                serde_json::to_value(&app.store.session_defaults).unwrap(),
+                defaults
+            );
+        });
+        // New services are revealed only in the exact settings context that opened
+        // the editor. Other entry points and navigation during a save remain alone.
+        for (source, origin_page, page, engine, reopen) in [
+            (true, 3, 3, super::Provider::Codex, false),
+            (true, 8, 8, super::Provider::Codex, false),
+            (false, 8, 8, super::Provider::Codex, false),
+            (true, 8, 10, super::Provider::Codex, false),
+            (true, 8, 8, super::Provider::Claude, false),
+            (true, 8, 8, super::Provider::Codex, true),
+        ] {
+            let prior_selection = app.read_with(cx, |app, _| {
+                app.connection_settings.service_selection.clone()
+            });
+            let next_editor = cx.update(|window, cx| {
+                app.update(cx, |app, _| {
+                    app.settings_ui.page = origin_page;
+                    app.connection_settings.engine = super::Provider::Codex;
+                });
+                let presentation = app.read(cx).settings_ui.presentation_id;
+                let provider = app.read(cx).store.providers[0].clone();
+                let next_editor = cx.new(|cx| {
+                    ProviderEditor::new(
+                        app.clone(),
+                        Some(provider),
+                        super::Provider::Codex,
+                        window,
+                        cx,
+                    )
+                });
+                let content = next_editor.clone();
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let content = content.clone();
+                    dialog.content(move |container, _, _| container.child(content.clone()))
+                });
+                next_editor.update(cx, |editor, cx| {
+                    editor.id = None;
+                    editor.settings_origin =
+                        source.then_some((presentation, origin_page, super::Provider::Codex));
+                    editor.save(window, cx);
+                });
+                app.update(cx, |app, _| {
+                    app.settings_ui.page = page;
+                    app.connection_settings.engine = engine;
+                    if reopen {
+                        app.settings_ui.presentation_id = presentation.wrapping_add(1);
+                    }
+                });
+                next_editor
+            });
+            settle_editor(&next_editor, cx);
+            app.read_with(cx, |app, _| {
+                let provider = app.store.providers.last().unwrap();
+                assert_eq!(provider.name, "Draft service");
+                assert_ne!(provider.id, "durable-editor");
+                if source && page == origin_page && engine == super::Provider::Codex && !reopen {
+                    assert_eq!(app.settings_ui.page, 8);
+                    assert_eq!(
+                        app.connection_settings.service_selection,
+                        Some((engine, super::ModelChannel::Provider(provider.id.clone())))
+                    );
+                } else {
+                    assert_eq!(app.settings_ui.page, page);
+                    assert_eq!(app.connection_settings.engine, engine);
+                    assert_eq!(app.connection_settings.service_selection, prior_selection);
+                }
+                assert_eq!(
+                    serde_json::to_value(&app.store.session_defaults).unwrap(),
+                    defaults
+                );
+            });
+        }
     }
 
     #[gpui_kit::test]

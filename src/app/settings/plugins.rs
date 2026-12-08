@@ -64,8 +64,7 @@ impl ConduitApp {
         let refresh_view = view.clone();
         let default_view = view.clone();
         let default_active = self.store.ui.plugins.file_icon_theme.is_none();
-        let mut content = settings_scroll_area("settings-plugins-list")
-            .gap_2()
+        let mut content = management_body("settings-plugins-list")
             .child(
                 h_flex()
                     .flex_wrap()

@@ -348,7 +348,7 @@ impl RenderOnce for ShortcutList {
         list.update(cx, |list, _| list.delegate_mut().narrow = narrow);
         List::new(&list)
             .size_full()
-            .px(px(settings_content_inset()))
+            .px(settings_content_inset())
             .py_2()
             .text_size(ui_text_size(14.))
     }

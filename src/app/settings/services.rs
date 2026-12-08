@@ -6,9 +6,9 @@ mod list;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DetailTab {
+    Overview,
     Models,
     Sessions,
-    Sources,
 }
 
 fn service_text(key: &'static str) -> &'static str {
@@ -133,9 +133,7 @@ impl ConduitApp {
     ) -> SettingsContent {
         let engine = self.connection_settings.engine;
         let supports_services = engine.descriptor().capabilities.model_services;
-        let sources = view.clone();
-        let native = view.clone();
-        let inset = settings_content_inset();
+        let inset = f32::from(settings_content_inset().to_pixels(px(self.store.ui.ui_font_size)));
         let split =
             width - inset * 2. >= 720. * (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE);
         let selected = self.selected_service_channel(engine);
@@ -146,9 +144,6 @@ impl ConduitApp {
                 &self.connection_settings.service_detail_scroll
             } else {
                 &self.connection_settings.service_scroll
-            })
-            .when(!detail_only, |body| {
-                body.child(self.service_default_summary(engine, view.clone()))
             })
             .when(supports_services, |body| {
                 body.child(
@@ -220,51 +215,9 @@ impl ConduitApp {
                         .child(self.service_details(
                             engine,
                             &ModelChannel::Cli,
-                            DetailTab::Models,
+                            DetailTab::Overview,
                             view.clone(),
                         )),
-                )
-            })
-            .when(supports_services && !detail_only, |body| {
-                body.child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            Button::new("services-native-catalog")
-                                .settings_control()
-                                .ghost()
-                                .label(service_text("settings.services.native_catalog"))
-                                .on_click(move |_, window, cx| {
-                                    native.update(cx, |app, cx| {
-                                        app.open_service_details(
-                                            engine,
-                                            ModelChannel::Cli,
-                                            DetailTab::Models,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                }),
-                        )
-                        .child(
-                            Button::new("services-config-sources")
-                                .settings_control()
-                                .ghost()
-                                .label(service_text("settings.models.view_configuration_sources"))
-                                .on_click(move |_, window, cx| {
-                                    sources.update(cx, |app, cx| {
-                                        app.open_service_details(
-                                            engine,
-                                            ModelChannel::Cli,
-                                            DetailTab::Sources,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                }),
-                        ),
                 )
             })
             .when_some(
@@ -350,8 +303,7 @@ impl ConduitApp {
                             .icon(FullIconName::ChevronRight)
                             .on_click(move |_, window, cx| {
                                 view.update(cx, |app, cx| {
-                                    app.select_settings_page(10, window, cx);
-                                    app.settings_ui.group = Some(0);
+                                    app.select_settings_page(3, window, cx);
                                     app.settings_ui.focus.focus(window, cx);
                                     cx.notify();
                                 })
@@ -484,7 +436,7 @@ impl ConduitApp {
                     .py_2()
                     .gap_3()
                     .border_b_1()
-                    .border_color(rgb(palette().border))
+                    .border_color(settings_group_border())
                     .text_size(ui_text_size(12.))
                     .text_color(rgb(palette().muted))
                     .child(
@@ -713,7 +665,7 @@ impl ConduitApp {
                 div()
                     .w_full()
                     .when(index > 0, |row| {
-                        row.border_t_1().border_color(rgb(palette().border))
+                        row.border_t_1().border_color(settings_group_border())
                     })
                     .when(current, |row| {
                         row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0a))
@@ -736,8 +688,8 @@ impl ConduitApp {
         self.connection_settings
             .model_search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.connection_settings.models_expanded = true;
-        self.connection_settings.sources_expanded = true;
+        self.connection_settings.models_expanded = tab == DetailTab::Models;
+        self.connection_settings.sources_expanded = tab == DetailTab::Sessions;
         if self.connection_settings.service_selection.as_ref() != Some(&(engine, channel.clone())) {
             self.connection_settings
                 .service_detail_scroll

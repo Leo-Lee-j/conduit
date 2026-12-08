@@ -264,7 +264,8 @@ impl Render for ConduitApp {
         if self.startup.is_some() {
             return self.startup_page();
         }
-        if self.design_ui.mode != design_mode::WorkMode::Coding && !self.settings_ui.open {
+        // Settings is a dialog over the current workspace, not a Coding route.
+        if self.design_ui.mode != design_mode::WorkMode::Coding {
             return self.render_lifecycle(window, cx);
         }
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
