@@ -40,6 +40,26 @@ fn bound_request() -> Review {
         &crate::review::verification::evidence::tests::ledger(&review.target.workspace),
     )
     .unwrap();
+    let snapshot = evidence.binding.controlled.as_ref().unwrap().records[0]
+        .record
+        .result
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    let (evidence, _) = evidence
+        .with_prepared_check(
+            crate::review::evidence::PreparedCheck {
+                checked_at: 60,
+                observed: crate::review::evidence::Checked {
+                    patch: Ok(review.fingerprint.clone()),
+                    worktree: Some(Ok(snapshot)),
+                },
+            },
+            &[],
+        )
+        .unwrap();
     review.evidence = Some(std::sync::Arc::new(evidence));
     review
 }

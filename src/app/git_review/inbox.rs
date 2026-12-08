@@ -598,7 +598,7 @@ mod tests {
         let _locale = crate::test_support::scoped("en");
         let (app, cx, root) = fixture(cx, "review-command-evidence");
         cx.simulate_resize(gpui_kit::size(px(1000.), px(1100.)));
-        let key = cx.update(|window, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.persistence.flush();
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
@@ -633,6 +633,11 @@ mod tests {
                     cx,
                 )
                 .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        let key = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
                 let review = &app.store.reviews.ai[0];
                 let key = review.key.clone();
                 assert!(app.input.read(cx).value().contains("cargo test"));

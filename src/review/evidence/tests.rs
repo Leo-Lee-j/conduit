@@ -1,6 +1,87 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn preparation_observations_are_bound_bounded_historical_and_optional_for_legacy() {
+    use crate::review::verification::evidence::Applicability;
+    let _locale = crate::test_support::scoped("en");
+    let session = session();
+    let legacy = capture(&session, &[]);
+    let value = serde_json::to_value(&legacy).unwrap();
+    assert!(value["binding"].get("prepared").is_none());
+    let restored: Evidence = serde_json::from_value(value).unwrap();
+    assert!(restored.valid(&legacy.binding.target, &legacy.binding.patch));
+    let ledger =
+        crate::review::verification::evidence::tests::ledger(&legacy.binding.target.workspace);
+    let (base, _) = Evidence::capture(
+        legacy.binding.target.clone(),
+        legacy.binding.patch.clone(),
+        Some(&session),
+        &[],
+        legacy.binding.query.clone(),
+        50,
+        &ledger,
+    )
+    .unwrap();
+    let snapshot = base.binding.controlled.as_ref().unwrap().records[0]
+        .record
+        .result
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .clone()
+        .unwrap();
+    for matches in [true, false] {
+        let mut current = snapshot.clone();
+        if !matches {
+            current.bytes += 1;
+        }
+        let checked = PreparedCheck {
+            checked_at: 60,
+            observed: Checked {
+                patch: Ok(base.binding.patch.clone()),
+                worktree: Some(Ok(current)),
+            },
+        };
+        let (sealed, context) = base
+            .clone()
+            .with_prepared_check(checked.clone(), &[])
+            .unwrap();
+        assert_ne!(sealed.fingerprint, base.fingerprint);
+        assert!(context.contains(&sealed.fingerprint));
+        assert!(context.contains("failure output"));
+        assert!(
+            context.contains(
+                &if matches {
+                    Applicability::Matches
+                } else {
+                    Applicability::Changed
+                }
+                .label()
+            )
+        );
+        assert!(context.contains("At draft preparation"));
+        assert!(context.contains("1970-01-01 00:01:00 UTC"));
+        assert!(context.contains(&conduit::i18n::text("review.prepared_patch_matches")));
+        assert!(!context.contains("{time}") && !context.contains("{patch}"));
+        assert!(sealed.clone().with_prepared_check(checked, &[]).is_err());
+        let mut changed = sealed.clone();
+        changed.binding.prepared.as_mut().unwrap().checked_at += 1;
+        assert!(!changed.valid(&base.binding.target, &base.binding.patch));
+        let restored: Evidence =
+            serde_json::from_slice(&serde_json::to_vec(&sealed).unwrap()).unwrap();
+        assert!(restored.valid(&base.binding.target, &base.binding.patch));
+    }
+    let oversized = PreparedCheck {
+        checked_at: 60,
+        observed: Checked {
+            patch: Err("x".repeat(MAX_BINDING_BYTES)),
+            worktree: None,
+        },
+    };
+    assert!(base.with_prepared_check(oversized, &[]).is_err());
+}
+
 fn session() -> SessionRecord {
     let mut session = crate::app::tests::session();
     session.messages = serde_json::from_value(json!([

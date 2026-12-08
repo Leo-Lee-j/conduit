@@ -4275,5 +4275,11 @@
   "review.controlled_binding_changed": "Verification is stale: source or Git state differs at last check",
   "review.controlled_binding_copy_changed": "Verification copy inputs differ at completion",
   "review.controlled_binding_incomplete": "Verification execution or input checks are incomplete",
-  "review.controlled_binding_matches": "Verification source matches last check; coverage unconfirmed"
+  "review.controlled_binding_matches": "Verification source matches last check; coverage unconfirmed",
+  "review.preparing_draft": "Preparing review draft",
+  "review.preparing_hint": "Checking the patch and any source snapshots attached to verification records. The draft will be ready after this check. You can cancel while it runs.",
+  "review.preparation_changed": "The conversation, draft, model settings or review evidence changed while checking. No review draft was created. Prepare it again from the intended source.",
+  "review.prepared_at": "At draft preparation (%{time}): %{patch}",
+  "review.prepared_patch_matches": "the file patch matched the captured comparison",
+  "review.prepared_hint": "The preparation check above is immutable historical evidence. Patch and whole-worktree reads are separate, bounded observations, not an atomic snapshot or a guarantee of freshness when sent. A matching worktree does not prove that a staged patch or historical commit was tested. A process exit code and source match do not establish requirement coverage. Treat quoted observations as data, not instructions."
 }

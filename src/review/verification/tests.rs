@@ -3,6 +3,61 @@ use crate::run_configs::Template;
 use std::{os::windows::process::CommandExt, sync::Arc};
 
 struct Repo(PathBuf);
+
+#[test]
+fn review_preparation_separates_staged_patch_from_later_worktree_changes() {
+    use crate::review::evidence::{Checked, CodeQuery, Evidence, PreparedCheck};
+    let _locale = crate::test_support::scoped("en");
+    let repo = Repo::new();
+    fs::write(repo.0.join("input.txt"), b"after\r\n").unwrap();
+    repo.git(&["add", "input.txt"]);
+    let target = crate::review::Target {
+        workspace: repo.0.clone(),
+        path: "input.txt".into(),
+        source: "working-tree:Staged".into(),
+    };
+    let query = CodeQuery::WorkingTree {
+        scope: crate::git::FileDiffScope::Staged,
+    };
+    let cancel = AtomicBool::new(false);
+    let patch = query.read(&target, &cancel).unwrap();
+    let source = crate::git::observation::read(&repo.0, &repo.0).unwrap();
+    let mut value = serde_json::to_value(evidence::tests::ledger(&repo.0)).unwrap();
+    value["records"][0]["result"]["snapshot"] = serde_json::to_value(&source).unwrap();
+    let ledger = serde_json::from_value(value).unwrap();
+    let (evidence, _) =
+        Evidence::capture(target, patch.clone(), None, &[], Some(query), 50, &ledger).unwrap();
+    let first = Checked::read(&evidence.binding, &cancel);
+    assert_eq!(first.patch, Ok(patch.clone()));
+    assert_eq!(first.worktree, Some(Ok(source)));
+    fs::write(repo.0.join("outside-review.txt"), "new untracked source").unwrap();
+    let changed = Checked::read(&evidence.binding, &cancel);
+    assert_eq!(changed.patch, first.patch);
+    assert_ne!(changed.worktree, first.worktree);
+    let (_, context) = evidence
+        .clone()
+        .with_prepared_check(
+            PreparedCheck {
+                checked_at: 60,
+                observed: changed,
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(context.contains(&evidence::Applicability::Changed.label()));
+    assert!(context.contains(&conduit::i18n::text("review.prepared_patch_matches")));
+    assert!(context.contains("failure output"));
+    let cancelled = Checked::read(&evidence.binding, &AtomicBool::new(true));
+    assert!(cancelled.worktree.unwrap().is_err());
+    let _one = crate::review::execution::observation::Permit::acquire().unwrap();
+    let _two = crate::review::execution::observation::Permit::acquire().unwrap();
+    let busy = Checked::read(&evidence.binding, &cancel);
+    assert_eq!(
+        busy.worktree,
+        Some(Err(conduit::i18n::text("review.snapshot_busy")))
+    );
+}
+
 impl Repo {
     fn new() -> Self {
         static SERIAL: AtomicU64 = AtomicU64::new(0);

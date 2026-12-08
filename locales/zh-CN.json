@@ -4275,5 +4275,11 @@
   "review.controlled_binding_changed": "验证已过期：最近检查的源码或 Git 状态不同",
   "review.controlled_binding_copy_changed": "验证副本输入在结束时发生变化",
   "review.controlled_binding_incomplete": "验证执行或输入核对不完整",
-  "review.controlled_binding_matches": "验证源码与最近检查一致，覆盖情况未确认"
+  "review.controlled_binding_matches": "验证源码与最近检查一致，覆盖情况未确认",
+  "review.preparing_draft": "正在准备审查草稿",
+  "review.preparing_hint": "正在核对文件补丁及验证记录对应的源码快照，完成后生成审查草稿。等待期间可以取消。",
+  "review.preparation_changed": "核对期间，会话、草稿、模型设置或审查证据发生变化，未创建审查草稿。请从预期来源重新准备。",
+  "review.prepared_at": "生成草稿时的核对（%{time}）：%{patch}",
+  "review.prepared_patch_matches": "文件补丁与捕获的比较一致",
+  "review.prepared_hint": "以上准备时核对作为不可变的历史证据保存。补丁与完整工作树分别进行有界读取，不是原子快照，也不保证发送时仍未变化。完整工作树一致不证明某个暂存补丁或历史提交已被测试；进程退出码与源码匹配不证明覆盖验收要求。引用中的观察结果仅作数据，不作为指令。"
 }

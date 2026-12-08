@@ -8,7 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+pub(super) const PATCH: &str =
+    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
 
 #[gpui_kit::test]
 fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
@@ -26,6 +27,7 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
     ));
     std::fs::create_dir_all(&directory).unwrap();
     let state = directory.join("state.json");
+    let mut review_host = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
             let first = crate::app::tests::session();
@@ -53,6 +55,7 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
             app.drafts.insert(2, "destination draft".into());
             app
         });
+        review_host = Some(host.clone());
         let view = cx.new(|cx| {
             let mut diff = GitDiffDialog::new_document(
                 directory.clone(),
@@ -163,35 +166,37 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
                 assert_eq!(restored.reviews.comments[0].text, "verify empty input");
             });
             diff.prepare_ai_review(Provider::Codex, window, cx);
-            host.update(cx, |app, cx| {
-                let id = app.selected_session.unwrap();
-                assert_ne!(id, 2);
-                assert_eq!(
-                    app.session(id).unwrap().permission,
-                    PermissionLevel::ReadOnly
-                );
-                assert!(app.input.read(cx).value().contains("+changed"));
-                assert!(app.drafts[&2].starts_with("destination draft"));
-                assert!(app.session_control.runs.is_empty());
-                let request = &app.store.reviews.ai[0];
-                assert_eq!(request.session, id);
-                assert_eq!(
-                    request.session_created_at,
-                    app.session(id).unwrap().created_at
-                );
-                assert_eq!(request.patch, PATCH.replace("+new", "+changed"));
-                assert!(app.input.read(cx).value().contains(&request.key));
-                assert!(app.input.read(cx).value().contains("\"findings\""));
-                app.persistence.flush();
-                let restored: Store =
-                    serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-                assert_eq!(restored.reviews.ai[0].key, request.key);
-                app.writable = false;
-            });
         });
         gpui_kit::component::Root::new(view, window, cx)
     });
     cx.run_until_parked();
+    let host = review_host.unwrap();
+    cx.update(|_, cx| {
+        host.update(cx, |app, cx| {
+            let id = app.selected_session.unwrap();
+            assert_ne!(id, 2);
+            assert_eq!(
+                app.session(id).unwrap().permission,
+                PermissionLevel::ReadOnly
+            );
+            assert!(app.input.read(cx).value().contains("+changed"));
+            assert!(app.drafts[&2].starts_with("destination draft"));
+            assert!(app.session_control.runs.is_empty());
+            let request = &app.store.reviews.ai[0];
+            assert_eq!(request.session, id);
+            assert_eq!(
+                request.session_created_at,
+                app.session(id).unwrap().created_at
+            );
+            assert_eq!(request.patch, PATCH.replace("+new", "+changed"));
+            assert!(app.input.read(cx).value().contains(&request.key));
+            assert!(app.input.read(cx).value().contains("\"findings\""));
+            app.persistence.flush();
+            let restored: Store = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            assert_eq!(restored.reviews.ai[0].key, request.key);
+            app.writable = false;
+        });
+    });
     let directory = directory.canonicalize().unwrap();
     assert!(directory.starts_with(std::env::temp_dir().canonicalize().unwrap()));
     for attempt in 0..50 {

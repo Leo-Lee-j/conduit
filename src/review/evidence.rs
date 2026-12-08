@@ -12,6 +12,9 @@ use std::{path::Path, sync::atomic::AtomicBool};
 const MAX_BINDING_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 
+mod prepared;
+pub use prepared::PreparedCheck;
+
 pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,6 +216,9 @@ pub struct Binding {
     pub commands: Option<super::execution::Commands>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controlled: Option<super::verification::evidence::Runs>,
+    /// Immutable observation made before sealing this review's model draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedCheck>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -253,15 +259,25 @@ impl Evidence {
             requirements: requirements(&tasks),
             query,
             commands,
+            prepared: None,
         };
+        let evidence = Self::seal(binding)?;
+        let context = evidence.context(&tasks)?;
+        Ok((evidence, context))
+    }
+
+    fn seal(binding: Binding) -> Result<Self, String> {
         let encoded = serde_json::to_string(&binding).map_err(|error| error.to_string())?;
         if encoded.len() > MAX_BINDING_BYTES {
             return Err(conduit::i18n::text("review.evidence_limit"));
         }
-        let evidence = Self {
+        Ok(Self {
             binding,
             fingerprint: fingerprint(&encoded),
-        };
+        })
+    }
+
+    fn context(&self, tasks: &[&WorkItem]) -> Result<String, String> {
         let requirements = serde_json::to_string_pretty(&tasks.iter().map(|task| serde_json::json!({
             "task":task.id, "revision":task.acceptance_revision, "goal":task.goal,
             "branch":task.branch, "criteria":task.criteria.iter().map(|c| &c.text).collect::<Vec<_>>()
@@ -276,26 +292,28 @@ impl Evidence {
             &[
                 (
                     "binding",
-                    quote(
-                        &serde_json::to_string_pretty(&evidence)
-                            .map_err(|error| error.to_string())?,
-                    ),
+                    quote(&serde_json::to_string_pretty(self).map_err(|error| error.to_string())?),
                 ),
                 ("requirements", quote(&requirements)),
             ],
         );
-        if evidence.binding.commands.is_some() {
+        if self.binding.commands.is_some() {
             context.push_str("\n\n");
             context.push_str(&conduit::i18n::text("review.commands_hint"));
         }
-        if evidence.binding.controlled.is_some() {
+        if self.binding.controlled.is_some() {
             context.push_str("\n\n");
             context.push_str(&conduit::i18n::text("review.controlled_binding_hint"));
+        }
+        if let Some(summary) = self.prepared_summary() {
+            context.push_str("\n\n");
+            context.push_str(&quote(&summary));
+            context.push_str(&conduit::i18n::text("review.prepared_hint"));
         }
         if context.len() > super::MAX_FEEDBACK_BYTES {
             return Err(conduit::i18n::text("review.evidence_limit"));
         }
-        Ok((evidence, context))
+        Ok(context)
     }
 
     pub fn valid(&self, target: &Target, patch: &str) -> bool {
@@ -395,6 +413,7 @@ pub struct Check {
 }
 
 /// Patch and whole-worktree observations share the same asynchronous ticket.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checked {
     pub patch: Result<String, String>,
     pub worktree: Option<Result<git::observation::Snapshot, String>>,

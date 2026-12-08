@@ -14,7 +14,42 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if !self.writable || self.closing || self.composer_save_pending() {
+            return Err(label("review.cannot_attach").into());
+        }
         self.store.reviews.can_capture_ai(review.patch.len())?;
+        let (evidence, context) =
+            self.capture_review_evidence(&review, query, review::evidence::now())?;
+        if evidence.binding.query.is_some()
+            || evidence
+                .binding
+                .controlled
+                .as_ref()
+                .is_some_and(|runs| !runs.records.is_empty())
+        {
+            let ticket =
+                super::preparation::Ticket::new(self, review, evidence, provider, prompt, cx)?;
+            // Callers first close their diff/inbox dialog. Preparation owns a
+            // separate cancellable view and never exposes a half-built draft.
+            let host = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                if let Some(host) = host.upgrade() {
+                    super::preparation::open(ticket, host, window, cx);
+                }
+            });
+            return Ok(());
+        }
+        review.evidence = Some(Arc::new(evidence));
+        review.brief = Some(Brief::new(format!("{prompt}\n\n{context}")));
+        self.save_structured_review(review, provider, window, cx)
+    }
+
+    pub(super) fn capture_review_evidence(
+        &self,
+        review: &Review,
+        query: Option<CodeQuery>,
+        captured_at: u64,
+    ) -> Result<(Evidence, String), String> {
         let source = self
             .store
             .workspaces
@@ -25,18 +60,15 @@ impl ConduitApp {
                     .iter()
                     .find(|s| Some(s.id) == self.selected_session && !s.archived)
             });
-        let (evidence, context) = Evidence::capture(
+        Evidence::capture(
             review.target.clone(),
             review.fingerprint.clone(),
             source,
             &self.store.workflow.tasks,
             query,
-            review::evidence::now(),
+            captured_at,
             &self.store.reviews.verifications,
-        )?;
-        review.evidence = Some(Arc::new(evidence));
-        review.brief = Some(Brief::new(format!("{prompt}\n\n{context}")));
-        self.save_structured_review(review, provider, window, cx)
+        )
     }
 
     pub(super) fn save_structured_review(
@@ -75,9 +107,12 @@ impl ConduitApp {
             model: session.model.clone(),
         });
         let key = review.key.clone();
+        let checked = review.check.checked_at > 0;
         self.store.reviews.ai.push(review);
         self.persist();
-        self.recheck_review_evidence(&key, cx);
+        if !checked {
+            self.recheck_review_evidence(&key, cx);
+        }
         cx.notify();
         Ok(())
     }
@@ -248,6 +283,10 @@ impl ConduitApp {
                 )],
             ));
         }
+        if let Some(prepared) = evidence.prepared_summary() {
+            text.push('\n');
+            text.push_str(&prepared);
+        }
         text
     }
 
@@ -283,23 +322,13 @@ impl ConduitApp {
         review.check.checked_at = 0;
         let generation = review.check.generation;
         let identity = evidence.fingerprint.clone();
-        let target = review.target.clone();
+        let binding = evidence.binding.clone();
         let key = key.to_owned();
         cx.spawn(async move |this, cx| {
             let (result, checked_at) = cx
                 .background_executor()
                 .spawn(async move {
-                    let patch = query.map_or_else(
-                        || Err(label("review.evidence_unavailable").to_owned()),
-                        |query| query.read(&target, &AtomicBool::new(false)),
-                    );
-                    let worktree = check_worktree.then(|| {
-                        let _permit = review::execution::observation::Permit::acquire()
-                            .ok_or_else(|| label("review.snapshot_busy").to_owned())?;
-                        git::observation::read(&target.workspace, &target.workspace)
-                            .map_err(|error| error.label().to_owned())
-                    });
-                    let result = review::evidence::Checked { patch, worktree };
+                    let result = review::evidence::Checked::read(&binding, &AtomicBool::new(false));
                     (result, review::evidence::now())
                 })
                 .await;
