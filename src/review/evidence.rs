@@ -209,6 +209,8 @@ pub struct Binding {
     pub source: Option<Source>,
     pub requirements: Vec<Requirement>,
     pub query: Option<CodeQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<super::execution::Commands>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -226,6 +228,7 @@ impl Evidence {
         query: Option<CodeQuery>,
         captured_at: u64,
     ) -> Result<(Self, String), String> {
+        let commands = source.map(super::execution::Commands::capture);
         let source = source.map(Source::capture);
         let tasks = linked(&target.workspace, source.as_ref(), tasks);
         let bytes: usize = tasks
@@ -242,6 +245,7 @@ impl Evidence {
             source,
             requirements: requirements(&tasks),
             query,
+            commands,
         };
         let encoded = serde_json::to_string(&binding).map_err(|error| error.to_string())?;
         if encoded.len() > MAX_BINDING_BYTES {
@@ -260,7 +264,7 @@ impl Evidence {
                 .map(|line| format!("    {line}\n"))
                 .collect::<String>()
         };
-        let context = conduit::i18n::format(
+        let mut context = conduit::i18n::format(
             "review.evidence_context",
             &[
                 (
@@ -273,6 +277,10 @@ impl Evidence {
                 ("requirements", quote(&requirements)),
             ],
         );
+        if evidence.binding.commands.is_some() {
+            context.push_str("\n\n");
+            context.push_str(&conduit::i18n::text("review.commands_hint"));
+        }
         if context.len() > super::MAX_FEEDBACK_BYTES {
             return Err(conduit::i18n::text("review.evidence_limit"));
         }
@@ -321,7 +329,16 @@ impl Evidence {
                     && before.user_message == now.user_message
                     && before.history == now.history =>
             {
-                Freshness::Matches
+                if self
+                    .binding
+                    .commands
+                    .as_ref()
+                    .is_some_and(|before| before != &super::execution::Commands::capture(source))
+                {
+                    Freshness::CommandsChanged
+                } else {
+                    Freshness::Matches
+                }
             }
             (Some(_), Some(_)) => Freshness::SourceChanged,
             _ => Freshness::SourceUnknown,
@@ -335,6 +352,7 @@ pub enum Freshness {
     SourceUnknown,
     SourceChanged,
     RequirementsChanged,
+    CommandsChanged,
     CodeUnknown,
     CodeChanged,
     Matches,
@@ -347,6 +365,7 @@ impl Freshness {
             Self::SourceUnknown => "review.evidence_source_unknown",
             Self::SourceChanged => "review.evidence_source_changed",
             Self::RequirementsChanged => "review.evidence_requirements_changed",
+            Self::CommandsChanged => "review.commands_changed",
             Self::CodeUnknown => "review.evidence_code_unknown",
             Self::CodeChanged => "review.evidence_code_changed",
             Self::Matches => "review.evidence_matches",

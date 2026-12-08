@@ -202,7 +202,12 @@ impl ConduitApp {
             _ => Freshness::CodeUnknown,
         };
         let status = match (context, code) {
-            (Freshness::SourceChanged | Freshness::RequirementsChanged, _) => context,
+            (
+                Freshness::SourceChanged
+                | Freshness::RequirementsChanged
+                | Freshness::CommandsChanged,
+                _,
+            ) => context,
             (_, Freshness::CodeChanged) => code,
             (Freshness::SourceUnknown, _) => context,
             _ => code,

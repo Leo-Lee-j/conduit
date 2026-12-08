@@ -1,5 +1,6 @@
 //! Saved feedback remains reachable after a file is renamed, committed or removed.
 use super::*;
+mod execution;
 mod follow_up;
 mod remote;
 
@@ -10,6 +11,7 @@ struct ReviewInbox {
     shown: usize,
     reports_shown: usize,
     remote_shown: usize,
+    expanded_commands: std::collections::HashSet<String>,
     _subscription: Subscription,
 }
 
@@ -82,6 +84,7 @@ impl ConduitApp {
             shown: 30,
             reports_shown: 10,
             remote_shown: 10,
+            expanded_commands: Default::default(),
             _subscription: cx.observe(&host, |_, _, cx| cx.notify()),
         });
         window.open_dialog(cx, move |dialog, window, _| {
@@ -282,6 +285,11 @@ impl Render for ReviewInbox {
                             .child(report.state.label()),
                     )
                     .child(self.report_follow_up(report, cx))
+                    .child(self.command_evidence(
+                        &format!("report-{key}"),
+                        report.evidence.as_deref(),
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(ui_text_size(11.))
@@ -422,6 +430,11 @@ impl Render for ReviewInbox {
                             .child(note.anchor.snippet.clone()),
                     )
                     .child(self.finding_follow_up(note, cx))
+                    .child(self.command_evidence(
+                        &format!("finding-{id}"),
+                        note.ai.as_ref().and_then(|o| o.evidence.as_deref()),
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -570,6 +583,81 @@ mod tests {
                     .revision,
                 2
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn review_commands_expand_and_navigate_only_to_unchanged_source_records(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-command-evidence");
+        cx.simulate_resize(gpui_kit::size(px(1000.), px(1100.)));
+        let key = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                let source = crate::review::execution::tests::source();
+                let session = app.session_mut(1).unwrap();
+                session.provider = source.provider;
+                session.messages = source.messages;
+                let review = review::ai::Review::capture(
+                    Target {
+                        workspace: root.clone(),
+                        path: "a.rs".into(),
+                        source: "working-tree:All".into(),
+                    },
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                )
+                .unwrap();
+                app.prepare_structured_review(
+                    review,
+                    crate::domain::Provider::Claude,
+                    "Review patch",
+                    None,
+                    window,
+                    cx,
+                )
+                .unwrap();
+                let review = &app.store.reviews.ai[0];
+                let key = review.key.clone();
+                assert!(app.input.read(cx).value().contains("cargo test"));
+                assert!(app.input.read(cx).value().contains("not captured"));
+                assert!(app.session_control.runs.is_empty());
+                app.open_review_inbox(window, cx);
+                key
+            })
+        });
+        draw(cx);
+        click(
+            cx,
+            SharedString::from(format!("review-commands-report-{key}")),
+        );
+        let open = SharedString::from(format!("review-command-source-report-{key}-0"));
+        // Changing the result after capture prevents a stale link from navigating.
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[3].detail.push(' ');
+            })
+        });
+        click(cx, open.clone());
+        cx.update(|_, cx| assert_ne!(app.read(cx).selected_session, Some(1)));
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[3].detail.pop();
+            })
+        });
+        click(cx, open);
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(
+                app.message_focus.as_ref().map(|(_, key, _)| key.as_str()),
+                Some("user")
+            );
+            assert!(app.store.reviews.comments.is_empty());
+            assert!(app.store.reviews.viewed.is_empty());
+            assert!(app.session_control.runs.is_empty());
         });
     }
 

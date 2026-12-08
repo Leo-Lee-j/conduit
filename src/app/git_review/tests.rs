@@ -223,6 +223,9 @@ mod structured {
         cx.update(|window, cx| app.update(cx, |app, cx| {
             app.persistence.flush();
             app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            let source = crate::review::execution::tests::source();
+            app.session_mut(1).unwrap().provider = source.provider;
+            app.session_mut(1).unwrap().messages = source.messages;
             app.input.update(cx, |input, cx| input.set_value("developer draft", window, cx));
             let target = Target {workspace:root.clone(), path:"a.rs".into(), source:"working-tree:All".into()};
             let review = Review::capture(target.clone(), PATCH).unwrap();
@@ -244,6 +247,7 @@ mod structured {
             assert_ne!(cross.key, first.key);
             assert_eq!(cross.evidence.as_ref().unwrap().fingerprint, first.evidence.as_ref().unwrap().fingerprint);
             assert_eq!(cross.brief.as_ref().unwrap().text, first.brief.as_ref().unwrap().text);
+            assert_eq!(cross.evidence.as_ref().unwrap().binding.commands.as_ref().unwrap().records[0].command, "cargo test");
             assert!(matches!(cross.follow_up, Some(FollowUp::CrossCheck(_))));
             assert_eq!(app.session(cross.session).unwrap().permission, PermissionLevel::ReadOnly);
             assert!(app.input.read(cx).value().contains("Captured acceptance: preserve drafts"));
@@ -281,6 +285,9 @@ mod structured {
             assert!(matches!(app.store.reviews.ai[2].state, ReportState::Verified(1)));
             assert_eq!(app.store.reviews.comments[0].status, Status::Open);
             assert_eq!(app.store.reviews.comments[0].verifications[0].message, "verify-reply");
+            assert_eq!(app.store.reviews.comments[0].verifications[0].evidence.binding.commands.as_ref().unwrap().records.len(), 1);
+            app.store.reviews.ai.retain(|r| r.key != verify.key);
+            assert_eq!(app.store.reviews.comments[0].verifications[0].evidence.binding.commands.as_ref().unwrap().records[0].exit_code, 0);
             assert_eq!(app.selected_session, Some(1));
             assert_eq!(app.input.read(cx).value().as_ref(), developer_draft);
             assert!(app.store.reviews.viewed.is_empty());

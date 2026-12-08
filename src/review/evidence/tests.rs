@@ -210,3 +210,41 @@ fn oversized_requirement_context_fails_without_truncation() {
         .is_err()
     );
 }
+
+#[test]
+fn command_results_are_bound_persisted_and_rechecked_without_changing_legacy_hashes() {
+    let source = crate::review::execution::tests::source();
+    let evidence = capture(&source, &[]);
+    let mut restored: Evidence =
+        serde_json::from_str(&serde_json::to_string(&evidence).unwrap()).unwrap();
+    assert!(restored.valid(&restored.binding.target, &restored.binding.patch));
+    assert_eq!(
+        restored.binding.commands.as_ref().unwrap().records[0].exit_code,
+        0
+    );
+    let mut changed = source.clone();
+    changed.messages[3].detail = json!({"exitCode":1,"output":"failed"}).to_string();
+    assert_eq!(
+        evidence.context_status(Some(&changed), &[]),
+        Freshness::CommandsChanged
+    );
+    restored.binding.commands.as_mut().unwrap().records[0].exit_code = 1;
+    assert!(!restored.valid(&restored.binding.target, &restored.binding.patch));
+    let mut legacy = serde_json::to_value(&evidence).unwrap();
+    legacy["binding"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commands");
+    let mut legacy: Evidence = serde_json::from_value(legacy).unwrap();
+    legacy.fingerprint = fingerprint(&serde_json::to_string(&legacy.binding).unwrap());
+    assert!(
+        !serde_json::to_string(&legacy.binding)
+            .unwrap()
+            .contains("commands")
+    );
+    assert!(legacy.valid(&legacy.binding.target, &legacy.binding.patch));
+    assert_eq!(
+        legacy.context_status(Some(&changed), &[]),
+        Freshness::Matches
+    );
+}

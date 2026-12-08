@@ -147,6 +147,9 @@ impl Review {
         self.patch
             .len()
             .saturating_add(self.brief.as_ref().map_or(0, |b| b.text.len()))
+            .saturating_add(self.evidence.as_ref().map_or(0, |e| {
+                serde_json::to_string(e).map_or(usize::MAX, |s| s.len())
+            }))
             .saturating_add(self.follow_up.as_ref().map_or(0, |f| {
                 serde_json::to_string(f).map_or(usize::MAX, |s| s.len())
             }))

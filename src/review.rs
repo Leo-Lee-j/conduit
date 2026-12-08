@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 pub mod ai;
 pub mod evidence;
+pub mod execution;
 pub mod follow_up;
 pub mod remote;
 

@@ -276,6 +276,11 @@ impl ReviewInbox {
                         )),
                 )
                 .child(div().text_size(ui_text_size(11.)).child(evidence_status))
+                .child(self.command_evidence(
+                    &format!("verification-{id}-{}", record.review),
+                    Some(record.evidence.as_ref()),
+                    cx,
+                ))
                 .child(
                     Button::new(SharedString::from(format!(
                         "review-verification-source-{id}-{}",
