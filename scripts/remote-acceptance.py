@@ -30,6 +30,14 @@ REQUIRED = {
         "remote::server::tests::native_client_reads_all_pages_and_history_without_local_session_state",
         "app::remote::desktop::tests::remote_sidebar_opens_scoped_session_without_touching_local_selection_or_draft",
     ],
+    "session_management": [
+        "remote::client::commands::management_tests::create_receipts_require_saved_session_and_exact_workspace_engine",
+        "remote::server::tests::session_management::native_create_and_metadata_recover_original_receipts_without_repeating_writes",
+        "remote::server::tests::session_management::archived_pagination_keeps_filter_and_rejects_cross_workspace_results",
+        "app::remote::desktop::reader::management::tests::metadata_edits_bind_version_and_preserve_chat_drafts_and_approvals",
+        "app::remote::desktop::workspace::tests::creation_is_workspace_scoped_and_pending_request_survives_closing",
+        "app::remote::desktop::workspace::tests::workspace_row_opens_remote_reader_without_stacking_dialogs_or_touching_local_draft",
+    ],
     "stream_and_recovery": [
         "remote::server::tests::native_commands::native_sse_auth_refresh_live_reconnect_and_revocation",
         "app::remote::desktop::reader::realtime::tests::stream_epoch_disconnect_and_close_invalidate_controls_without_losing_draft",

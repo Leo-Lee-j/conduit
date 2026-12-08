@@ -137,6 +137,8 @@ enum SavedChange {
     Created {
         id: u64,
         revision: u64,
+        workspace: String,
+        engine: String,
     },
     Metadata {
         id: u64,
@@ -431,6 +433,7 @@ impl ConduitApp {
                 "writable": self.remote_writable(), "scope": "all_workspaces", "desktop_pid": std::process::id(),
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
                 "notifications": self.remote.completions.snapshot(),
+                "session_management": {"version": 1},
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
             Read::Workspaces { offset } => {
@@ -797,6 +800,8 @@ impl ConduitApp {
                     SavedChange::Created {
                         id,
                         revision: self.session_control.revision(id),
+                        workspace,
+                        engine,
                     },
                     cx,
                 )?;
@@ -1086,7 +1091,7 @@ impl ConduitApp {
                     self.session_control.changed(id);
                 }
             }
-            SavedChange::Created { id, revision } => {
+            SavedChange::Created { id, revision, .. } => {
                 if let Some((index, row)) = self.session_control.locate(&self.store.workspaces, id)
                     && self.session_control.revision(id) == revision
                     && self.selected_session != Some(id)
@@ -1171,7 +1176,18 @@ impl ConduitApp {
             };
             let pending = self.remote.pending.remove(index);
             let reply = match result {
-                Ok(()) => Ok(json!({"session_id": pending.change.id().to_string(), "saved": true})),
+                Ok(()) => {
+                    let mut value =
+                        json!({"session_id": pending.change.id().to_string(), "saved": true});
+                    if let SavedChange::Created {
+                        workspace, engine, ..
+                    } = &pending.change
+                    {
+                        value["workspace_id"] = json!(workspace);
+                        value["engine"] = json!(engine);
+                    }
+                    Ok(value)
+                }
                 Err(_) => {
                     self.rollback_remote_change(pending.change, cx);
                     Err(Fault::save_failed())

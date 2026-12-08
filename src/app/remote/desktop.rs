@@ -8,6 +8,7 @@ use crate::remote::{
 use std::sync::mpsc;
 mod notifications;
 mod reader;
+mod workspace;
 
 type StoreJob = mpsc::Receiver<Result<HostStore, String>>;
 
@@ -21,6 +22,7 @@ pub(super) struct DesktopRemote {
     error: Option<String>,
     expanded: HashSet<String>,
     readers: HashMap<RemoteSessionId, Entity<reader::RemoteReader>>,
+    workspaces: HashMap<(HostId, String), Entity<workspace::WorkspaceView>>,
     notices: remote::notices::Tracker,
 }
 
@@ -80,6 +82,13 @@ impl ConduitApp {
             let was_loading = std::mem::take(&mut desktop.loading_registry);
             match result {
                 Ok(store) => {
+                    desktop.workspaces.retain(|_, view| {
+                        let keep = view.read(cx).matches_hosts(&store.hosts);
+                        if !keep {
+                            view.update(cx, |view, cx| view.disconnect(cx));
+                        }
+                        keep
+                    });
                     desktop.readers.retain(|_, reader| {
                         let keep = reader.read(cx).matches_hosts(&store.hosts);
                         if !keep {
@@ -424,6 +433,26 @@ impl ConduitApp {
                 if !open {
                     continue;
                 }
+                let manage_host = id.clone();
+                let manage_workspace = wid.to_owned();
+                let manage_name = workspace["name"].as_str().unwrap_or(wid).to_owned();
+                list = list.child(
+                    div().pl_4().child(
+                        Button::new(SharedString::from(format!("remote-manage-{}-{wid}", id.0)))
+                            .small()
+                            .ghost()
+                            .label(text("manage_sessions"))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.open_remote_workspace(
+                                    &manage_host,
+                                    manage_workspace.clone(),
+                                    manage_name.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+                );
                 let sessions = host
                     .snapshot
                     .sessions
@@ -503,6 +532,9 @@ impl ConduitApp {
         };
         let name = saved.profile.name.clone();
         let session = target.session.clone();
+        for view in self.remote.desktop.workspaces.values() {
+            view.update(cx, |view, cx| view.suspend(cx));
+        }
         for (id, reader) in &self.remote.desktop.readers {
             if id != target {
                 reader.update(cx, |reader, cx| reader.suspend(cx));

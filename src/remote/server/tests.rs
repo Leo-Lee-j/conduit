@@ -1,6 +1,7 @@
 use super::*;
 mod diffs;
 mod native_commands;
+mod session_management;
 
 struct Fixture {
     host: Host,

@@ -173,7 +173,12 @@ impl Client {
             }
             let url = cursor.map_or_else(
                 || path.to_owned(),
-                |cursor| format!("{path}?cursor={cursor}"),
+                |cursor| {
+                    format!(
+                        "{path}{}cursor={cursor}",
+                        if path.contains('?') { '&' } else { '?' }
+                    )
+                },
             );
             let page = self.get_json(&url, token)?;
             budget.bytes += page.to_string().len();
@@ -199,6 +204,50 @@ impl Client {
     pub(crate) fn session(&self, id: &str, token: &str) -> Result<Value, Error> {
         validate_id(id)?;
         self.get_json(&format!("/sessions/{id}"), token)
+    }
+
+    pub(crate) fn sessions(
+        &self,
+        workspace: &str,
+        archived: bool,
+        token: &str,
+    ) -> Result<Vec<Value>, Error> {
+        validate_id(workspace)?;
+        let mut budget = SyncBudget {
+            started: Instant::now(),
+            bytes: 0,
+            pages: 0,
+        };
+        let items = self.pages(
+            &format!("/workspaces/{workspace}/sessions?archived={archived}"),
+            token,
+            &mut budget,
+        )?;
+        if items
+            .iter()
+            .any(|item| item["workspace_id"] != workspace || item["archived"] != archived)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(items)
+    }
+
+    pub(crate) fn metadata(&self, id: &str, token: &str) -> Result<Value, Error> {
+        validate_id(id)?;
+        let value = self.get_json(&format!("/sessions/{id}/metadata"), token)?;
+        if value["session_id"] != id
+            || value["version"]
+                .as_str()
+                .is_none_or(|version| !(3..=128).contains(&version.len()))
+            || value["title"]
+                .as_str()
+                .is_none_or(|title| title.len() > 512)
+            || !value["pinned"].is_boolean()
+            || !value["archived"].is_boolean()
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(value)
     }
 
     pub(crate) fn messages(
@@ -292,10 +341,13 @@ impl Client {
                 .header("User-Agent", concat!("Conduit/", env!("CARGO_PKG_VERSION")))
                 .call()
                 .map_err(|error| Error::Network(error.to_string()))?,
-            ("POST", Some(body)) => {
-                let mut request = self
-                    .agent
-                    .post(&url)
+            ("POST" | "PATCH", Some(body)) => {
+                let request = if method == "PATCH" {
+                    self.agent.patch(&url)
+                } else {
+                    self.agent.post(&url)
+                };
+                let mut request = request
                     .header("Content-Type", "application/json")
                     .header("Authorization", &auth)
                     .header("Accept", "application/json")

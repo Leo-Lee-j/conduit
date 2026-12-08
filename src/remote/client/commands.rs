@@ -13,6 +13,13 @@ pub(crate) enum Action {
 }
 
 #[derive(Clone)]
+pub(crate) enum SessionEdit {
+    Rename(String),
+    Pin(bool),
+    Archive(bool),
+}
+
+#[derive(Clone)]
 pub(crate) struct Command {
     key: String,
     epoch: String,
@@ -23,6 +30,8 @@ pub(crate) struct Command {
     session: String,
     run: Option<String>,
     ticket: Option<String>,
+    method: &'static str,
+    creation: Option<(String, String)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +45,84 @@ pub(crate) enum Progress {
 }
 
 impl Command {
+    fn base(system: &Value, id: &str) -> Result<Self, Error> {
+        let epoch = field(system, "host_epoch")?.to_owned();
+        validate_id(&epoch)?;
+        if system["api_version"] != "v1" || system["writable"] != true {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(Self {
+            key: crate::remote::secret().map_err(|e| Error::Network(e.to_string()))?,
+            epoch,
+            expires: system["server_time"]
+                .as_u64()
+                .and_then(|time| time.checked_add(180))
+                .ok_or(Error::InvalidResponse)?,
+            version: None,
+            path: format!("/sessions/{id}/runs"),
+            body: Value::Null,
+            session: id.to_owned(),
+            run: None,
+            ticket: None,
+            method: "POST",
+            creation: None,
+        })
+    }
+
+    pub(crate) fn create(system: &Value, workspace: &str, engine: &str) -> Result<Self, Error> {
+        validate_id(workspace)?;
+        validate_id(engine)?;
+        if system["session_management"]["version"] != 1
+            || !system["engines"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == engine))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let mut command = Self::base(system, "")?;
+        command.path = "/sessions".into();
+        command.body = json!({"workspace_id":workspace,"engine":engine});
+        command.creation = Some((workspace.into(), engine.into()));
+        Ok(command)
+    }
+
+    pub(crate) fn metadata(
+        system: &Value,
+        metadata: &Value,
+        edit: SessionEdit,
+    ) -> Result<Self, Error> {
+        let id = field(metadata, "session_id")?;
+        validate_id(id)?;
+        let version = field(metadata, "version")?;
+        if !(3..=128).contains(&version.len()) {
+            return Err(Error::InvalidResponse);
+        }
+        let mut command = Self::base(system, id)?;
+        command.method = "PATCH";
+        command.path = format!("/sessions/{id}/metadata");
+        command.version = Some(version.to_owned());
+        command.body = match edit {
+            SessionEdit::Rename(title) => {
+                let title = title.trim();
+                if title.is_empty() || title.contains(['\n', '\r']) || title.chars().count() > 80 {
+                    return Err(Error::InvalidResponse);
+                }
+                json!({"title":title})
+            }
+            SessionEdit::Pin(pinned) => json!({"pinned":pinned}),
+            SessionEdit::Archive(archived) => json!({"archived":archived}),
+        };
+        Ok(command)
+    }
+
+    pub(crate) fn edits_metadata(&self) -> bool {
+        self.method == "PATCH"
+    }
+
+    pub(crate) fn renames_session(&self) -> bool {
+        self.edits_metadata() && self.body["title"].is_string()
+    }
+
     pub(crate) fn new(
         system: &Value,
         session: &Value,
@@ -44,26 +131,7 @@ impl Command {
     ) -> Result<Self, Error> {
         let id = field(session, "id")?;
         validate_id(id)?;
-        let epoch = field(system, "host_epoch")?.to_owned();
-        validate_id(&epoch)?;
-        if system["api_version"] != "v1" || system["writable"] != true {
-            return Err(Error::InvalidResponse);
-        }
-        let expires = system["server_time"]
-            .as_u64()
-            .and_then(|time| time.checked_add(180))
-            .ok_or(Error::InvalidResponse)?;
-        let mut command = Self {
-            key: crate::remote::secret().map_err(|e| Error::Network(e.to_string()))?,
-            epoch,
-            expires,
-            version: None,
-            path: format!("/sessions/{id}/runs"),
-            body: Value::Null,
-            session: id.to_owned(),
-            run: None,
-            ticket: None,
-        };
+        let mut command = Self::base(system, id)?;
         match action {
             Action::Send(text) => {
                 if text.trim().is_empty() || text.len() > crate::remote::MAX_TEXT {
@@ -124,8 +192,13 @@ impl Command {
         if let Some(version) = &self.version {
             headers.push(("If-Match", version.clone()));
         }
-        let receipt =
-            client.request_with_headers("POST", &self.path, token, Some(&self.body), &headers)?;
+        let receipt = client.request_with_headers(
+            self.method,
+            &self.path,
+            token,
+            Some(&self.body),
+            &headers,
+        )?;
         if receipt["operation_id"] != self.key || receipt["host_epoch"] != self.epoch {
             return Err(Error::InvalidResponse);
         }
@@ -178,18 +251,27 @@ impl Command {
             Some("failed") => Progress::Failed(field(&receipt["error"], "message")?.to_owned()),
             Some("succeeded") => {
                 let result = &receipt["result"];
-                let valid = result["session_id"] == self.session
-                    && if self.sent_text().is_some() {
-                        result["saved"] == true
-                    } else {
-                        result["run_id"].as_str() == self.run.as_deref()
-                            && match &self.ticket {
-                                Some(ticket) => {
-                                    result["ticket"] == *ticket && result["submitted"] == true
+                let valid = if let Some((workspace, engine)) = &self.creation {
+                    result["saved"] == true
+                        && result["workspace_id"] == *workspace
+                        && result["engine"] == *engine
+                        && result["session_id"]
+                            .as_str()
+                            .is_some_and(|id| id.parse::<u64>().is_ok())
+                } else {
+                    result["session_id"] == self.session
+                        && if self.sent_text().is_some() || self.edits_metadata() {
+                            result["saved"] == true
+                        } else {
+                            result["run_id"].as_str() == self.run.as_deref()
+                                && match &self.ticket {
+                                    Some(ticket) => {
+                                        result["ticket"] == *ticket && result["submitted"] == true
+                                    }
+                                    None => result["cancel_requested"] == true,
                                 }
-                                None => result["cancel_requested"] == true,
-                            }
-                    };
+                        }
+                };
                 if !valid {
                     return Err(Error::InvalidResponse);
                 }
@@ -248,3 +330,6 @@ mod tests {
         assert_eq!(command.progress(&receipt).unwrap(), Progress::Succeeded);
     }
 }
+
+#[cfg(test)]
+mod management_tests;

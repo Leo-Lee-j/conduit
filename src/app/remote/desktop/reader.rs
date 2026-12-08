@@ -3,6 +3,7 @@ use crate::remote::client::commands::{Action, Command, Progress};
 use crate::remote::client::page_cursor;
 mod controls;
 mod diffs;
+mod management;
 mod realtime;
 mod tools;
 
@@ -24,6 +25,7 @@ struct Page {
     epoch: String,
     system: Value,
     session: Value,
+    metadata: Option<Value>,
     messages: Value,
     approval: Option<Value>,
     started: Instant,
@@ -96,6 +98,8 @@ pub(super) struct RemoteReader {
     id: String,
     epoch: Option<String>,
     session: Option<Value>,
+    metadata: Option<Value>,
+    title_edit: Option<management::TitleEdit>,
     history: History,
     error: Option<String>,
     busy: bool,
@@ -168,6 +172,8 @@ impl RemoteReader {
             id,
             epoch: None,
             session: None,
+            metadata: None,
+            title_edit: None,
             history: History::default(),
             error: None,
             busy: false,
@@ -256,6 +262,11 @@ impl RemoteReader {
                         {
                             return Err(text("stale"));
                         }
+                        let metadata = match client.metadata(&id, &token) {
+                            Ok(value) => Some(value),
+                            Err(remote::client::Error::Http(404 | 405)) => None,
+                            Err(error) => return Err(error.to_string()),
+                        };
                         let system = client
                             .get_json("/system", &token)
                             .map_err(|e| e.to_string())?;
@@ -266,6 +277,7 @@ impl RemoteReader {
                             epoch,
                             system,
                             session: latest,
+                            metadata,
                             messages,
                             approval: approvals["items"]
                                 .as_array()
@@ -299,6 +311,7 @@ impl RemoteReader {
                         reader.epoch = Some(page.epoch);
                         reader.system = page.system;
                         reader.session = Some(page.session);
+                        reader.metadata = page.metadata;
                         reader.approval = page.approval;
                         if restarted {
                             reader.form = None;
@@ -380,6 +393,7 @@ impl Render for RemoteReader {
                 session["activity"].as_str().unwrap_or("")
             )));
         }
+        body = body.child(self.render_management(cx));
         if let Some(error) = &self.error {
             body = body.child(
                 div()

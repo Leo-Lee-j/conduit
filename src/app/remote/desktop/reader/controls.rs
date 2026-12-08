@@ -69,7 +69,7 @@ impl RemoteReader {
         self.fetch(None, cx);
     }
 
-    fn writable(&self) -> bool {
+    pub(super) fn writable(&self) -> bool {
         !self.detached
             && self.system["writable"] == true
             && self.error.is_none()
@@ -151,19 +151,21 @@ impl RemoteReader {
         }
         let ticket = self.approval.as_ref().and_then(|a| a["id"].as_str());
         match Command::new(&self.system, self.session.as_ref().unwrap(), ticket, action) {
-            Ok(command) => {
-                self.generation = self.generation.wrapping_add(1);
-                self.pending = Some(Pending {
-                    command,
-                    draft_revision: self.draft_revision,
-                    progress: Progress::Queued,
-                });
-                self.notice = None;
-                self.check_command(true, cx);
-            }
+            Ok(command) => self.start_command(command, cx),
             Err(error) => self.notice = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    pub(super) fn start_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some(Pending {
+            command,
+            draft_revision: self.draft_revision,
+            progress: Progress::Queued,
+        });
+        self.notice = None;
+        self.check_command(true, cx);
     }
 
     pub(super) fn check_command(&mut self, first: bool, cx: &mut Context<Self>) {
@@ -197,7 +199,11 @@ impl RemoteReader {
         });
     }
 
-    fn finish_command(&mut self, result: Result<Progress, String>, cx: &mut Context<Self>) {
+    pub(super) fn finish_command(
+        &mut self,
+        result: Result<Progress, String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pending) = self.pending.as_mut() else {
             return;
         };
@@ -205,6 +211,11 @@ impl RemoteReader {
             Ok(Progress::Succeeded) => {
                 if let Some(sent) = pending.command.sent_text() {
                     self.clear_draft = Some((sent.to_owned(), pending.draft_revision));
+                } else if pending.command.edits_metadata() {
+                    if pending.command.renames_session() {
+                        self.title_edit = None;
+                    }
+                    self.metadata = None;
                 } else {
                     self.form = None;
                     self.approval = None;
