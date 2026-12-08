@@ -565,29 +565,32 @@ impl ConduitApp {
         .gap_0();
         // Mirrors the conversation toolbar height so the two bottom bars read
         // as one strip.
-        sidebar = sidebar
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(list)
-                    .child(self.sticky_workspace_header(cx)),
-            )
-            .child(
-                StatusBar::new()
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .py_0()
-                    .bg(chrome_background(palette().sidebar_bg))
-                    .px_2()
-                    .gap_1()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(rgb(palette().border)),
-            );
+        sidebar = sidebar.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(list)
+                .child(self.sticky_workspace_header(cx)),
+        );
+        #[cfg(feature = "remote")]
+        {
+            sidebar = sidebar.child(self.remote_hosts_sidebar(cx));
+        }
+        sidebar = sidebar.child(
+            StatusBar::new()
+                .h(px(STATUS_BAR_HEIGHT))
+                .min_w_0()
+                .flex_shrink_0()
+                .py_0()
+                .bg(chrome_background(palette().sidebar_bg))
+                .px_2()
+                .gap_1()
+                .items_center()
+                .border_t_1()
+                .border_color(rgb(palette().border)),
+        );
         sidebar
             .when_some(self.sidebar.menu.clone(), |sidebar, menu| {
                 sidebar.child(deferred(div().absolute().top(px(36.)).left_2().child(menu)))

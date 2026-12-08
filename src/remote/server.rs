@@ -75,17 +75,33 @@ struct Live {
 struct Identity {
     pair: Option<(String, u64)>,
     next_pair_attempt: Option<std::time::Instant>,
-    device: Option<Device>,
+    devices: Vec<Device>,
     operations: HashMap<String, Operation>,
 }
 
 #[derive(Clone)]
 struct Device {
+    kind: DeviceKind,
     id: Arc<str>,
     cookie_hash: [u8; 32],
     csrf: String,
     name: String,
     expires: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceKind {
+    Browser,
+    Native,
+}
+
+impl DeviceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Native => "native",
+        }
+    }
 }
 
 struct Operation {
@@ -159,17 +175,17 @@ impl Host {
         listener.set_nonblocking(true)?;
         // Restore before serving; a failed save keeps Web control off rather than
         // serving an authorization that the next restart could not revoke.
-        let device = match &access {
+        let devices = match &access {
             Some(path) => {
-                let device = restore(path, origin)?;
+                let devices = restore(path, origin)?;
                 let mut saved = super::access::Access::new(origin);
-                saved.device = device.as_ref().map(saved_device);
+                saved.devices = devices.iter().map(saved_device).collect();
                 super::access::save(path, &saved).map_err(|error| {
                     std::io::Error::other(format!("Could not save Web control access: {error}"))
                 })?;
-                device
+                devices
             }
-            None => None,
+            None => Vec::new(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -193,7 +209,7 @@ impl Host {
             identity: Mutex::new(Identity {
                 pair: None,
                 next_pair_attempt: None,
-                device,
+                devices,
                 operations: HashMap::new(),
             }),
             requests,
@@ -249,7 +265,7 @@ impl Host {
         self.0.shutdown.send_replace(true);
         self.0.requests.close();
         let mut identity = self.identity();
-        identity.device = None;
+        identity.devices.clear();
         identity.pair = None;
         drop(identity);
         self.changed();
@@ -266,9 +282,9 @@ impl Host {
 
     pub(crate) fn device_name(&self) -> Option<String> {
         self.identity()
-            .device
-            .as_ref()
-            .filter(|device| device.expires > now())
+            .devices
+            .iter()
+            .find(|device| device.expires > now())
             .map(|device| device.name.clone())
     }
 
@@ -277,7 +293,7 @@ impl Host {
             return Ok(());
         };
         let mut access = super::access::Access::new(&self.0.origin);
-        access.device = identity.device.as_ref().map(saved_device);
+        access.devices = identity.devices.iter().map(saved_device).collect();
         super::access::save(path, &access)
     }
 
@@ -320,18 +336,18 @@ impl Host {
         self.active()
             && self
                 .identity()
-                .device
-                .as_ref()
-                .is_some_and(|current| current.id.as_ref() == device && current.expires > now())
+                .devices
+                .iter()
+                .any(|current| current.id.as_ref() == device && current.expires > now())
     }
 
     pub(crate) fn can_apply(&self, device: &str, operation: &str) -> bool {
         let identity = self.identity();
         self.active()
             && identity
-                .device
-                .as_ref()
-                .is_some_and(|current| current.id.as_ref() == device && current.expires > now())
+                .devices
+                .iter()
+                .any(|current| current.id.as_ref() == device && current.expires > now())
             && identity
                 .operations
                 .get(operation)
@@ -381,6 +397,7 @@ fn lan_ipv4() -> std::io::Result<Ipv4Addr> {
 fn saved_device(device: &Device) -> super::access::SavedDevice {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     super::access::SavedDevice {
+        kind: device.kind.as_str().into(),
         id: device.id.to_string(),
         cookie_hash: URL_SAFE_NO_PAD.encode(device.cookie_hash),
         name: device.name.clone(),
@@ -388,30 +405,36 @@ fn saved_device(device: &Device) -> super::access::SavedDevice {
     }
 }
 
-fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Option<Device>> {
+fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Vec<Device>> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let Some(saved) = super::access::load(path)
-        .filter(|access| access.origin == origin)
-        .and_then(|access| access.device)
-    else {
-        return Ok(None);
+    let Some(access) = super::access::load(path).filter(|access| access.origin == origin) else {
+        return Ok(Vec::new());
     };
-    let expires = saved.last_seen.saturating_add(DEVICE_LIFETIME);
-    let hash = URL_SAFE_NO_PAD
-        .decode(&saved.cookie_hash)
-        .ok()
-        .and_then(|hash| <[u8; 32]>::try_from(hash).ok());
-    let (Some(cookie_hash), true) = (hash, expires > now()) else {
-        return Ok(None);
-    };
-    Ok(Some(Device {
-        id: Arc::from(saved.id),
-        cookie_hash,
-        // CSRF tokens never leave memory; the page reads a new one from /auth/session.
-        csrf: secret()?,
-        name: saved.name,
-        expires,
-    }))
+    access
+        .devices
+        .into_iter()
+        .filter_map(|saved| {
+            let expires = saved.last_seen.saturating_add(DEVICE_LIFETIME);
+            let hash = URL_SAFE_NO_PAD
+                .decode(&saved.cookie_hash)
+                .ok()
+                .and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+            let cookie_hash = hash.filter(|_| expires > now())?;
+            let kind = match saved.kind.as_str() {
+                "native" => DeviceKind::Native,
+                "browser" => DeviceKind::Browser,
+                _ => return None,
+            };
+            Some(Ok(Device {
+                kind,
+                id: Arc::from(saved.id),
+                cookie_hash,
+                csrf: secret().ok()?,
+                name: saved.name,
+                expires,
+            }))
+        })
+        .collect()
 }
 
 impl IntoResponse for Fault {
@@ -537,6 +560,9 @@ async fn same_origin(State(host): State<Host>, request: HttpRequest, next: Next)
         && authority == Some(format!("127.0.0.1:{PORT}").as_str())
         && header_text(headers, "x-forwarded-host") == Some(host.0.authority.as_str())
         && header_text(headers, "x-forwarded-proto") == Some("https");
+    let native_request = header_text(headers, "authorization").is_some()
+        && !headers.contains_key(header::COOKIE)
+        && header_text(headers, "origin").is_none();
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
     let origin = header_text(headers, "origin");
     if !host.active()
@@ -544,7 +570,10 @@ async fn same_origin(State(host): State<Host>, request: HttpRequest, next: Next)
         || !identity_verified
         || (!same_authority && !local_authority)
         || (origin.is_some() && origin != Some(host.origin()))
-        || (!safe && origin != Some(host.origin()))
+        || (!safe
+            && origin != Some(host.origin())
+            && !native_request
+            && request.uri().path() != "/api/remote/v1/auth/pair")
         || (request.uri().path().starts_with("/api/")
             && header_text(headers, "sec-fetch-site")
                 .is_some_and(|site| site != "same-origin" && site != "none"))
@@ -591,7 +620,16 @@ async fn bounded_api(State(host): State<Host>, mut request: HttpRequest, next: N
     result.unwrap_or_else(|_| Fault::unavailable().into_response())
 }
 
-fn token<'a>(host: &Host, headers: &'a HeaderMap) -> Result<&'a str, Fault> {
+fn token<'a>(host: &Host, headers: &'a HeaderMap) -> Result<(&'a str, DeviceKind), Fault> {
+    // Do not fall back to a cookie when an invalid or duplicate bearer is present.
+    if headers.get_all(header::AUTHORIZATION).iter().count() > 1
+        || (headers.contains_key(header::AUTHORIZATION) && headers.contains_key(header::COOKIE))
+    {
+        return Err(unauthorized());
+    }
+    let bearer = header_text(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| value.len() == 43);
     let mut cookies = headers
         .get_all(header::COOKIE)
         .iter()
@@ -600,23 +638,29 @@ fn token<'a>(host: &Host, headers: &'a HeaderMap) -> Result<&'a str, Fault> {
         .filter_map(|cookie| cookie.trim().split_once('='))
         .filter(|(name, _)| *name == host.0.cookie)
         .map(|(_, value)| value);
-    let token = cookies
-        .next()
-        .filter(|value| value.len() == 43)
-        .ok_or_else(unauthorized)?;
-    if cookies.next().is_some() {
+    let cookie = cookies.next().filter(|value| value.len() == 43);
+    if cookies.next().is_some() || (bearer.is_some() && cookie.is_some()) {
         return Err(unauthorized());
     }
-    Ok(token)
+    match (bearer, cookie) {
+        (Some(token), None) => Ok((token, DeviceKind::Native)),
+        (None, Some(token)) => Ok((token, DeviceKind::Browser)),
+        _ => Err(unauthorized()),
+    }
 }
 
 fn auth(host: &Host, headers: &HeaderMap) -> Result<Device, Fault> {
-    let hash: [u8; 32] = Sha256::digest(token(host, headers)?.as_bytes()).into();
+    let (token, kind) = token(host, headers)?;
+    let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let mut identity = host.identity();
     let device = identity
-        .device
-        .as_mut()
-        .filter(|device| device.expires > now() && bool::from(hash.ct_eq(&device.cookie_hash)))
+        .devices
+        .iter_mut()
+        .find(|device| {
+            device.kind == kind
+                && device.expires > now()
+                && bool::from(hash.ct_eq(&device.cookie_hash))
+        })
         .ok_or_else(unauthorized)?;
     // Sliding expiry, renewed at most daily so idle browsers still lapse after the lifetime.
     if device.expires >= now() + DEVICE_LIFETIME - RENEW_INTERVAL {
@@ -630,6 +674,9 @@ fn auth(host: &Host, headers: &HeaderMap) -> Result<Device, Fault> {
 }
 
 fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
+    if device.kind == DeviceKind::Native {
+        return Ok(());
+    }
     if header_text(headers, "x-csrf-token")
         .is_some_and(|token| bool::from(token.as_bytes().ct_eq(device.csrf.as_bytes())))
     {
@@ -640,7 +687,7 @@ fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
 }
 
 fn session_json(device: &Device) -> Value {
-    json!({"device_id": device.id.as_ref(), "device_name": device.name, "csrf_token": device.csrf,
+    json!({"device_id": device.id.as_ref(), "device_name": device.name, "device_kind": device.kind.as_str(), "csrf_token": device.csrf,
         "server_time": now(), "expires_at": device.expires})
 }
 
@@ -657,12 +704,19 @@ fn cookie(host: &Host, value: &str, max_age: u64) -> String {
 struct Pair {
     secret: String,
     device_name: String,
+    #[serde(default)]
+    client: PairClient,
 }
 
-async fn pair(
-    State(host): State<Host>,
-    Json(pair): Json<Pair>,
-) -> Result<impl IntoResponse, Fault> {
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PairClient {
+    #[default]
+    Browser,
+    Native,
+}
+
+async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Response, Fault> {
     let name = pair.device_name.trim();
     if name.is_empty() || name.chars().count() > 80 || pair.secret.len() != 43 {
         return Err(invalid());
@@ -683,61 +737,80 @@ async fn pair(
     {
         return Err(unauthorized());
     }
+    let kind = if pair.client == PairClient::Native {
+        DeviceKind::Native
+    } else {
+        DeviceKind::Browser
+    };
     let token = secret().map_err(|_| Fault::unavailable())?;
     let device = Device {
+        kind,
         id: Arc::from(secret().map_err(|_| Fault::unavailable())?),
         cookie_hash: Sha256::digest(token.as_bytes()).into(),
         csrf: secret().map_err(|_| Fault::unavailable())?,
         name: name.into(),
         expires: now() + DEVICE_LIFETIME,
     };
-    let previous = identity.device.replace(device.clone());
+    let previous = identity.devices.len();
+    identity.devices.push(device.clone());
     if host.persist(&identity).is_err() {
-        identity.device = previous;
+        identity.devices.truncate(previous);
         return Err(Fault::save_failed());
     }
     identity.pair = None;
     drop(identity);
     host.changed();
-    Ok((
-        [(header::SET_COOKIE, cookie(&host, &token, DEVICE_LIFETIME))],
-        Json(session_json(&device)),
-    ))
+    if kind == DeviceKind::Native {
+        Ok(Json(
+            json!({"token": token, "device_id": device.id, "device_name": device.name,
+            "server_time": now(), "expires_at": device.expires}),
+        )
+        .into_response())
+    } else {
+        Ok((
+            [(header::SET_COOKIE, cookie(&host, &token, DEVICE_LIFETIME))],
+            Json(session_json(&device)),
+        )
+            .into_response())
+    }
 }
 
-async fn auth_session(
-    State(host): State<Host>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, Fault> {
+async fn auth_session(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
-    // Renew the browser cookie so an installed page stays paired while it is used.
-    let renewed = cookie(&host, token(&host, &headers)?, DEVICE_LIFETIME);
-    Ok(([(header::SET_COOKIE, renewed)], Json(session_json(&device))))
+    if device.kind == DeviceKind::Browser {
+        // Renew the browser cookie so an installed page stays paired while it is used.
+        let (token, _) = token(&host, &headers)?;
+        let renewed = cookie(&host, token, DEVICE_LIFETIME);
+        Ok(([(header::SET_COOKIE, renewed)], Json(session_json(&device))).into_response())
+    } else {
+        Ok(Json(session_json(&device)).into_response())
+    }
 }
 
-async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<impl IntoResponse, Fault> {
+async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
-    check_csrf(&device, &headers)?;
+    if device.kind == DeviceKind::Browser {
+        check_csrf(&device, &headers)?;
+    }
     let mut identity = host.identity();
-    if identity
-        .device
-        .as_ref()
-        .is_some_and(|current| current.id == device.id)
-    {
-        identity.device = None;
-        if host.persist(&identity).is_err() {
-            // Never leave a signed-out browser restorable after the next launch.
-            drop(identity);
-            let _ = host.revoke();
-        }
+    identity.devices.retain(|current| current.id != device.id);
+    if host.persist(&identity).is_err() {
+        // Never leave a signed-out device restorable after the next launch.
+        drop(identity);
+        let _ = host.revoke();
     } else {
         drop(identity);
     }
     host.changed();
-    Ok((
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, cookie(&host, "", 0))],
-    ))
+    if device.kind == DeviceKind::Native {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        Ok((
+            StatusCode::NO_CONTENT,
+            [(header::SET_COOKIE, cookie(&host, "", 0))],
+        )
+            .into_response())
+    }
 }
 
 async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, Fault> {
@@ -891,8 +964,8 @@ fn submit(
     let fingerprint = digest.finalize().into_bytes().into();
     let mut identity = host.identity();
     if !host.active()
-        || identity.device.as_ref().is_none_or(|device_session| {
-            device_session.id != device.id || device_session.expires <= current
+        || !identity.devices.iter().any(|device_session| {
+            device_session.id == device.id && device_session.expires > current
         })
     {
         return Err(unauthorized());

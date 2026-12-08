@@ -3,19 +3,20 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Access {
     pub version: u32,
     pub origin: String,
-    pub device: Option<SavedDevice>,
+    pub devices: Vec<SavedDevice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SavedDevice {
+    pub kind: String,
     pub id: String,
     /// URL-safe base64 SHA-256 of the cookie token.
     pub cookie_hash: String,
@@ -28,7 +29,7 @@ impl Access {
         Self {
             version: VERSION,
             origin: origin.to_owned(),
-            device: None,
+            devices: Vec::new(),
         }
     }
 }
@@ -74,7 +75,8 @@ mod tests {
         let path = directory.join("remote-control.json");
         assert!(load(&path).is_none());
         let mut access = Access::new("https://desk.example.ts.net");
-        access.device = Some(SavedDevice {
+        access.devices.push(SavedDevice {
+            kind: "browser".into(),
             id: "id".into(),
             cookie_hash: "hash".into(),
             name: "phone".into(),

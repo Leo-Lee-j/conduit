@@ -1,6 +1,9 @@
 //! Loopback HTTP transport. The desktop entity owns all workspace state.
 pub(crate) mod access;
 pub(crate) mod activity;
+pub(crate) mod client;
+pub(crate) mod host_store;
+pub(crate) mod hosts;
 mod server;
 pub(crate) mod tailscale;
 
@@ -26,7 +29,7 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-fn secret() -> std::io::Result<String> {
+pub(crate) fn secret() -> std::io::Result<String> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,

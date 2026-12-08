@@ -12,10 +12,13 @@ use gpui_kit::component::{
 };
 use serde_json::{Value, json};
 mod activity;
+mod desktop;
 mod tailscale;
 
 #[derive(Default)]
 pub(super) struct RemoteUi {
+    hosts: remote::hosts::RemoteHostManager,
+    desktop: desktop::DesktopRemote,
     server: Option<Serving>,
     pending: Vec<PendingSave>,
     error: Option<String>,
@@ -1166,6 +1169,7 @@ impl ConduitApp {
     }
 
     pub(super) fn poll_remote(&mut self, cx: &mut Context<Self>) {
+        self.poll_remote_desktop(cx);
         self.restore_remote(cx);
         self.poll_remote_tailscale(cx);
         self.poll_remote_activity(cx);

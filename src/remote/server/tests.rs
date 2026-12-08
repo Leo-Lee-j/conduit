@@ -1,4 +1,5 @@
 use super::*;
+mod native_commands;
 
 struct Fixture {
     host: Host,
@@ -139,6 +140,185 @@ fn browser_scope_and_revocation() {
             .status(),
         401
     );
+}
+
+#[test]
+fn native_pairing_coexists_with_browser_and_only_revokes_its_own_device() {
+    use crate::remote::client::{Client, HostConfig, Transport};
+    let fixture = Fixture::new();
+    let (cookie, _) = fixture.pair();
+    fixture.host.identity().next_pair_attempt = None;
+    let link = fixture.host.link().unwrap();
+    let client = Client::new(HostConfig {
+        id: "native".into(),
+        name: "Work".into(),
+        origin: format!("{}/", fixture.host.origin()),
+        transport: Transport::Manual,
+        credential_id: "test".into(),
+    })
+    .unwrap();
+    let (device, token) = client
+        .pair(link.split_once("#pair=").unwrap().1, "Desktop")
+        .unwrap();
+    assert_eq!(fixture.host.identity().devices.len(), 2);
+    let auth_url = fixture.api("/auth/session");
+    assert_eq!(
+        client.get_json("/auth/session", &token).unwrap()["device_id"],
+        device
+    );
+    assert_eq!(
+        fixture
+            .agent
+            .get(&auth_url)
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap()
+            .status(),
+        200
+    );
+    for authorization in [format!("Bearer {token}"), "Bearer invalid".into()] {
+        assert_eq!(
+            fixture
+                .agent
+                .get(&auth_url)
+                .header("Cookie", &cookie)
+                .header("Authorization", &authorization)
+                .call()
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    // Browser tokens cannot be presented as native credentials.
+    let browser_token = cookie.split_once('=').unwrap().1;
+    assert!(matches!(
+        client.get_json("/auth/session", browser_token),
+        Err(crate::remote::client::Error::Http(401))
+    ));
+    // Native commands still require epoch, expiry, idempotency and resource version,
+    // but never a browser CSRF token.
+    let submit = |epoch: &str| {
+        fixture
+            .agent
+            .post(fixture.api("/sessions/42/runs"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Conduit-Epoch", epoch)
+            .header("Idempotency-Key", "native-test-request-key")
+            .header("X-Conduit-Request-Expires", (now() + 180).to_string())
+            .header("If-Match", "\"version\"")
+            .send_json(json!({"text":"native message"}))
+            .unwrap()
+    };
+    assert_eq!(submit("old-epoch").status(), 409);
+    assert!(fixture.requests.try_recv().is_err());
+    assert_eq!(submit(fixture.host.epoch()).status(), 202);
+    let Request::Write {
+        device: actor,
+        operation,
+        ..
+    } = fixture.requests.try_recv().unwrap()
+    else {
+        panic!("expected native command")
+    };
+    assert_eq!(actor.as_ref(), device);
+    assert!(fixture.host.can_apply(&actor, &operation));
+    let logout = fixture
+        .agent
+        .post(fixture.api("/auth/logout"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send_empty()
+        .unwrap();
+    assert_eq!(logout.status(), 204);
+    assert!(!logout.headers().contains_key("set-cookie"));
+    assert!(!fixture.host.can_apply(&actor, &operation));
+    assert!(matches!(
+        client.get_json("/auth/session", &token),
+        Err(crate::remote::client::Error::Http(401))
+    ));
+    assert_eq!(
+        fixture
+            .agent
+            .get(auth_url)
+            .header("Cookie", cookie)
+            .call()
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(fixture.host.identity().devices.len(), 1);
+}
+
+#[test]
+fn native_client_reads_all_pages_and_history_without_local_session_state() {
+    use crate::remote::{
+        client::{Client, HostConfig, Transport},
+        hosts::{HostId, HostProfile, RemoteHostState},
+    };
+    let fixture = Fixture::new();
+    let profile = HostProfile {
+        id: HostId("host".into()),
+        name: "Work".into(),
+        origin: fixture.host.origin().into(),
+        transport: Transport::Lan,
+        credential_id: "test".into(),
+    };
+    let client = Client::new(HostConfig::from(&profile)).unwrap();
+    let link = fixture.host.link().unwrap();
+    let (_, token) = client
+        .pair(link.split_once("#pair=").unwrap().1, "Desktop")
+        .unwrap();
+    let epoch = fixture.host.epoch().to_owned();
+    let worker = std::thread::spawn(move || {
+        let state = client
+            .sync_readonly(&token, RemoteHostState::new(profile))
+            .unwrap();
+        assert_eq!(state.snapshot.workspaces.len(), 2);
+        assert_eq!(state.snapshot.sessions["w1"].len(), 2);
+        assert_eq!(state.snapshot.sessions["w2"].len(), 1);
+        let page = client.messages("1", &token, Some(15)).unwrap();
+        assert_eq!(page["items"][0]["text_preview"], "older");
+    });
+    for _ in 0..8 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            if let Ok(request) = fixture.requests.try_recv() {
+                break request;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "client did not issue the expected page request"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let Request::Read { query, reply, .. } = request else {
+            panic!("read-only client issued a write")
+        };
+        let value = match query {
+            Read::System => json!({"api_version":"v1", "host_epoch":epoch}),
+            Read::Workspaces { offset: 0 } => json!({"items":[{"id":"w1"}], "next_cursor":"1"}),
+            Read::Workspaces { offset: 1 } => json!({"items":[{"id":"w2"}], "next_cursor":null}),
+            Read::Sessions {
+                workspace, offset, ..
+            } => {
+                if workspace == "w1" && offset == 0 {
+                    json!({"items":[{"id":"1"}], "next_cursor":"1"})
+                } else if workspace == "w1" {
+                    json!({"items":[{"id":"1"},{"id":"2"}], "next_cursor":null})
+                } else {
+                    json!({"items":[{"id":"2"}], "next_cursor":null})
+                }
+            }
+            Read::Messages {
+                session: 1,
+                before: Some(15),
+            } => {
+                json!({"items":[{"id":"old", "text_preview":"older"}], "next_cursor":null, "transcript_state":"ready"})
+            }
+            _ => panic!("unexpected read"),
+        };
+        reply.send(Ok(value)).unwrap();
+    }
+    worker.join().unwrap();
 }
 
 #[test]
@@ -400,6 +580,7 @@ fn pair_directly(host: &Host) -> String {
             Json(Pair {
                 secret,
                 device_name: "phone".into(),
+                client: PairClient::Browser,
             }),
         ))
         .unwrap_or_else(|fault| panic!("pairing failed: {}", fault.code))
@@ -425,11 +606,16 @@ const TAILNET: &str = "https://desk.example.ts.net";
 fn tailscale_pairing_survives_restart_until_revoked() {
     let path = access_path("restore");
     let (first, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
-    assert!(super::super::access::load(&path).unwrap().device.is_none());
+    assert!(
+        super::super::access::load(&path)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
     let token = pair_directly(&first);
     let saved = super::super::access::load(&path).unwrap();
     assert_eq!(saved.origin, TAILNET);
-    assert_eq!(saved.device.as_ref().unwrap().name, "phone");
+    assert_eq!(saved.devices.first().unwrap().name, "phone");
     assert!(!std::fs::read_to_string(&path).unwrap().contains(&token));
     let epoch = first.epoch().to_owned();
     first.stop();
@@ -458,11 +644,16 @@ fn saved_pairing_is_dropped_when_idle_or_for_another_origin() {
     host.stop();
 
     let mut saved = super::super::access::load(&path).unwrap();
-    saved.device.as_mut().unwrap().last_seen = now() - DEVICE_LIFETIME - 1;
+    saved.devices.first_mut().unwrap().last_seen = now() - DEVICE_LIFETIME - 1;
     super::super::access::save(&path, &saved).unwrap();
     let (idle, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
     assert!(auth(&idle, &cookie_headers(&idle, &token)).is_err());
-    assert!(super::super::access::load(&path).unwrap().device.is_none());
+    assert!(
+        super::super::access::load(&path)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
     idle.stop();
 
     let (host, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
@@ -481,10 +672,10 @@ fn sliding_expiry_renews_after_a_day_of_use() {
     let (host, _requests) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
     let token = pair_directly(&host);
     let stale = now() + DEVICE_LIFETIME - RENEW_INTERVAL - 10;
-    host.identity().device.as_mut().unwrap().expires = stale;
+    host.identity().devices.first_mut().unwrap().expires = stale;
     assert!(auth(&host, &cookie_headers(&host, &token)).unwrap().expires > stale);
     let saved = super::super::access::load(&path).unwrap();
-    assert!(saved.device.unwrap().last_seen + DEVICE_LIFETIME > stale);
+    assert!(saved.devices.first().unwrap().last_seen + DEVICE_LIFETIME > stale);
     host.revoke().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

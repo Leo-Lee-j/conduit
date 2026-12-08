@@ -1,0 +1,250 @@
+//! Immutable, snapshot-bound requests. Recovery always uses the original key,
+//! expiry, version and body; a lost response must never become a new operation.
+use super::{Client, Error, validate_id};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Clone)]
+pub(crate) enum Action {
+    Send(String),
+    Cancel,
+    Decide(bool),
+    Answer(BTreeMap<String, Vec<String>>),
+}
+
+#[derive(Clone)]
+pub(crate) struct Command {
+    key: String,
+    epoch: String,
+    expires: u64,
+    version: Option<String>,
+    path: String,
+    body: Value,
+    session: String,
+    run: Option<String>,
+    ticket: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Queued,
+    Saving,
+    Succeeded,
+    Failed(String),
+    /// Identity changed or the receipt was lost. Require checking the history.
+    NeedsReview,
+}
+
+impl Command {
+    pub(crate) fn new(
+        system: &Value,
+        session: &Value,
+        ticket: Option<&str>,
+        action: Action,
+    ) -> Result<Self, Error> {
+        let id = field(session, "id")?;
+        validate_id(id)?;
+        let epoch = field(system, "host_epoch")?.to_owned();
+        validate_id(&epoch)?;
+        if system["api_version"] != "v1" || system["writable"] != true {
+            return Err(Error::InvalidResponse);
+        }
+        let expires = system["server_time"]
+            .as_u64()
+            .and_then(|time| time.checked_add(180))
+            .ok_or(Error::InvalidResponse)?;
+        let mut command = Self {
+            key: crate::remote::secret().map_err(|e| Error::Network(e.to_string()))?,
+            epoch,
+            expires,
+            version: None,
+            path: format!("/sessions/{id}/runs"),
+            body: Value::Null,
+            session: id.to_owned(),
+            run: None,
+            ticket: None,
+        };
+        match action {
+            Action::Send(text) => {
+                if text.trim().is_empty() || text.len() > crate::remote::MAX_TEXT {
+                    return Err(Error::InvalidResponse);
+                }
+                let version = field(session, "version")?;
+                if !(3..=128).contains(&version.len()) {
+                    return Err(Error::InvalidResponse);
+                }
+                command.version = Some(version.to_owned());
+                command.body = json!({"text": text});
+            }
+            action => {
+                let run = field(session, "run_id")?;
+                validate_id(run)?;
+                command.run = Some(run.to_owned());
+                command.path.push_str(&format!("/{run}"));
+                match action {
+                    Action::Cancel => {
+                        command.path.push_str("/cancel");
+                        command.body = json!({});
+                    }
+                    Action::Decide(_) | Action::Answer(_) => {
+                        let ticket = ticket.ok_or(Error::InvalidResponse)?;
+                        // Ticket IDs originate in CLIs and may contain punctuation.
+                        if ticket.is_empty() || ticket.len() > 1024 {
+                            return Err(Error::InvalidResponse);
+                        }
+                        command.ticket = Some(ticket.to_owned());
+                        let ticket = percent_encoding::utf8_percent_encode(
+                            ticket,
+                            percent_encoding::NON_ALPHANUMERIC,
+                        );
+                        command.path.push_str(&format!("/approvals/{ticket}"));
+                        command.body = match action {
+                            Action::Decide(allow) => json!({"kind":"decision", "allow":allow}),
+                            Action::Answer(answers) => json!({"kind":"answer", "answers":answers}),
+                            _ => unreachable!(),
+                        };
+                    }
+                    Action::Send(_) => unreachable!(),
+                }
+            }
+        }
+        Ok(command)
+    }
+
+    pub(crate) fn sent_text(&self) -> Option<&str> {
+        self.body["text"].as_str()
+    }
+
+    fn submit(&self, client: &Client, token: &str) -> Result<(), Error> {
+        let mut headers = vec![
+            ("X-Conduit-Epoch", self.epoch.clone()),
+            ("Idempotency-Key", self.key.clone()),
+            ("X-Conduit-Request-Expires", self.expires.to_string()),
+        ];
+        if let Some(version) = &self.version {
+            headers.push(("If-Match", version.clone()));
+        }
+        let receipt =
+            client.request_with_headers("POST", &self.path, token, Some(&self.body), &headers)?;
+        if receipt["operation_id"] != self.key || receipt["host_epoch"] != self.epoch {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn advance(
+        &self,
+        client: &Client,
+        token: &str,
+        first: bool,
+    ) -> Result<Progress, Error> {
+        if first {
+            match self.submit(client, token) {
+                Err(Error::Http(status @ (400 | 403 | 409 | 410 | 412 | 413 | 422 | 428))) => {
+                    return Ok(Progress::Failed(Error::Http(status).to_string()));
+                }
+                other => other?,
+            }
+        }
+        let path = format!("/operations/{}", self.key);
+        let receipt = match client.get_json(&path, token) {
+            Err(Error::Http(401)) => return Ok(Progress::NeedsReview),
+            Err(Error::Http(404)) => {
+                // The original POST may never have arrived. The server checks
+                // epoch and expiry before accepting this identical request.
+                match self.submit(client, token) {
+                    Err(Error::Http(400 | 403 | 409 | 410 | 412 | 413 | 422 | 428)) => {
+                        return Ok(Progress::NeedsReview);
+                    }
+                    other => other?,
+                }
+                client.get_json(&path, token)?
+            }
+            other => other?,
+        };
+        self.progress(&receipt)
+    }
+
+    fn progress(&self, receipt: &Value) -> Result<Progress, Error> {
+        if receipt["host_epoch"] != self.epoch {
+            return Ok(Progress::NeedsReview);
+        }
+        if receipt["id"] != self.key {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(match receipt["state"].as_str() {
+            Some("queued") => Progress::Queued,
+            Some("saving") => Progress::Saving,
+            Some("failed") => Progress::Failed(field(&receipt["error"], "message")?.to_owned()),
+            Some("succeeded") => {
+                let result = &receipt["result"];
+                let valid = result["session_id"] == self.session
+                    && if self.sent_text().is_some() {
+                        result["saved"] == true
+                    } else {
+                        result["run_id"].as_str() == self.run.as_deref()
+                            && match &self.ticket {
+                                Some(ticket) => {
+                                    result["ticket"] == *ticket && result["submitted"] == true
+                                }
+                                None => result["cancel_requested"] == true,
+                            }
+                    };
+                if !valid {
+                    return Err(Error::InvalidResponse);
+                }
+                Progress::Succeeded
+            }
+            _ => return Err(Error::InvalidResponse),
+        })
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
+    value[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::InvalidResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipts_must_match_key_epoch_and_exact_target_before_reporting_success() {
+        let system =
+            json!({"api_version":"v1","writable":true,"host_epoch":"epoch1","server_time":1000});
+        let session = json!({"id":"42","version":"\"v1\"","run_id":"run1"});
+        let command =
+            Command::new(&system, &session, Some("ticket1"), Action::Decide(true)).unwrap();
+        assert_eq!(command.expires, 1180); // Based on the host's clock.
+        let mut receipt = json!({"id":command.key,"host_epoch":"epoch1","state":"succeeded",
+            "result":{"session_id":"42","run_id":"run1","ticket":"ticket1","submitted":true}});
+        assert_eq!(command.progress(&receipt).unwrap(), Progress::Succeeded);
+        receipt["result"]["run_id"] = json!("run2");
+        assert!(command.progress(&receipt).is_err());
+        receipt["result"]["run_id"] = json!("run1");
+        receipt["result"]["ticket"] = json!("ticket2");
+        assert!(command.progress(&receipt).is_err());
+        receipt["result"]["ticket"] = json!("ticket1");
+        receipt["id"] = json!("another-request");
+        assert!(command.progress(&receipt).is_err());
+        receipt["host_epoch"] = json!("epoch2");
+        assert_eq!(command.progress(&receipt).unwrap(), Progress::NeedsReview);
+    }
+
+    #[test]
+    fn send_success_requires_saved_receipt_and_valid_text() {
+        let system =
+            json!({"api_version":"v1","writable":true,"host_epoch":"epoch1","server_time":1000});
+        let session = json!({"id":"42","version":"\"v1\""});
+        assert!(Command::new(&system, &session, None, Action::Send(" \n".into())).is_err());
+        assert!(Command::new(&system, &session, None, Action::Cancel).is_err());
+        let command = Command::new(&system, &session, None, Action::Send("hello".into())).unwrap();
+        let mut receipt = json!({"id":command.key,"host_epoch":"epoch1","state":"succeeded", "result":{"session_id":"42"}});
+        assert!(command.progress(&receipt).is_err());
+        receipt["result"]["saved"] = json!(true);
+        assert_eq!(command.progress(&receipt).unwrap(), Progress::Succeeded);
+    }
+}
