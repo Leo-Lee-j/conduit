@@ -15,6 +15,7 @@ mod discard;
 mod ignored;
 mod locks;
 mod log;
+pub mod observation;
 mod push_preview;
 mod review;
 mod selected;
@@ -2380,6 +2381,7 @@ fn run_git_with_environment(
 mod tests {
     include!("git/branch_tests.rs");
     include!("git/lock_tests.rs");
+    include!("git/observation_tests.rs");
     include!("git/push_tests.rs");
     include!("git/stash_tests.rs");
     use super::*;

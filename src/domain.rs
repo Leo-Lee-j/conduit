@@ -310,6 +310,11 @@ impl Usage {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::review::execution::observation::Ledger::is_empty"
+    )]
+    pub command_observations: crate::review::execution::observation::Ledger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_list: Option<crate::task_list::Snapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

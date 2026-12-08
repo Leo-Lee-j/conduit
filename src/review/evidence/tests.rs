@@ -248,3 +248,39 @@ fn command_results_are_bound_persisted_and_rechecked_without_changing_legacy_has
         Freshness::Matches
     );
 }
+
+#[test]
+fn execution_observations_are_covered_by_evidence_integrity_and_freshness() {
+    let mut source = crate::review::execution::tests::source();
+    let legacy = capture(&source, &[]);
+    let ticket = source
+        .command_observations
+        .reserve(&source.messages[3], source.provider)
+        .unwrap();
+    let unavailable = ticket.capture(std::path::Path::new("unused"), None);
+    assert!(source.command_observations.finish(&ticket, unavailable));
+    assert_eq!(
+        legacy.context_status(Some(&source), &[]),
+        Freshness::CommandsChanged
+    );
+    let evidence = capture(&source, &[]);
+    let mut restored: Evidence =
+        serde_json::from_str(&serde_json::to_string(&evidence).unwrap()).unwrap();
+    assert!(restored.valid(&restored.binding.target, &restored.binding.patch));
+    restored.binding.commands.as_mut().unwrap().records[0]
+        .observation
+        .as_mut()
+        .unwrap()
+        .completed
+        .as_mut()
+        .unwrap()
+        .event_at_ms += 1;
+    assert!(!restored.valid(&restored.binding.target, &restored.binding.patch));
+    // The previous command-only binding keeps exactly its original encoding.
+    assert!(
+        !serde_json::to_string(&legacy.binding)
+            .unwrap()
+            .contains("observation")
+    );
+    assert!(legacy.valid(&legacy.binding.target, &legacy.binding.patch));
+}

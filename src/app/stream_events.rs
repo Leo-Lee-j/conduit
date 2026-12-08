@@ -808,6 +808,7 @@ impl ConduitApp {
                         .runs
                         .get(&id)
                         .map(|run| run.worktree.clone());
+                    let mut observed_command = None;
                     if let Some(session) = self.session_mut(id) {
                         let old_len = session.messages.len();
                         let shape = |item: &ChatItem| {
@@ -827,6 +828,10 @@ impl ConduitApp {
                         {
                             files_changed = true;
                         }
+                        let observation_key = match &other {
+                            Event::Tool { key, .. } => Some(format!("{prefix}-{key}")),
+                            _ => None,
+                        };
                         let previous_shape = match &other {
                             Event::Delta { key, .. }
                             | Event::Text { key, .. }
@@ -839,6 +844,7 @@ impl ConduitApp {
                         if let Some(changed_index) =
                             apply_event_indexed(session, &prefix, other, &mut index)
                         {
+                            observed_command = observation_key;
                             if session.messages[changed_index].kind == ItemKind::Tool
                                 && let Some(root) = &file_root
                             {
@@ -874,6 +880,9 @@ impl ConduitApp {
                     }
                     if let Some(run) = self.session_control.runs.get_mut(&id) {
                         run.message_index = index;
+                    }
+                    if let Some(key) = observed_command {
+                        self.observe_review_command(id, &key, cx);
                     }
                 }
             }

@@ -597,10 +597,17 @@ mod tests {
             app.update(cx, |app, cx| {
                 app.persistence.flush();
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
-                let source = crate::review::execution::tests::source();
+                let mut source = crate::review::execution::tests::source();
+                let ticket = source
+                    .command_observations
+                    .reserve(&source.messages[3], source.provider)
+                    .unwrap();
+                let unavailable = ticket.capture(&root, None);
+                assert!(source.command_observations.finish(&ticket, unavailable));
                 let session = app.session_mut(1).unwrap();
                 session.provider = source.provider;
                 session.messages = source.messages;
+                session.command_observations = source.command_observations;
                 let review = review::ai::Review::capture(
                     Target {
                         workspace: root.clone(),
@@ -622,7 +629,25 @@ mod tests {
                 let review = &app.store.reviews.ai[0];
                 let key = review.key.clone();
                 assert!(app.input.read(cx).value().contains("cargo test"));
-                assert!(app.input.read(cx).value().contains("not captured"));
+                assert!(
+                    app.input
+                        .read(cx)
+                        .value()
+                        .contains(conduit::i18n::text_static("review.commands_hint"))
+                );
+                assert!(
+                    review
+                        .evidence
+                        .as_ref()
+                        .unwrap()
+                        .binding
+                        .commands
+                        .as_ref()
+                        .unwrap()
+                        .records[0]
+                        .observation
+                        .is_some()
+                );
                 assert!(app.session_control.runs.is_empty());
                 app.open_review_inbox(window, cx);
                 key

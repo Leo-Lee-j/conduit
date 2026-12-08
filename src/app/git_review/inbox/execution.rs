@@ -118,6 +118,29 @@ impl ReviewInbox {
                         )),
                 );
             }
+            if let Some(observation) = &record.observation {
+                row = row.child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .child(observation.comparison_label()),
+                );
+                for (phase, capture) in [
+                    ("review.snapshot_running", observation.running.as_ref()),
+                    ("review.snapshot_completed", observation.completed.as_ref()),
+                ] {
+                    row = row.child(
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(snapshot_label(phase, capture)),
+                    );
+                }
+            } else {
+                row = row.child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .child(label("review.snapshot_missing")),
+                );
+            }
             if let Some(source) = evidence.binding.source.clone() {
                 let record = record.clone();
                 let user = commands.user_message.clone().unwrap_or_default();
@@ -185,4 +208,48 @@ impl ReviewInbox {
             }
         }
     }
+}
+
+fn snapshot_label(
+    phase: &str,
+    capture: Option<&review::execution::observation::Capture>,
+) -> String {
+    let Some(capture) = capture else {
+        return format!(
+            "{}: {}",
+            conduit::i18n::text(phase),
+            label("review.snapshot_missing")
+        );
+    };
+    let time = |value: Option<u64>| {
+        value
+            .and_then(|v| i64::try_from(v).ok())
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
+            .unwrap_or_else(|| "?".into())
+    };
+    let result = match &capture.state {
+        Some(Ok(snapshot)) => conduit::i18n::format(
+            "review.snapshot_content",
+            &[
+                ("root", snapshot.root.display().to_string()),
+                ("head", snapshot.head.clone()),
+                ("fingerprint", snapshot.fingerprint.clone()),
+                ("files", snapshot.files.to_string()),
+                ("bytes", snapshot.bytes.to_string()),
+            ],
+        ),
+        Some(Err(error)) => error.label().into(),
+        None => label("review.snapshot_missing").into(),
+    };
+    conduit::i18n::format(
+        "review.snapshot_phase",
+        &[
+            ("phase", conduit::i18n::text(phase)),
+            ("event", time(Some(capture.event_at_ms))),
+            ("start", time(capture.started_at_ms)),
+            ("end", time(capture.finished_at_ms)),
+            ("result", result),
+        ],
+    )
 }

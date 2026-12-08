@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 
+pub mod observation;
+
 const MAX_MESSAGES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_SCAN_BYTES: usize = 256 * 1024;
@@ -33,6 +35,8 @@ pub struct Execution {
     /// Hashes cover the complete stored input/result, before preview truncation.
     pub input_fingerprint: String,
     pub result_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<observation::Observation>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +93,9 @@ impl Commands {
                 capture.omitted += 1;
                 continue;
             }
-            let Some(record) = Execution::capture(item, &input, source.provider) else {
+            let Some(record) =
+                Execution::capture(item, &input, source.provider).map(|r| r.observed(source))
+            else {
                 capture.unavailable += 1;
                 continue;
             };
@@ -204,10 +210,22 @@ impl Execution {
             output_truncated: output_bytes > MAX_OUTPUT_BYTES,
             input_fingerprint: fingerprint(&item.input),
             result_fingerprint: fingerprint(&item.detail),
+            observation: None,
         })
     }
 
+    fn observed(mut self, source: &SessionRecord) -> Self {
+        self.observation = source.command_observations.for_execution(&self).cloned();
+        self
+    }
+
     pub fn matches(&self, source: &SessionRecord) -> bool {
+        // Observations are retained historical annotations. Evicting the live
+        // ledger must not prevent opening an otherwise unchanged command.
+        let expected = Self {
+            observation: None,
+            ..self.clone()
+        };
         let mut items = source
             .messages
             .iter()
@@ -221,7 +239,7 @@ impl Execution {
             && command_input(item, source.provider)
                 .and_then(|input| Self::capture(item, &input, source.provider))
                 .as_ref()
-                == Some(self)
+                == Some(&expected)
     }
 
     pub fn matches_turn(&self, source: &SessionRecord, user: &str) -> bool {

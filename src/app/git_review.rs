@@ -894,3 +894,4 @@ mod tests;
 mod ai;
 mod follow_up;
 mod inbox;
+mod observation;

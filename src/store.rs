@@ -1533,6 +1533,7 @@ mod tests {
         };
         store.save_to(&path).unwrap();
         store.workspaces[0].sessions.push(SessionRecord {
+            command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),
             is_subagent: false,
