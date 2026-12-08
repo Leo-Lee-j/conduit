@@ -1,7 +1,9 @@
 use super::*;
+mod devices;
 mod diffs;
 mod native_commands;
 mod native_models;
+mod pairing;
 mod session_management;
 
 struct Fixture {
@@ -679,7 +681,7 @@ fn tailscale_pairing_survives_restart_until_revoked() {
     assert_ne!(second.epoch(), epoch);
     let device = auth(&second, &cookie_headers(&second, &token)).unwrap();
     assert_eq!(device.name, "phone");
-    assert_eq!(second.device_name().as_deref(), Some("phone"));
+    assert_eq!(second.paired_devices()[0].name, "phone");
     assert!(auth(&second, &cookie_headers(&second, &"x".repeat(43))).is_err());
 
     second.revoke().unwrap();

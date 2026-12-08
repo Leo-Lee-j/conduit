@@ -21,6 +21,12 @@ HELPER = "remote::tailscale::tests::command_test_child"
 # These are coverage gates, not the complete selection. Every discovered test in
 # app::remote and remote runs, so newly added cases are picked up automatically.
 REQUIRED = {
+    "pairing_qr": [
+        "remote::server::tests::pairing::pairing_links_share_deadline_refresh_invalidates_and_success_consumes",
+        "remote::server::tests::pairing::pairing_expiry_never_renews_by_observation_or_accepts_an_expired_code",
+        "app::remote::pairing::tests::pairing_qr_decodes_exact_url_with_quiet_zone_at_common_display_scales",
+        "app::remote::pairing::tests::pairing_qr_clicks_share_refresh_hide_consume_and_reject_stale_hosts",
+    ],
     "pairing": [
         "remote::server::tests::native_pairing_coexists_with_browser_and_only_revokes_its_own_device",
         "remote::server::tests::tailscale_pairing_survives_restart_until_revoked",
@@ -29,6 +35,14 @@ REQUIRED = {
     "history_and_navigation": [
         "remote::server::tests::native_client_reads_all_pages_and_history_without_local_session_state",
         "app::remote::desktop::tests::remote_sidebar_opens_scoped_session_without_touching_local_selection_or_draft",
+    ],
+    "host_device_management": [
+        "remote::server::tests::devices::host_revokes_one_device_and_rejects_its_stream_pending_read_and_queued_write",
+        "remote::server::tests::devices::host_device_revocation_persists_without_revoking_same_named_peer",
+        "remote::server::tests::devices::device_list_hides_expired_pairings_and_stopped_hosts",
+        "remote::server::tests::devices::device_revocation_save_failure_stops_host_and_clears_saved_grants",
+        "remote::server::tests::devices::device_revocation_reports_failure_to_clear_saved_grants",
+        "app::remote::devices::tests::host_device_panel_refreshes_and_revokes_only_clicked_pairing",
     ],
     "session_management": [
         "remote::client::commands::management_tests::create_receipts_require_saved_session_and_exact_workspace_engine",
@@ -82,6 +96,7 @@ REQUIRED = {
     ],
 }
 PENDING = [
+    ("phone_qr_scan", "Phone camera: scan visible QR code, pair, refresh/expire and verify old code rejection"),
     ("two_machine_lan", "Two computers: LAN routing, firewall and native pairing"),
     ("two_machine_tailscale", "Two computers: real Tailscale login, Serve HTTPS and reconnect"),
     ("real_cli", "Real CLI send, stop, approval, answer and persisted result"),

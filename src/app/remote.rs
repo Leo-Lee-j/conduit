@@ -13,8 +13,10 @@ use gpui_kit::component::{
 use serde_json::{Value, json};
 mod activity;
 mod desktop;
+mod devices;
 mod diffs;
 mod messages;
+mod pairing;
 mod tailscale;
 
 #[derive(Default)]
@@ -23,6 +25,8 @@ pub(super) struct RemoteUi {
     desktop: desktop::DesktopRemote,
     pub(super) completions: remote::notices::CompletionLog,
     server: Option<Serving>,
+    paired_devices: Vec<remote::PairedDevice>,
+    pairing_qr: Option<pairing::PairingQr>,
     pending: Vec<PendingSave>,
     diff_jobs: usize,
     error: Option<String>,
@@ -50,14 +54,18 @@ impl RemoteUi {
     /// Stops serving but keeps a saved Tailscale pairing for the next launch.
     pub(super) fn stop(&mut self) {
         self.tailscale_task = None;
+        self.paired_devices.clear();
+        self.pairing_qr = None;
         if let Some(server) = self.server.take() {
             server.host.stop();
         }
     }
 
-    /// Stops serving and forgets the paired browser, including the saved authorization.
+    /// Stops serving and forgets all paired devices, including saved authorization.
     pub(super) fn revoke(&mut self) {
         self.tailscale_task = None;
+        self.paired_devices.clear();
+        self.pairing_qr = None;
         self.error = None;
         if let Some(server) = self.server.take()
             && let Err(error) = server.host.revoke()
@@ -364,6 +372,7 @@ impl ConduitApp {
             ));
         }
         let (host, requests) = start()?;
+        self.remote.pairing_qr = None;
         self.remote.server = Some(Serving {
             host: host.clone(),
             revision: self.session_control.global_revision,
@@ -1167,6 +1176,8 @@ impl ConduitApp {
         self.poll_remote_desktop(cx);
         self.restore_remote(cx);
         self.poll_remote_tailscale(cx);
+        self.poll_remote_devices(cx);
+        self.poll_remote_pairing(cx);
         self.poll_remote_activity(cx);
         let mut index = 0;
         while index < self.remote.pending.len() {
@@ -1269,12 +1280,10 @@ impl ConduitApp {
                     server.host.origin(),
                     self.remote_settings_text("all_workspaces")
                 );
-                if let Some(device) = server.host.device_name() {
-                    status.push_str(&format!(
-                        " · {}{device}",
-                        self.remote_settings_text("paired_device")
-                    ));
-                }
+                status.push_str(&format!(
+                    " · {}",
+                    devices::count_text(server.host.paired_devices().len())
+                ));
                 status
             } else {
                 self.remote_settings_text("off")
@@ -1283,6 +1292,7 @@ impl ConduitApp {
         let setup = self.remote_settings_text("tailscale_setup");
         let stop = self.remote_settings_text("stop");
         let copy = self.remote_settings_text("copy_pair");
+        let manage = self.remote_settings_text("manage_devices");
         let ready = !disabled && self.remote_writable();
         settings::settings_section(self.remote_settings_text("title")).items(vec![
             SettingItem::new(
@@ -1294,8 +1304,10 @@ impl ConduitApp {
                 SettingField::render(move |_, _, _| {
                     let view = view.clone();
                     let second = view.clone();
+                    let manage_view = view.clone();
                     if active {
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 Button::new("remote-pair")
@@ -1303,6 +1315,16 @@ impl ConduitApp {
                                     .label(copy.clone())
                                     .on_click(move |_, _, cx| {
                                         view.update(cx, |app, cx| app.copy_remote_pair(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("remote-manage-devices")
+                                    .small()
+                                    .label(manage.clone())
+                                    .on_click(move |_, window, cx| {
+                                        manage_view.update(cx, |app, cx| {
+                                            app.remote_setup_dialog(window, cx)
+                                        });
                                     }),
                             )
                             .child(
@@ -1343,6 +1365,7 @@ impl ConduitApp {
             }
             Err(error) => error.to_string(),
         });
+        self.poll_remote_pairing(cx);
         cx.notify();
     }
 }

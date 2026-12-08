@@ -2,7 +2,7 @@
 
 设计草案 v0.2（2026-11-18）。Web 试用版已实现会话查看、发送、停止、管理，以及常见审批和已映射的问题表单；应用配置和更完整的授权管理仍待实现。需求是通过外网用手机控制这台 Windows 电脑上的 Conduit 并修改应用配置。本文是后续开发依据，不代表手机真机联网或安全验收已完成。
 
-> Web 试用版已有桌面端入口和会话操控。功能范围与使用方法见 [Web 远控试用](../remote.md)。
+> Web 试用版已有桌面端入口和会话操控；主机端已支持设备列表、逐台撤销及本机生成的二维码配对，相机真机扫码待验收，设备权限细分仍待实现。功能范围与使用方法见 [Web 远控试用](../remote.md)。
 
 
 协议草案见 [OpenAPI](mobile-remote-control.openapi.json)，架构源文件见 [Mermaid](../diagrams/mobile-session-control.mmd)。现有行为以[架构](../architecture.md)、[会话与存储](../sessions.md)和[设置](../settings.md)为准。

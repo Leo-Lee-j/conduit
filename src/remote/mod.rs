@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub(crate) use server::{Host, LiveMessage};
+pub(crate) use server::{Host, LiveMessage, PairedDevice, PairingLink};
 
 pub(crate) const PORT: u16 = 47831;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;

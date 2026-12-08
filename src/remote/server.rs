@@ -37,6 +37,11 @@ const LISTEN_PORT: u16 = if cfg!(test) { 0 } else { PORT };
 #[derive(Clone)]
 pub(crate) struct Host(Arc<Shared>);
 
+mod devices;
+pub(crate) use devices::PairedDevice;
+mod pairing;
+pub(crate) use pairing::PairingLink;
+
 struct Shared {
     origin: String,
     authority: String,
@@ -272,21 +277,13 @@ impl Host {
         self.changed();
     }
 
-    /// Stops serving and forgets the paired browser so the next launch cannot restore it.
+    /// Stops serving and forgets all paired devices, including saved authorization.
     pub(crate) fn revoke(&self) -> std::io::Result<()> {
         self.stop();
         match &self.0.access {
             Some(path) => super::access::clear(path),
             None => Ok(()),
         }
-    }
-
-    pub(crate) fn device_name(&self) -> Option<String> {
-        self.identity()
-            .devices
-            .iter()
-            .find(|device| device.expires > now())
-            .map(|device| device.name.clone())
     }
 
     fn persist(&self, identity: &Identity) -> std::io::Result<()> {
@@ -299,9 +296,7 @@ impl Host {
     }
 
     pub(crate) fn link(&self) -> std::io::Result<String> {
-        let secret = secret()?;
-        self.identity().pair = Some((secret.clone(), now() + PAIR_LIFETIME));
-        Ok(format!("{}/#pair={secret}", self.origin()))
+        Ok(self.pairing_link(false)?.url().to_owned())
     }
 
     pub(crate) fn changed(&self) {
@@ -794,16 +789,8 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response
     if device.kind == DeviceKind::Browser {
         check_csrf(&device, &headers)?;
     }
-    let mut identity = host.identity();
-    identity.devices.retain(|current| current.id != device.id);
-    if host.persist(&identity).is_err() {
-        // Never leave a signed-out device restorable after the next launch.
-        drop(identity);
-        let _ = host.revoke();
-    } else {
-        drop(identity);
-    }
-    host.changed();
+    // The same fail-closed persistence rule applies to local and remote revocation.
+    let _ = host.revoke_device(&device.id);
     if device.kind == DeviceKind::Native {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
