@@ -3,6 +3,9 @@ use crate::remote::client::commands::{Action, Command, Progress};
 use crate::remote::client::page_cursor;
 mod controls;
 mod realtime;
+mod tools;
+
+const MAX_HISTORY_ITEMS: usize = 1200;
 
 pub(super) fn session_state(session: &Value) -> String {
     text(match session["state"].as_str() {
@@ -30,6 +33,7 @@ struct History {
     items: Vec<Value>,
     cursor: Option<usize>,
     state: String,
+    expanded_tools: HashSet<String>,
 }
 
 impl History {
@@ -72,6 +76,13 @@ impl History {
                 self.cursor = next;
             }
         }
+        let excess = self.items.len().saturating_sub(MAX_HISTORY_ITEMS);
+        self.items.drain(..excess);
+        self.expanded_tools.retain(|id| {
+            self.items
+                .iter()
+                .any(|item| item["id"].as_str() == Some(id.as_str()) && item["kind"] == "tool")
+        });
         self.state = state.to_owned();
         Ok(())
     }
@@ -382,14 +393,18 @@ impl Render for RemoteReader {
                     .small()
                     .ghost()
                     .label(text("older"))
-                    .disabled(self.busy || self.history.items.len() >= 1200)
+                    .disabled(self.busy || self.history.items.len() >= MAX_HISTORY_ITEMS)
                     .on_click(cx.listener(move |reader, _, _, cx| reader.fetch(Some(cursor), cx))),
             );
-            if self.history.items.len() >= 1200 {
-                messages = messages.child(text("history_limit"));
-            }
+        }
+        if self.history.items.len() >= MAX_HISTORY_ITEMS {
+            messages = messages.child(text("history_limit"));
         }
         for item in &self.history.items {
+            if item["kind"] == "tool" {
+                messages = messages.child(self.render_tool(item, cx));
+                continue;
+            }
             let kind = match item["kind"].as_str() {
                 Some("user") => "user",
                 Some("error") => "error",

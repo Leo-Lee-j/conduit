@@ -847,6 +847,7 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
 struct Page {
     cursor: Option<usize>,
     archived: Option<bool>,
+    tools: Option<bool>,
 }
 
 async fn system(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
@@ -916,6 +917,7 @@ async fn messages(
         Read::Messages {
             session,
             before: page.cursor,
+            tools: page.tools.unwrap_or(false),
         },
     )
     .await

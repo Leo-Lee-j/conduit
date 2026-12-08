@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use serde_json::{Value, json};
 mod activity;
 mod desktop;
+mod messages;
 mod tailscale;
 
 #[derive(Default)]
@@ -520,6 +521,7 @@ impl ConduitApp {
             Read::Messages {
                 session: id,
                 before,
+                tools,
             } => {
                 let session = self.remote_target(id)?;
                 if !session.transcript.loaded {
@@ -533,37 +535,7 @@ impl ConduitApp {
                         json!({"items": [], "next_cursor": null, "transcript_state": "loading"}),
                     );
                 }
-                let mut items = Vec::new();
-                let mut cursor = before
-                    .unwrap_or(session.messages.len())
-                    .min(session.messages.len());
-                while cursor > 0 && items.len() < remote::PAGE_SIZE {
-                    cursor -= 1;
-                    let item = &session.messages[cursor];
-                    let kind = match item.kind {
-                        ItemKind::User => "user",
-                        ItemKind::Assistant => "assistant",
-                        ItemKind::Error => "error",
-                        _ => continue,
-                    };
-                    let (preview, truncated) = if item.kind == ItemKind::Error {
-                        (
-                            "The engine reported an error. Check the desktop for details.",
-                            false,
-                        )
-                    } else {
-                        shortened(&item.text, 32 * 1024)
-                    };
-                    let mut entry = json!({"id": item.key, "kind": kind, "text_preview": preview, "content_truncated": truncated, "created_at": item.created_at});
-                    if item.kind == ItemKind::Error {
-                        entry["error"] = remote_error(&session.messages, cursor);
-                    }
-                    items.push(entry);
-                }
-                items.reverse();
-                Ok(
-                    json!({"items": items, "next_cursor": (cursor > 0).then(|| cursor.to_string()), "transcript_state": "ready"}),
-                )
+                Ok(messages::page(&session.messages, before, tools))
             }
         }
     }

@@ -112,6 +112,7 @@ pub(crate) enum Read {
     Messages {
         session: u64,
         before: Option<usize>,
+        tools: bool,
     },
 }
 

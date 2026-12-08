@@ -209,8 +209,8 @@ impl Client {
     ) -> Result<Value, Error> {
         validate_id(id)?;
         let path = before.map_or_else(
-            || format!("/sessions/{id}/messages"),
-            |before| format!("/sessions/{id}/messages?cursor={before}"),
+            || format!("/sessions/{id}/messages?tools=true"),
+            |before| format!("/sessions/{id}/messages?tools=true&cursor={before}"),
         );
         let page = self.get_json(&path, token)?;
         if !page["items"].is_array()

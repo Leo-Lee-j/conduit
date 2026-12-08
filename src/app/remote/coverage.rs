@@ -170,6 +170,7 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
                     Read::Messages {
                         session: 2,
                         before: None,
+                        tools: false,
                     },
                     cx,
                 )

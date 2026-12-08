@@ -311,12 +311,64 @@ fn native_client_reads_all_pages_and_history_without_local_session_state() {
             Read::Messages {
                 session: 1,
                 before: Some(15),
+                tools: true,
             } => {
                 json!({"items":[{"id":"old", "text_preview":"older"}], "next_cursor":null, "transcript_state":"ready"})
             }
             _ => panic!("unexpected read"),
         };
         reply.send(Ok(value)).unwrap();
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn browser_tool_history_requires_an_explicit_query() {
+    let fixture = Fixture::new();
+    let (cookie, _) = fixture.pair();
+    let url = fixture.api("/sessions/42/messages");
+    let worker = std::thread::spawn(move || {
+        for suffix in ["", "?tools=false", "?tools=true&cursor=5"] {
+            let response = ureq::get(format!("{url}{suffix}"))
+                .header("Cookie", &cookie)
+                .call()
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+    });
+    for (expected, cursor) in [(false, None), (false, None), (true, Some(5))] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            if let Ok(request) = fixture.requests.try_recv() {
+                break request;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing history request"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let Request::Read {
+            query:
+                Read::Messages {
+                    session,
+                    before,
+                    tools,
+                },
+            reply,
+            ..
+        } = request
+        else {
+            panic!("expected history read")
+        };
+        assert_eq!(session, 42);
+        assert_eq!(before, cursor);
+        assert_eq!(tools, expected);
+        reply
+            .send(Ok(
+                json!({"items":[],"next_cursor":null,"transcript_state":"ready"}),
+            ))
+            .unwrap();
     }
     worker.join().unwrap();
 }
