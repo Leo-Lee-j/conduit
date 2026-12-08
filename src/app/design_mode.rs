@@ -60,10 +60,10 @@ struct PendingSave {
     created: Option<CreatedSession>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct NavigationTarget {
-    pub(super) workspace: PathBuf,
-    pub(super) session: Option<u64>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NavigationTarget {
+    pub(crate) workspace: PathBuf,
+    pub(crate) session: Option<u64>,
 }
 
 struct CreatedSession {
@@ -110,6 +110,22 @@ impl ConduitApp {
             workspace: self.selected_workspace_path()?,
             session: self.selected_session,
         })
+    }
+
+    pub(super) fn remember_coding_target(&mut self) {
+        if self.design_ui.mode != WorkMode::Coding {
+            return;
+        }
+        let Some(target) = self.design_navigation_target() else {
+            return;
+        };
+        if self.store.ui.last_coding_target.as_ref() != Some(&target)
+            || self.store.ui.last_work_mode != WorkMode::Coding
+        {
+            self.store.ui.last_coding_target = Some(target);
+            self.store.ui.last_work_mode = WorkMode::Coding;
+            self.dirty = true;
+        }
     }
 
     fn restore_design_navigation(

@@ -1108,6 +1108,7 @@ impl ConduitApp {
         self.selected_workspace = Some(workspace);
         self.selected_session = session;
         self.design_session_navigated();
+        self.remember_coding_target();
         self.ensure_selected_transcript(cx);
         self.trim_transcripts();
         if activate_chat
