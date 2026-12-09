@@ -140,6 +140,11 @@ fn device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_
                 "/sessions/42/models",
                 json!({"channel":"cli","model":null}),
             ),
+            (
+                "PATCH",
+                "/sessions/42/models",
+                json!({"channel":"cli","model":null,"reasoning_effort":"high"}),
+            ),
         ]
         .into_iter()
         .enumerate()

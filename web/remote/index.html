@@ -103,6 +103,8 @@
       <p class="muted">使用电脑上已配置的模型。保存后从下一条消息生效。</p>
       <label for="model-channel">服务</label><select id="model-channel" required></select>
       <label for="model-name">模型</label><select id="model-name"></select>
+      <label id="model-reasoning-label" for="model-reasoning" hidden>推理强度</label><select id="model-reasoning" hidden></select>
+      <p id="model-reasoning-hint" class="muted" role="status" hidden></p>
       <p id="model-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="model-save" class="primary">保存</button></div>
     </form>

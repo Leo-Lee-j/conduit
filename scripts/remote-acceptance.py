@@ -21,6 +21,15 @@ HELPER = "remote::tailscale::tests::command_test_child"
 # These are coverage gates, not the complete selection. Every discovered test in
 # app::remote and remote runs, so newly added cases are picked up automatically.
 REQUIRED = {
+    "reasoning_settings": [
+        "remote::client::models::tests::reasoning_catalog_preserves_defaults_and_rejects_partial_or_invalid_capabilities",
+        "remote::client::commands::model_tests::reasoning_commands_use_exact_levels_and_reject_unadvertised_or_read_only_changes",
+        "remote::server::tests::native_models::reasoning_http_rejects_unknown_levels_and_conflicting_retries",
+        "app::remote::reasoning_tests::reasoning_uses_host_capabilities_and_saves_only_the_target_session",
+        "app::remote::reasoning_tests::reasoning_failure_rolls_back_and_preserves_later_desktop_effort",
+        "app::remote::reasoning_tests::reasoning_resolves_service_defaults_aliases_and_unknown_models",
+        "app::remote::desktop::reader::models::tests::reasoning_edits_validate_capabilities_and_preserve_selection_on_failure",
+    ],
     "pairing_permissions": [
         "remote::server::tests::pairing::pairing_permissions_invalidate_old_links_and_cannot_be_escalated_by_clients",
         "remote::server::tests::pairing::initial_read_only_pairing_persists_and_failed_save_creates_no_grant",
@@ -138,7 +147,7 @@ def hidden_process():
 def source_snapshot():
     paths = git(
         "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-        "src", "crates", "vendor", "assets", "locales", ".cargo", "Cargo.toml",
+        "src", "crates", "vendor", "assets", "locales", "web/remote", ".cargo", "Cargo.toml",
         "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml",
     ).split("\0")
     return {

@@ -1,6 +1,6 @@
 //! Model edits are bound to the host epoch and the catalog shown when opened.
 use super::*;
-use crate::providers::ModelChannel;
+use crate::providers::{ModelChannel, ReasoningEffort};
 use crate::remote::client::models::Catalog;
 
 pub(super) struct ModelEdit {
@@ -8,6 +8,7 @@ pub(super) struct ModelEdit {
     catalog: Catalog,
     channel: ModelChannel,
     model: Option<String>,
+    effort: Option<ReasoningEffort>,
     search: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -43,6 +44,7 @@ impl RemoteReader {
             epoch,
             channel: catalog.channel.clone(),
             model: catalog.model.clone(),
+            effort: catalog.reasoning_effort,
             catalog,
             search,
             _subscription: subscription,
@@ -79,6 +81,30 @@ impl RemoteReader {
         }
         edit.channel = channel;
         edit.model = model;
+        edit.effort = edit
+            .catalog
+            .reasoning_for(&edit.channel, edit.model.as_deref())
+            .map(|capabilities| capabilities.constrain(edit.effort.unwrap_or_default()));
+        self.model_edit_revision = self.model_edit_revision.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn choose_reasoning(&mut self, revision: u64, effort: ReasoningEffort, cx: &mut Context<Self>) {
+        if revision != self.model_edit_revision
+            || !self.can_change_model()
+            || !self.model_edit_current()
+        {
+            return;
+        }
+        let edit = self.model_edit.as_mut().unwrap();
+        if edit
+            .catalog
+            .reasoning_for(&edit.channel, edit.model.as_deref())
+            .is_none_or(|capabilities| capabilities.constrain(effort) != effort)
+        {
+            return;
+        }
+        edit.effort = Some(effort);
         self.model_edit_revision = self.model_edit_revision.wrapping_add(1);
         cx.notify();
     }
@@ -91,7 +117,10 @@ impl RemoteReader {
             return;
         }
         let edit = self.model_edit.as_ref().unwrap();
-        if edit.channel == edit.catalog.channel && edit.model == edit.catalog.model {
+        if edit.channel == edit.catalog.channel
+            && edit.model == edit.catalog.model
+            && edit.effort == edit.catalog.reasoning_effort
+        {
             return;
         }
         match Command::model(
@@ -99,6 +128,7 @@ impl RemoteReader {
             self.models.as_ref().unwrap(),
             &edit.channel,
             edit.model.as_deref(),
+            edit.effort,
         ) {
             Ok(command) => self.start_command(command, cx),
             Err(error) => self.notice = Some(error.to_string()),
@@ -121,16 +151,14 @@ impl RemoteReader {
             .find(|model| Some(&model.id) == catalog.model.as_ref())
             .map(|model| model.name.clone())
             .unwrap_or_else(|| text("model_default"));
+        let mut current_label = format!("{} · {}", current_channel.name, current_model);
+        if let Some(effort) = catalog.reasoning_effort {
+            current_label.push_str(&format!(" · {}", effort.label()));
+        }
         let mut body = v_flex().gap_2().flex_shrink_0().min_w_0().child(
             h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .child(format!("{} · {}", current_channel.name, current_model)),
-                )
+                .child(div().flex_1().min_w_0().text_xs().child(current_label))
                 .child(
                     Button::new("remote-model-edit")
                         .debug_selector(|| "remote-model-edit".into())
@@ -264,50 +292,76 @@ impl RemoteReader {
             .find(|model| Some(&model.id) == edit.model.as_ref())
             .map(|model| model.name.clone())
             .unwrap_or_else(|| text("model_default"));
-        body.child(editor.child(choices))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .child(format!("{} · {}", channel.name, selection)),
-                    )
-                    .child(
-                        Button::new("remote-model-save")
-                            .debug_selector(|| "remote-model-save".into())
-                            .small()
-                            .label(text("model_save"))
-                            .disabled(
-                                disabled
-                                    || (edit.channel == edit.catalog.channel
-                                        && edit.model == edit.catalog.model),
-                            )
-                            .on_click(
-                                cx.listener(move |reader, _, _, cx| {
-                                    reader.save_model(revision, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        Button::new("remote-model-cancel")
-                            .small()
-                            .ghost()
-                            .label(text("model_cancel"))
-                            .disabled(self.pending.is_some())
-                            .on_click(cx.listener(move |reader, _, _, cx| {
-                                if reader.pending.is_none()
-                                    && reader.model_edit_revision == revision
-                                {
-                                    reader.model_edit = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .into_any_element()
+        body = body.child(editor.child(choices));
+        if let Some(capabilities) = edit
+            .catalog
+            .reasoning_for(&edit.channel, edit.model.as_deref())
+        {
+            let mut reasoning = h_flex()
+                .gap_1()
+                .flex_wrap()
+                .flex_shrink_0()
+                .child(div().text_xs().child(text("reasoning")));
+            for effort in capabilities.choices() {
+                let id = format!("remote-reasoning-{}", effort.wire().unwrap_or("default"));
+                reasoning = reasoning.child(
+                    Button::new(SharedString::from(id.clone()))
+                        .debug_selector(move || id.clone())
+                        .small()
+                        .ghost()
+                        .label(effort.label())
+                        .selected(edit.effort == Some(effort))
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |reader, _, _, cx| {
+                            reader.choose_reasoning(revision, effort, cx)
+                        })),
+                );
+            }
+            body = body.child(reasoning);
+            if capabilities.levels.is_empty() {
+                body = body.child(div().text_xs().child(text("reasoning_default_only")));
+            }
+        }
+        body.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(format!("{} · {}", channel.name, selection)),
+                )
+                .child(
+                    Button::new("remote-model-save")
+                        .debug_selector(|| "remote-model-save".into())
+                        .small()
+                        .label(text("model_save"))
+                        .disabled(
+                            disabled
+                                || (edit.channel == edit.catalog.channel
+                                    && edit.model == edit.catalog.model
+                                    && edit.effort == edit.catalog.reasoning_effort),
+                        )
+                        .on_click(
+                            cx.listener(move |reader, _, _, cx| reader.save_model(revision, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("remote-model-cancel")
+                        .small()
+                        .ghost()
+                        .label(text("model_cancel"))
+                        .disabled(self.pending.is_some())
+                        .on_click(cx.listener(move |reader, _, _, cx| {
+                            if reader.pending.is_none() && reader.model_edit_revision == revision {
+                                reader.model_edit = None;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+        .into_any_element()
     }
 }
 

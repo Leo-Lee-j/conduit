@@ -623,17 +623,38 @@ impl ConduitApp {
             .collect())
     }
 
+    fn remote_reasoning(
+        &self,
+        session: &SessionRecord,
+        channel: &ModelChannel,
+        model: Option<&str>,
+    ) -> models::reasoning::Capabilities {
+        // Match the desktop effort selector. Native variants for other engines
+        // are a different protocol and must not be presented as effort levels.
+        if !matches!(session.provider, Provider::Claude | Provider::Codex) {
+            return Default::default();
+        }
+        let mut selection = ComposerSelection::from_session(session);
+        selection.channel = channel.clone();
+        selection.set_model(model.map(str::to_owned));
+        self.reasoning_capabilities(&selection)
+    }
+
     fn remote_models(&self, host: &Host, id: u64) -> Reply {
         let choices = self.remote_model_choices(id)?;
         let session = self.remote_target(id)?;
+        let reasoning = self.remote_reasoning(session, &session.channel, session.model.as_deref());
         Ok(
             json!({"session_id": id.to_string(), "version": model_version(host, session),
             "engine": engine_id(session.provider), "channel": session.channel, "model": session.model,
+            "reasoning_effort": reasoning.constrain(session.reasoning_effort),
             "can_change": self.remote_writable() && !self.session_busy(id) && !self.remote_external_blocked(id)
                 && !self.queued_messages.contains_key(&id) && !self.session_control.queue_saves.contains_key(&id)
                 && !self.remote.pending.iter().any(|pending| pending.change.id() == id),
             "channels": choices.into_iter().map(|choice| json!({"id": choice.channel, "name": choice.label,
-                "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
+                "reasoning": self.remote_reasoning(session, &choice.channel, None),
+                "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label,
+                    "reasoning": self.remote_reasoning(session, &choice.channel, Some(&model.id))})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
         )
     }
 
@@ -733,6 +754,7 @@ impl ConduitApp {
                 version: expected,
                 channel,
                 model,
+                reasoning_effort,
             } => {
                 let session = self.remote_target(id)?;
                 if expected != model_version(host, session) {
@@ -774,9 +796,21 @@ impl ConduitApp {
                 }
                 selection.channel = channel;
                 selection.set_model(model);
-                selection.effort = self
-                    .reasoning_capabilities(&selection)
-                    .constrain(selection.effort);
+                let capabilities =
+                    self.remote_reasoning(session, &selection.channel, selection.model.as_deref());
+                if let Some(effort) = reasoning_effort {
+                    if capabilities.constrain(effort) != effort {
+                        return Err(Fault::new(
+                            422,
+                            "unsupported_reasoning",
+                            "Select a reasoning level supported by this model on the desktop.",
+                        ));
+                    }
+                    selection.effort = effort;
+                } else {
+                    // Older clients omit effort and retain the existing behavior.
+                    selection.effort = capabilities.constrain(selection.effort);
+                }
                 selection.apply(self.session_mut(id).ok_or_else(Fault::missing)?);
                 let applied = model_fingerprint(self.session(id).expect("model target checked"));
                 self.session_control.changed(id);
@@ -1533,6 +1567,9 @@ fn stale() -> Fault {
 #[cfg(all(test, feature = "ui-tests"))]
 #[path = "remote/coverage.rs"]
 mod coverage;
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod reasoning_tests;
 
 #[cfg(test)]
 mod error_payload_tests {

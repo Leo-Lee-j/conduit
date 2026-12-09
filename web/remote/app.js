@@ -106,6 +106,9 @@ function controls() {
   $("send").disabled = blocked || !model.sessionFresh || !!model.pending || !session || session.archived || session.state !== "idle" || !model.chatReady || session.queued || !$("draft").value.trim();
   $("choose-model").disabled = blocked || !model.sessionFresh || !session || session.state !== "idle" || session.queued || !!model.pending;
   $("model-save").disabled = $("choose-model").disabled || !model.models?.can_change || model.models.session_id !== session?.id;
+  const reasoning = modelReasoning();
+  if (model.models?.reasoning_effort !== undefined && (!reasoning || !reasoning.includes($("model-reasoning").value))) $("model-save").disabled = true;
+  for (const id of ["model-channel", "model-name", "model-reasoning"]) $(id).disabled = $("choose-model").disabled || !model.models?.can_change;
   $("stop").hidden = !session?.run_id || ["cancelling", "cleanup_blocked"].includes(session.state);
   $("stop").disabled = blocked;
   $("more-sessions").disabled = !model.online || model.updating;
@@ -980,6 +983,11 @@ async function checkPending(first = false) {
         }
         notice("已提交审批", 3000);
       }
+      else if (request.kind === "model") {
+        if (operation.result?.saved !== true) throw new Error("保存结果尚未确认");
+        if (model.session?.id === request.session) $("model-dialog").close();
+        notice("模型与推理设置已保存，对下一条消息生效", 3000);
+      }
       else notice("已保存", 3000);
       remember(null);
     }
@@ -1138,7 +1146,35 @@ $("manage-form").addEventListener("submit", (event) => {
   if (Object.keys(patch).length) void startRequest(requestInfo(`/sessions/${original.session_id}/metadata`, "metadata", patch, original.version, "PATCH"));
 });
 
-function renderModelOptions() {
+const reasoningLabels = {default:"跟随默认", none:"不推理", minimal:"最低", low:"低", medium:"中", high:"高", xhigh:"很高", max:"最高", ultra:"Ultra"};
+
+function modelReasoning() {
+  const catalog = model.models;
+  if (catalog?.reasoning_effort === undefined) return null; // Older hosts keep model-only editing.
+  const channel = catalog.channels[Number($("model-channel").value)];
+  const selected = $("model-name").value;
+  const capabilities = (selected ? channel?.models.find(item => item.id === selected) : channel)?.reasoning;
+  if (!capabilities || !Array.isArray(capabilities.levels)
+      || capabilities.levels.length > 8
+      || capabilities.levels.some(level => level === "default" || !Object.hasOwn(reasoningLabels, level))
+      || new Set(capabilities.levels).size !== capabilities.levels.length) return null;
+  return ["default", ...capabilities.levels];
+}
+
+function renderReasoning(preferred = $("model-reasoning").value) {
+  const choices = modelReasoning();
+  const supported = model.models?.reasoning_effort !== undefined;
+  $("model-reasoning").hidden = $("model-reasoning-label").hidden = !supported;
+  $("model-reasoning-hint").hidden = !supported;
+  $("model-reasoning").replaceChildren(...(choices || []).map(level => new Option(reasoningLabels[level], level)));
+  $("model-reasoning").value = choices?.includes(preferred) ? preferred : "default";
+  $("model-reasoning-hint").textContent = !choices ? "推理档位信息不完整，请重新打开模型面板。"
+    : choices.length === 1 ? "此模型没有已确认可调整的推理档位，保持跟随默认。"
+    : "保存后对下一条消息生效，不修改正在运行的任务。";
+  controls();
+}
+
+function renderModelOptions(preferred) {
   const catalog = model.models;
   if (!catalog) return;
   const channel = catalog.channels[Number($("model-channel").value)];
@@ -1146,7 +1182,7 @@ function renderModelOptions() {
   $("model-name").replaceChildren(...options);
   $("model-name").value = JSON.stringify(channel?.id) === JSON.stringify(catalog.channel) ? (catalog.model || "") : "";
   $("model-hint").textContent = catalog.can_change ? "" : "当前会话正在运行或保存，请结束后再切换。";
-  controls();
+  renderReasoning(typeof preferred === "string" ? preferred : $("model-reasoning").value);
 }
 $("choose-model").addEventListener("click", async () => {
   if ($("choose-model").disabled) return;
@@ -1158,21 +1194,27 @@ $("choose-model").addEventListener("click", async () => {
     model.models = catalog;
     $("model-channel").replaceChildren(...catalog.channels.map((item, index) => new Option(item.name, String(index))));
     $("model-channel").value = String(Math.max(0, catalog.channels.findIndex(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel))));
-    renderModelOptions();
+    renderModelOptions(catalog.reasoning_effort || "default");
     $("model-dialog").showModal();
   } catch (error) { notice(error.message); }
 });
 $("model-channel").addEventListener("change", renderModelOptions);
+$("model-name").addEventListener("change", () => renderReasoning());
+$("model-reasoning").addEventListener("change", controls);
 $("model-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if ($("model-save").disabled) return;
   const catalog = model.models;
   const channel = catalog.channels[Number($("model-channel").value)];
   if (!channel || catalog.session_id !== model.session?.id) return;
-  $("model-dialog").close();
-  void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", {
+  const body = {
     channel: channel.id, model: $("model-name").value || null,
-  }, catalog.version, "PATCH"));
+  };
+  if (catalog.reasoning_effort !== undefined) {
+    if (!modelReasoning()?.includes($("model-reasoning").value)) return;
+    body.reasoning_effort = $("model-reasoning").value;
+  }
+  void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", body, catalog.version, "PATCH"));
 });
 for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => button.closest("dialog").close());

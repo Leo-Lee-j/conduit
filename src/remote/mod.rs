@@ -150,6 +150,7 @@ pub(crate) enum Write {
         version: String,
         channel: crate::providers::ModelChannel,
         model: Option<String>,
+        reasoning_effort: Option<crate::providers::ReasoningEffort>,
     },
     Approval {
         session: u64,

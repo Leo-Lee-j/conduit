@@ -466,6 +466,96 @@ test("model selection is session-bound, versioned, and preserves the draft", asy
   assert.equal(f.get("draft").value, "unsent phone draft");
 });
 
+function reasoningCatalog() {
+  return {session_id:"2",version:'"m1"',can_change:true,engine:"codex",channel:"cli",model:"gpt-5",reasoning_effort:"ultra",
+    channels:[{id:"cli",name:"CLI",reasoning:{levels:["low"],default:"low"},models:[
+      {id:"gpt-5",name:"Model",reasoning:{levels:["none","low","ultra"],default:"low"}},
+      {id:"unknown",name:"Unknown",reasoning:{levels:[],default:null}},
+    ]},{id:{provider:"service"},name:"Service",reasoning:{levels:["high"],default:"high"},models:[]}]};
+}
+
+async function openReasoning(f) {
+  f.signedIn();
+  f.run(`model.session = {id:'2',state:'idle',engine:'codex'}; model.sessionFresh = true; controls();`);
+  f.route(async () => response(reasoningCatalog()));
+  await f.get("choose-model").listeners.click();
+}
+
+test("reasoning options follow the selected model and service without inventing levels", async () => {
+  const f = await fixture(); await openReasoning(f);
+  assert.equal(f.get("model-reasoning").hidden, false);
+  assert.equal(f.get("model-reasoning").value, "ultra");
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default","none","low","ultra"]);
+  f.get("model-name").value = "unknown";
+  f.get("model-name").listeners.change();
+  assert.equal(f.get("model-reasoning").value, "default");
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default"]);
+  assert.match(f.get("model-reasoning-hint").textContent, /没有已确认/);
+  f.get("model-channel").value = "1";
+  f.get("model-channel").listeners.change();
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default","high"]);
+  f.get("model-reasoning").value = "high";
+  f.run("model.system.writable = false; controls();");
+  for (const id of ["model-save","model-channel","model-name","model-reasoning"]) assert.equal(f.get(id).disabled, true);
+  assert.equal(f.get("model-reasoning").value, "high");
+  f.run("model.system.writable = true; controls();");
+  assert.equal(f.get("model-save").disabled, false);
+  f.run("model.models.channels[1].reasoning = null; renderReasoning();");
+  assert.equal(f.get("model-save").disabled, true);
+});
+
+test("reasoning-only edits retain their exact request through disconnect and wait for saved receipt", async () => {
+  const f = await fixture(); await openReasoning(f);
+  f.get("draft").value = "keep draft";
+  f.get("model-reasoning").value = "none";
+  f.get("model-reasoning").listeners.change();
+  f.route(async () => { throw new Error("lost response"); });
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  const pending = f.json("model.pending");
+  assert.deepEqual(JSON.parse(pending.body), {channel:"cli",model:"gpt-5",reasoning_effort:"none"});
+  assert.equal(pending.version, '"m1"');
+  assert.equal(f.get("model-dialog").open, true);
+  assert.equal(f.get("model-reasoning").value, "none");
+  f.route(async () => response({id:pending.id,host_epoch:"epoch",state:"saving"}));
+  await f.run("checkPending()");
+  assert.equal(f.json("model.pending").body, pending.body);
+  assert.equal(f.get("model-dialog").open, true);
+  f.route(async () => response({id:pending.id,host_epoch:"epoch",state:"succeeded",result:{session_id:"2",saved:true}}));
+  await f.run("checkPending()");
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("model-dialog").open, false);
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("failed reasoning saves retain the open form and old version for explicit retry", async () => {
+  const f = await fixture(); await openReasoning(f);
+  f.get("draft").value = "keep draft";
+  f.get("model-reasoning").value = "low";
+  f.route(async (url) => url.endsWith("/models") ? response({}, 202)
+    : response({state:"failed",error:{code:"stale",message:"Refresh the model selection."}}));
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("model-dialog").open, true);
+  assert.equal(f.get("model-reasoning").value, "low");
+  assert.equal(f.run("model.models.version"), '"m1"');
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("older hosts keep model editing without sending reasoning fields", async () => {
+  const f = await fixture(); await openReasoning(f);
+  const legacy = reasoningCatalog(); delete legacy.reasoning_effort;
+  for (const channel of legacy.channels) { delete channel.reasoning; for (const item of channel.models) delete item.reasoning; }
+  f.route(async () => response(legacy));
+  await f.get("choose-model").listeners.click();
+  assert.equal(f.get("model-reasoning").hidden, true);
+  f.route(async () => { throw new Error("offline"); });
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.json("JSON.parse(model.pending.body)").reasoning_effort, undefined);
+});
+
 test("chat-first opening resumes the remembered session and its draft", async () => {
   const f = await fixture(); f.signedIn();
   f.run("model.resumeChat = true; stored('conduit-last-session-epoch', '2'); stored('conduit-draft-2', 'continue here');");

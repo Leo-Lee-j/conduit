@@ -128,8 +128,16 @@ impl Command {
         catalog: &super::models::Catalog,
         channel: &crate::providers::ModelChannel,
         model: Option<&str>,
+        reasoning_effort: Option<crate::providers::ReasoningEffort>,
     ) -> Result<Self, Error> {
         if !catalog.can_change || !catalog.contains(channel, model) {
+            return Err(Error::InvalidResponse);
+        }
+        if let Some(effort) = reasoning_effort
+            && catalog
+                .reasoning_for(channel, model)
+                .is_none_or(|capabilities| capabilities.constrain(effort) != effort)
+        {
             return Err(Error::InvalidResponse);
         }
         let mut command = Self::base(system, &catalog.session_id)?;
@@ -137,6 +145,9 @@ impl Command {
         command.path = format!("/sessions/{}/models", catalog.session_id);
         command.version = Some(catalog.version.clone());
         command.body = json!({"channel":channel,"model":model});
+        if let Some(effort) = reasoning_effort {
+            command.body["reasoning_effort"] = json!(effort);
+        }
         Ok(command)
     }
 

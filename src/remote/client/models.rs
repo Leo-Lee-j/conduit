@@ -1,6 +1,9 @@
 //! Bounded model catalog from the host; no local services or credentials are used.
 use super::{Client, Error, validate_id};
-use crate::providers::ModelChannel;
+use crate::{
+    models::reasoning::Capabilities,
+    providers::{ModelChannel, ReasoningEffort},
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -11,6 +14,7 @@ pub(crate) struct Catalog {
     pub engine: String,
     pub channel: ModelChannel,
     pub model: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub can_change: bool,
     pub channels: Vec<Channel>,
 }
@@ -20,12 +24,35 @@ pub(crate) struct Channel {
     pub id: ModelChannel,
     pub name: String,
     pub models: Vec<Model>,
+    pub reasoning: Option<Capabilities>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct Model {
     pub id: String,
     pub name: String,
+    pub reasoning: Option<Capabilities>,
+}
+
+fn valid_reasoning(reasoning: Option<&Capabilities>, supported: bool) -> bool {
+    match reasoning {
+        None => !supported,
+        Some(capabilities) => {
+            supported
+                && capabilities.levels.len() < ReasoningEffort::ALL.len()
+                && capabilities
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .all(|(index, level)| {
+                        *level != ReasoningEffort::Default
+                            && !capabilities.levels[..index].contains(level)
+                    })
+                && capabilities
+                    .default
+                    .is_none_or(|level| capabilities.levels.contains(&level))
+        }
+    }
 }
 
 fn bounded(value: &str, limit: usize) -> bool {
@@ -45,6 +72,7 @@ impl Catalog {
         if value.get("model").is_none() {
             return Err(Error::InvalidResponse);
         }
+        let supports_reasoning = value.get("reasoning_effort").is_some();
         let catalog: Self = serde_json::from_value(value).map_err(|_| Error::InvalidResponse)?;
         validate_id(&catalog.session_id)?;
         validate_id(&catalog.engine)?;
@@ -53,6 +81,7 @@ impl Catalog {
             || !bounded(&catalog.version, 128)
             || !valid_channel(&catalog.channel)
             || catalog.model.as_ref().is_some_and(|id| !bounded(id, 512))
+            || supports_reasoning != catalog.reasoning_effort.is_some()
             || catalog.channels.is_empty()
             || catalog.channels.len() > 128
             || catalog
@@ -67,6 +96,7 @@ impl Catalog {
         for (index, channel) in catalog.channels.iter().enumerate() {
             let mut ids = std::collections::HashSet::new();
             if !valid_channel(&channel.id)
+                || !valid_reasoning(channel.reasoning.as_ref(), supports_reasoning)
                 || !bounded(&channel.name, 1024)
                 || catalog.channels[..index]
                     .iter()
@@ -74,6 +104,7 @@ impl Catalog {
                 || channel.models.iter().any(|model| {
                     !bounded(&model.id, 512)
                         || !bounded(&model.name, 1024)
+                        || !valid_reasoning(model.reasoning.as_ref(), supports_reasoning)
                         || !ids.insert(&model.id)
                 })
             {
@@ -83,7 +114,31 @@ impl Catalog {
         if !catalog.contains(&catalog.channel, catalog.model.as_deref()) {
             return Err(Error::InvalidResponse);
         }
+        if let Some(effort) = catalog.reasoning_effort
+            && catalog
+                .reasoning_for(&catalog.channel, catalog.model.as_deref())
+                .is_none_or(|capabilities| capabilities.constrain(effort) != effort)
+        {
+            return Err(Error::InvalidResponse);
+        }
         Ok(catalog)
+    }
+
+    pub(crate) fn reasoning_for(
+        &self,
+        channel: &ModelChannel,
+        model: Option<&str>,
+    ) -> Option<&Capabilities> {
+        let channel = self.channels.iter().find(|choice| &choice.id == channel)?;
+        match model {
+            Some(id) => channel
+                .models
+                .iter()
+                .find(|model| model.id == id)?
+                .reasoning
+                .as_ref(),
+            None => channel.reasoning.as_ref(),
+        }
     }
 
     pub(crate) fn contains(&self, channel: &ModelChannel, model: Option<&str>) -> bool {
@@ -101,6 +156,7 @@ impl Catalog {
             && self.engine == other.engine
             && self.channel == other.channel
             && self.model == other.model
+            && self.reasoning_effort == other.reasoning_effort
             && self.channels == other.channels
     }
 }

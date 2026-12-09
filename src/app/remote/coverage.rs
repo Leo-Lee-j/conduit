@@ -282,6 +282,7 @@ fn external_native_activity_blocks_writes_and_local_runtime_takes_precedence(
                     version: model_version(&host, app.session(2).unwrap()),
                     channel: ModelChannel::Cli,
                     model: None,
+                    reasoning_effort: None,
                 };
                 assert_eq!(
                     app.remote_write(&host, "external-model", model, cx)
@@ -391,6 +392,7 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
                 version,
                 channel: ModelChannel::Provider("phone-service".into()),
                 model: Some(model.into()),
+                reasoning_effort: None,
             };
             app.session_mut(2).unwrap().provider = Provider::Codex;
             assert_eq!(
@@ -466,6 +468,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
                         version: expected,
                         channel: ModelChannel::Provider("phone-service".into()),
                         model: Some("model-b".into()),
+                        reasoning_effort: None,
                     },
                     cx,
                 )

@@ -596,6 +596,7 @@ fn model_selection_requires_version_and_deduplicates_the_session_command() {
                 version,
                 channel,
                 model,
+                reasoning_effort,
             },
         ..
     } = fixture.requests.try_recv().unwrap()
@@ -606,6 +607,7 @@ fn model_selection_requires_version_and_deduplicates_the_session_command() {
     assert_eq!(version, "\"models-1\"");
     assert_eq!(channel, crate::providers::ModelChannel::Cli);
     assert_eq!(model.as_deref(), Some("fixture-model"));
+    assert!(reasoning_effort.is_none()); // Older controllers omit the new field.
     assert!(fixture.requests.try_recv().is_err());
 }
 

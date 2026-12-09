@@ -1118,6 +1118,7 @@ struct Send {
 struct ModelSelection {
     channel: crate::providers::ModelChannel,
     model: Option<String>,
+    reasoning_effort: Option<crate::providers::ReasoningEffort>,
 }
 
 async fn select_model(
@@ -1145,6 +1146,7 @@ async fn select_model(
             version,
             channel: data.channel,
             model: data.model,
+            reasoning_effort: data.reasoning_effort,
         },
     )
 }

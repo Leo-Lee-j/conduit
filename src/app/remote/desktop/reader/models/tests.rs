@@ -39,6 +39,96 @@ fn saved() -> SavedHost {
     }
 }
 
+fn enable_reasoning(reader: &mut RemoteReader) {
+    let catalog = reader.models.as_mut().unwrap();
+    catalog.reasoning_effort = Some(ReasoningEffort::Default);
+    let choices = crate::models::reasoning::Capabilities {
+        levels: vec![ReasoningEffort::Low, ReasoningEffort::High],
+        default: Some(ReasoningEffort::Low),
+    };
+    catalog.channels[0].reasoning = Some(choices.clone());
+    catalog.channels[0].models[0].reasoning = Some(Default::default());
+    catalog.channels[0].models[1].reasoning = Some(choices);
+}
+
+#[gpui_kit::test]
+fn reasoning_edits_validate_capabilities_and_preserve_selection_on_failure(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (_, cx, _) = crate::app::queue::tests::fixture(cx, "remote-reasoning-ui");
+    cx.update(|window, cx| {
+        let reader = cx.new(|cx| RemoteReader::new(saved(), "42".into(), window, cx));
+        reader.update(cx, |reader, cx| {
+            ready(reader);
+            enable_reasoning(reader);
+            reader
+                .input
+                .update(cx, |input, cx| input.set_value("keep draft", window, cx));
+            reader.edit_model(window, cx);
+            reader.choose_reasoning(reader.model_edit_revision, ReasoningEffort::Ultra, cx);
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::Default)
+            );
+            let revision = reader.model_edit_revision;
+            reader.choose_reasoning(revision, ReasoningEffort::High, cx);
+            reader.save_model(revision, cx);
+            assert!(reader.pending.is_none());
+            reader.system["writable"] = json!(false);
+            reader.save_model(reader.model_edit_revision, cx);
+            assert!(reader.pending.is_none());
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::High)
+            );
+            reader.system["writable"] = json!(true);
+            reader.save_model(reader.model_edit_revision, cx); // Effort alone is a change.
+            assert!(reader.pending.is_some());
+            reader.finish_command(Err("disconnected".into()), cx);
+            assert!(reader.pending.is_some());
+            reader.finish_command(Ok(Progress::Failed("save failed".into())), cx);
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::High)
+            );
+            assert_eq!(reader.input.read(cx).value().as_ref(), "keep draft");
+            reader.fresh = Some(Instant::now());
+            reader.error = None;
+            reader.choose_model(
+                reader.model_edit_revision,
+                ModelChannel::Cli,
+                Some("model/a".into()),
+                cx,
+            );
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::Default)
+            );
+            reader.choose_model(
+                reader.model_edit_revision,
+                ModelChannel::Cli,
+                Some("model/b".into()),
+                cx,
+            );
+            reader.choose_reasoning(reader.model_edit_revision, ReasoningEffort::High, cx);
+            reader.models.as_mut().unwrap().channels[0].models[1]
+                .reasoning
+                .as_mut()
+                .unwrap()
+                .levels
+                .pop();
+            reader.save_model(reader.model_edit_revision, cx);
+            assert!(reader.pending.is_none());
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::High)
+            );
+            assert!(!reader.model_edit_current());
+        });
+    });
+}
+
 #[gpui_kit::test]
 fn model_edits_reject_stale_catalog_epoch_and_busy_state_and_preserve_drafts(
     cx: &mut TestAppContext,
@@ -146,6 +236,7 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
             .clone();
         reader.update(cx, |reader, cx| {
             ready(reader);
+            enable_reasoning(reader);
             reader.history.state = "ready".into();
             reader.metadata = Some(json!({"session_id":"42","version":"\"metadata\"","title":"title","pinned":false,"archived":false}));
             reader.input.update(cx, |input, cx| input.set_value("remote draft", window, cx));
@@ -157,8 +248,12 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         "remote-session-rename",
         "remote-model-edit",
         "remote-model-option-1",
+        "remote-reasoning-high",
         "remote-model-save",
     ] {
+        if selector == "remote-reasoning-high" {
+            cx.simulate_resize(size(px(900.), px(800.)));
+        }
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -177,6 +272,10 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
                 Some("model/b")
             );
             assert!(reader.pending.as_ref().unwrap().command.edits_model());
+            assert_eq!(
+                reader.model_edit.as_ref().unwrap().effort,
+                Some(ReasoningEffort::High)
+            );
             assert!(reader.title_edit.is_some());
             reader.approval = Some(json!({"id":"new-approval"}));
             reader.finish_command(Ok(Progress::Succeeded), cx);
