@@ -73,7 +73,8 @@ function online(value) {
   $("connection").dataset.online = String(value);
   const instance = model.system?.desktop_profile === "development" ? "开发版" : "桌面端";
   $("connection").textContent = value ? `${instance}已连接${model.system?.device_permissions?.control === false ? " · 只读" : ""}` : "电脑未连接";
-  $("connection").title = model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "";
+  const scope = model.system?.workspace_scope?.kind === "selected" ? " · 仅限指定工作空间" : "";
+  $("connection").title = (model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "") + scope;
   $("instance").textContent = model.system?.desktop_pid
     ? [model.system.desktop_version && `v${model.system.desktop_version}`, `PID ${model.system.desktop_pid}`].filter(Boolean).join(" · ") : "";
   renderSessionStatus();

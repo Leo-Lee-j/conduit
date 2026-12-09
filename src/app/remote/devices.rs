@@ -121,6 +121,7 @@ impl ConduitApp {
                         let permission_view = view.clone();
                         let permission_epoch = epoch.clone();
                         let permission_id = device.id.clone();
+                        let scope_text = self.remote_device_scope_text(&device.workspaces);
                         let detail = format!(
                             "{} · {} · {}",
                             self.remote_settings_text(if device.native {
@@ -146,9 +147,17 @@ impl ConduitApp {
                                     .child(div().truncate().child(device.name))
                                     .child(
                                         div()
+                                            .id(SharedString::from(format!(
+                                                "remote-device-scope-{}",
+                                                device.id
+                                            )))
                                             .text_xs()
                                             .text_color(rgb(palette().muted))
-                                            .child(detail),
+                                            .truncate()
+                                            .child(format!("{detail} · {scope_text}"))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(scope_text.clone()).build(window, cx)
+                                            }),
                                     ),
                             )
                             .child(

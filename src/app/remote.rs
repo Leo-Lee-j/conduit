@@ -7,7 +7,6 @@ use crate::{
 };
 use gpui_kit::component::{
     setting::{SettingField, SettingGroup, SettingItem},
-    tag::Tag,
     tooltip::Tooltip,
 };
 use serde_json::{Value, json};
@@ -18,6 +17,8 @@ mod diffs;
 mod messages;
 mod pairing;
 mod permissions;
+mod scope;
+use remote::scope::WorkspaceScope;
 mod tailscale;
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ pub(super) struct RemoteUi {
     paired_devices: Vec<remote::PairedDevice>,
     pairing_qr: Option<pairing::PairingQr>,
     pairing_read_only: bool,
+    pairing_scope: WorkspaceScope,
     pending: Vec<PendingSave>,
     diff_jobs: usize,
     error: Option<String>,
@@ -196,6 +198,10 @@ fn metadata_version(host: &Host, session: &SessionRecord) -> String {
 }
 
 fn workspace_id(_host: &Host, path: &Path) -> String {
+    workspace_key(path)
+}
+
+fn workspace_key(path: &Path) -> String {
     use sha2::{Digest, Sha256};
     // Stable across listener/application restarts and independent of list order.
     // The epoch still guards mutations; this ID is only a workspace address.
@@ -310,35 +316,6 @@ fn remote_dialog_title() -> Div {
         )
 }
 
-fn remote_workspace_tag() -> Div {
-    h_flex()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(rgb(palette().muted))
-                .child(conduit::i18n::text("remote.workspace")),
-        )
-        .child(
-            div()
-                .id("remote-workspace-tag")
-                .debug_selector(|| "remote-workspace-tag".into())
-                .min_w_0()
-                .max_w(px(300.))
-                .tooltip(move |window, cx| {
-                    Tooltip::element(move |_, _| {
-                        div()
-                            .max_w(px(400.))
-                            .whitespace_normal()
-                            .child(conduit::i18n::text("remote.scope"))
-                    })
-                    .build(window, cx)
-                })
-                .child(Tag::secondary().child(conduit::i18n::text("remote.all_workspaces"))),
-        )
-}
-
 impl ConduitApp {
     fn remote_writable(&self) -> bool {
         self.writable
@@ -386,6 +363,7 @@ impl ConduitApp {
         if self.remote.pairing_read_only {
             host.set_pairing_control(true, false);
         }
+        host.set_pairing_scope(&WorkspaceScope::All {}, self.remote.pairing_scope.clone());
         self.remote.pairing_qr = None;
         self.remote.server = Some(Serving {
             host: host.clone(),
@@ -424,10 +402,16 @@ impl ConduitApp {
                 }
                 if !active || !host.authorized(&device) {
                     let _ = reply.send(Err(Fault::unavailable()));
-                } else if let Read::ToolDiff(target) = query {
-                    self.remote_tool_diff(host, device, target, reply, cx);
+                } else if let Some(scope) = host.device_scope(&device) {
+                    if let Err(error) = self.remote_scope_read(host, &scope, &query) {
+                        let _ = reply.send(Err(error));
+                    } else if let Read::ToolDiff(target) = query {
+                        self.remote_tool_diff(host, device, target, reply, cx);
+                    } else {
+                        let _ = reply.send(self.remote_scoped_read(host, &scope, query, cx));
+                    }
                 } else {
-                    let _ = reply.send(self.remote_read(host, query, cx));
+                    let _ = reply.send(Err(Fault::unavailable()));
                 }
             }
             Request::Write {
@@ -439,6 +423,14 @@ impl ConduitApp {
                     host.fail_queued(&operation, Fault::unavailable());
                     return;
                 }
+                let permitted = host
+                    .device_scope(&device)
+                    .ok_or_else(Fault::unavailable)
+                    .and_then(|scope| self.remote_scope_write(host, &scope, &command));
+                if let Err(error) = permitted {
+                    host.fail_queued(&operation, error);
+                    return;
+                }
                 match self.remote_write(host, &operation, command, cx) {
                     Ok(Some(result)) => host.complete(&operation, Ok(result)),
                     Ok(None) => {}
@@ -448,27 +440,45 @@ impl ConduitApp {
         }
     }
 
+    #[cfg(test)]
     fn remote_read(&mut self, host: &Host, query: Read, cx: &mut Context<Self>) -> Reply {
+        self.remote_scoped_read(host, &WorkspaceScope::All {}, query, cx)
+    }
+
+    fn remote_scoped_read(
+        &mut self,
+        host: &Host,
+        scope: &WorkspaceScope,
+        query: Read,
+        cx: &mut Context<Self>,
+    ) -> Reply {
+        self.remote_scope_read(host, scope, &query)?;
         self.watch_remote_activity(host, &query, cx);
         match query {
             Read::System => Ok(
                 json!({"api_version": "v1", "host_epoch": host.epoch(), "server_time": remote::now(),
-                "writable": self.remote_writable(), "scope": "all_workspaces", "desktop_pid": std::process::id(),
+                "writable": self.remote_writable(), "scope": scope.label(), "workspace_scope": scope, "desktop_pid": std::process::id(),
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
-                "notifications": self.remote.completions.snapshot(),
+                "notifications": self.remote_scope_notifications(host, scope),
                 "session_management": {"version": 1},
                 "session_permissions": {"version": 1},
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
             Read::Workspaces { offset } => {
-                let items: Vec<_> = self.store.workspaces.iter().skip(offset).take(remote::PAGE_SIZE)
+                let workspaces: Vec<_> = self
+                    .store
+                    .workspaces
+                    .iter()
+                    .filter(|workspace| scope.allows(&workspace_id(host, &workspace.path)))
+                    .collect();
+                let items: Vec<_> = workspaces.iter().skip(offset).take(remote::PAGE_SIZE)
                     .map(|workspace| json!({"id": workspace_id(host, &workspace.path), "name": workspace.name(),
                         "session_count": workspace.visible_sessions().count(),
                         "running_count": workspace.visible_sessions().filter(|session| self.session_busy(session.id) || self.remote_external_state(session) == Some("external_running")).count()}))
                     .collect();
                 let next = offset.saturating_add(items.len());
                 Ok(
-                    json!({"items": items, "next_cursor": (next < self.store.workspaces.len()).then(|| next.to_string())}),
+                    json!({"items": items, "next_cursor": (next < workspaces.len()).then(|| next.to_string())}),
                 )
             }
             Read::Sessions {
@@ -685,6 +695,11 @@ impl ConduitApp {
                 Some((
                     id,
                     remote::LiveMessage {
+                        workspace: workspace_key(
+                            &self.store.workspaces
+                                [self.session_control.locate(&self.store.workspaces, id)?.0]
+                                .path,
+                        ),
                         id: item.key.clone(),
                         run: self.session_control.runs[&id].usage_key.clone(),
                         text: text.to_owned(),
@@ -1353,7 +1368,7 @@ impl ConduitApp {
                 let mut status = format!(
                     "{} · {}",
                     server.host.origin(),
-                    self.remote_settings_text("all_workspaces")
+                    self.remote_settings_text("device_scope")
                 );
                 status.push_str(&format!(
                     " · {}",
@@ -1920,7 +1935,7 @@ mod tests {
             assert!(button.top() >= rail.top() && button.bottom() <= rail.bottom());
         }
         click(cx, "navigation-remote");
-        assert!(cx.debug_bounds("remote-workspace-tag").is_some());
+        assert!(cx.debug_bounds("remote-scope-all").is_some());
         assert!(cx.debug_bounds("remote-auto-enable").is_some());
         assert!(cx.debug_bounds("remote-instance").is_some());
         tailscale_events
@@ -1964,7 +1979,7 @@ mod tests {
         click(cx, "remote-enable");
         assert!(cx.debug_bounds("remote-stop").is_some());
         assert!(cx.debug_bounds("remote-help").is_some());
-        let tag = cx.debug_bounds("remote-workspace-tag").unwrap();
+        let tag = cx.debug_bounds("remote-scope-all").unwrap();
         let address = cx.debug_bounds("remote-address").unwrap();
         assert!(tag.bottom() <= address.top());
         cx.update(|window, cx| {

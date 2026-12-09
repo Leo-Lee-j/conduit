@@ -77,7 +77,7 @@ fn device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_
         assert_eq!(system["writable"], false);
         assert_eq!(system["device_permissions"], json!({"read":true,"control":false}));
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5), stream.recv()).await.unwrap().unwrap(), Event::Refresh { .. }));
-        fixture.host.publish_live(HashMap::from([(42, LiveMessage { id:"reply".into(), run:"turn".into(), text:"still reading".into(), truncated:false })]));
+        fixture.host.publish_live(HashMap::from([(42, LiveMessage { workspace: "unrestricted-fixture".into(), id:"reply".into(), run:"turn".into(), text:"still reading".into(), truncated:false })]));
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5), stream.recv()).await.unwrap().unwrap(), Event::Live { item, .. } if item["text_preview"] == "still reading"));
     });
     assert!(fixture.host.authorized(&native));

@@ -6,6 +6,7 @@ pub(crate) mod diff;
 pub(crate) mod host_store;
 pub(crate) mod hosts;
 pub(crate) mod notices;
+pub(crate) mod scope;
 mod server;
 pub(crate) mod tailscale;
 

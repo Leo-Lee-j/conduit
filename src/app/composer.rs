@@ -111,8 +111,10 @@ impl ConduitApp {
     /// A deduplicated image can be shared by drafts and sent messages across
     /// workspaces. Rebuild reachability only when attachments are discarded.
     pub(super) fn cleanup_attachments(&mut self, cx: &mut Context<Self>) {
-        if !self.writable
-            || self.persistence.busy()
+        if !self.writable {
+            return;
+        }
+        if self.persistence.busy()
             || self.persistence.error.is_some()
             || self.dirty
             || self
@@ -126,8 +128,12 @@ impl ConduitApp {
                 .exists()
             || Store::path().with_file_name("draft-recovery.json").exists()
         {
+            // Startup can dirty navigation or enqueue a save before collection.
+            // Retry after persistence completes instead of losing this request.
+            self.attachments_cleanup_pending = true;
             return;
         }
+        self.attachments_cleanup_pending = false;
         let mut referenced = self
             .composer_files
             .values()

@@ -9,6 +9,19 @@ pub(super) fn read_only() -> Fault {
 }
 
 impl Host {
+    pub(crate) fn device_scope(&self, id: &str) -> Option<WorkspaceScope> {
+        let identity = self.identity();
+        self.active()
+            .then(|| {
+                identity
+                    .devices
+                    .iter()
+                    .find(|d| d.id.as_ref() == id && d.expires > now())
+                    .map(|d| d.workspaces.clone())
+            })
+            .flatten()
+    }
+
     pub(crate) fn device_control(&self, id: &str) -> Option<bool> {
         let identity = self.identity();
         if !self.active() {

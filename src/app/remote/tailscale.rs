@@ -122,11 +122,12 @@ impl ConduitApp {
                     let task = app.remote.tailscale_task.is_some();
                     let mut body = v_flex()
                         .id("remote-setup-body")
+                        .debug_selector(|| "remote-setup-body".into())
                         .max_h((window.viewport_size().height - px(150.)).max(px(120.)))
                         .overflow_y_scroll()
                         .gap_2()
                         .text_sm()
-                        .child(remote_workspace_tag())
+                        .child(app.remote_pairing_scope_panel(view.clone()))
                         .child(
                             div()
                                 .id("remote-instance")

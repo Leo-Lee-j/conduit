@@ -461,7 +461,8 @@ fn controlled_descendants_are_stopped_and_original_exit_is_retained() {
     unsafe {
         let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if !process.is_null() {
-            let state = WaitForSingleObject(process, 0);
+            // Job accounting can reach zero before the process handle signals.
+            let state = WaitForSingleObject(process, 5000);
             CloseHandle(process);
             assert_eq!(state, WAIT_OBJECT_0, "descendant still running");
         }

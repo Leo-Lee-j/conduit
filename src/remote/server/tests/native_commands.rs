@@ -4,7 +4,7 @@ use crate::remote::client::{
     commands::{Action, Command, Progress},
 };
 
-fn native(fixture: &Fixture) -> (Client, String, Value, Value) {
+pub(super) fn native(fixture: &Fixture) -> (Client, String, Value, Value) {
     let client = Client::new(HostConfig {
         id: "native".into(),
         name: "Work".into(),
@@ -38,7 +38,7 @@ fn native_sse_auth_refresh_live_reconnect_and_revocation() {
         }
         let stream = client.events(token.clone(), "42".into()).unwrap();
         assert!(matches!(next(&stream).await.unwrap().unwrap(), Event::Refresh { epoch, .. } if epoch == fixture.host.epoch()));
-        let live = |text: &str| LiveMessage { id:"reply".into(), run:"turn-1".into(), text:text.into(), truncated:false };
+        let live = |text: &str| LiveMessage { workspace: "unrestricted-fixture".into(), id:"reply".into(), run:"turn-1".into(), text:text.into(), truncated:false };
         fixture.host.publish_live(HashMap::from([(42, live("first")), (99, live("other session"))]));
         assert!(matches!(next(&stream).await.unwrap().unwrap(), Event::Live { run, item, .. } if run == "turn-1" && item["text_preview"] == "first" && item["session_id"] == "42"));
         drop(stream);

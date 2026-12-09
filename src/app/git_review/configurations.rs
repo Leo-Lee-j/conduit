@@ -106,6 +106,7 @@ impl GitDiffDialog {
 mod tests {
     use super::*;
     use crate::run_configs::{RunConfig, Template};
+    use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
 

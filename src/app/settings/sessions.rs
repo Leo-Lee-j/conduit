@@ -173,7 +173,7 @@ impl ConduitApp {
             "session-auto-archive-keep-recent",
             "settings.sessions.auto_archive_keep_recent",
             Some("settings.sessions.auto_archive_keep_recent_description"),
-            disabled || !self.store.ui.auto_archive.enabled,
+            disabled,
             view.clone(),
             |app| app.store.ui.auto_archive.keep_recent,
             ConduitApp::set_auto_archive_keep_recent,
@@ -190,7 +190,7 @@ impl ConduitApp {
                 .accessibility_label(conduit::i18n::text_static(
                     "settings.sessions.auto_archive_after",
                 ))
-                .disabled(disabled || !policy.enabled)
+                .disabled(disabled)
                 .choices(move |mut menu, _, _| {
                     for after in crate::store::AutoArchiveDays::ALL {
                         let view = view.clone();
@@ -212,7 +212,7 @@ impl ConduitApp {
                 period,
             )
             .layout(gpui_kit::Axis::Horizontal)
-            .disabled(disabled || !self.store.ui.auto_archive.enabled),
+            .disabled(disabled),
             keep_recent,
         ]
     }

@@ -7,6 +7,7 @@ mod native_models;
 mod pairing;
 mod permissions;
 mod session_management;
+mod workspace_scope;
 
 struct Fixture {
     host: Host,
@@ -756,6 +757,7 @@ fn event_stream_pushes_only_the_open_chats_generated_reply() {
     let fixture = Fixture::new();
     let (cookie, _) = fixture.pair();
     let live = |text: &str| LiveMessage {
+        workspace: "unrestricted-fixture".into(),
         id: "reply".into(),
         run: "turn-1".into(),
         text: text.into(),

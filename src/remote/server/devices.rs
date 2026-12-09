@@ -7,6 +7,7 @@ pub(crate) struct PairedDevice {
     pub name: String,
     pub native: bool,
     pub control: bool,
+    pub workspaces: WorkspaceScope,
 }
 
 impl Host {
@@ -25,6 +26,7 @@ impl Host {
                 name: device.name.clone(),
                 native: device.kind == DeviceKind::Native,
                 control: device.control,
+                workspaces: device.workspaces.clone(),
             })
             .collect()
     }

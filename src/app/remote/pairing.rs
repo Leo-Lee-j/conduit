@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::{Bounds, canvas, fill, point, size};
 use qrcodegen::{QrCode, QrCodeEcc};
+mod scope;
 
 const QUIET_ZONE: i32 = 4;
 const QR_SIZE: f32 = 196.;

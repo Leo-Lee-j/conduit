@@ -227,14 +227,18 @@ impl ConduitApp {
                 let result = if !active || !host.authorized(&device) {
                     Err(Fault::unavailable())
                 } else {
-                    app.remote_diff_item(&host, &target).and_then(|current| {
-                        if !current.identity().ptr_eq(&identity) {
-                            return Err(Fault::conflict(
-                                "The tool record changed. Refresh the conversation.",
-                            ));
-                        }
-                        serde_json::to_value(result).map_err(|_| Fault::unavailable())
-                    })
+                    host.device_scope(&device)
+                        .ok_or_else(Fault::unavailable)
+                        .and_then(|scope| app.remote_scope_session(&host, &scope, target.session))
+                        .and_then(|()| app.remote_diff_item(&host, &target))
+                        .and_then(|current| {
+                            if !current.identity().ptr_eq(&identity) {
+                                return Err(Fault::conflict(
+                                    "The tool record changed. Refresh the conversation.",
+                                ));
+                            }
+                            serde_json::to_value(result).map_err(|_| Fault::unavailable())
+                        })
                 };
                 let _ = reply.send(result);
             });

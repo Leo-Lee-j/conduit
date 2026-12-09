@@ -1,6 +1,9 @@
 use super::*;
 use crate::app::queue::tests::fixture;
-use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
+use gpui_kit::{
+    Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
+    point, size,
+};
 use std::prelude::v1::test;
 
 fn draw(cx: &mut VisualTestContext) {
@@ -12,7 +15,23 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let viewport = cx.debug_bounds("remote-setup-body").unwrap();
+    let target = cx.debug_bounds(selector).expect(selector);
+    // Pairing options can put device actions below the dialog's clip bounds
+    // on short windows. Reveal them before sending pointer events.
+    if target.top() < viewport.top() || target.bottom() > viewport.bottom() {
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(viewport.center().x, viewport.top() + px(1.)),
+            delta: ScrollDelta::Pixels(point(px(0.), viewport.center().y - target.center().y)),
+            ..Default::default()
+        });
+        draw(cx);
+    }
     let point = cx.debug_bounds(selector).unwrap().center();
+    assert!(
+        viewport.contains(&point),
+        "{selector} must be visible before clicking"
+    );
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);

@@ -42,6 +42,7 @@ pub(crate) use devices::PairedDevice;
 mod pairing;
 pub(crate) use pairing::PairingLink;
 mod permissions;
+use super::scope::WorkspaceScope;
 
 struct Shared {
     origin: String,
@@ -67,6 +68,7 @@ struct Shared {
 /// The assistant reply a running session is currently generating.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LiveMessage {
+    pub(crate) workspace: String,
     pub(crate) id: String,
     pub(crate) run: String,
     pub(crate) text: String,
@@ -82,6 +84,7 @@ struct Live {
 struct Identity {
     pair: Option<pairing::Ticket>,
     pairing_control: bool,
+    pairing_scope: WorkspaceScope,
     next_pair_attempt: Option<std::time::Instant>,
     devices: Vec<Device>,
     operations: HashMap<String, Operation>,
@@ -96,6 +99,7 @@ struct Device {
     name: String,
     expires: u64,
     control: bool,
+    workspaces: WorkspaceScope,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +223,7 @@ impl Host {
             identity: Mutex::new(Identity {
                 pair: None,
                 pairing_control: true,
+                pairing_scope: WorkspaceScope::All {},
                 next_pair_attempt: None,
                 devices,
                 operations: HashMap::new(),
@@ -402,6 +407,7 @@ fn saved_device(device: &Device) -> super::access::SavedDevice {
         name: device.name.clone(),
         last_seen: device.expires.saturating_sub(DEVICE_LIFETIME),
         control: device.control,
+        workspaces: device.workspaces.clone(),
     }
 }
 
@@ -433,6 +439,7 @@ fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Vec<Device>>
                 name: saved.name,
                 expires,
                 control: saved.control,
+                workspaces: saved.workspaces,
             }))
         })
         .collect()
@@ -694,7 +701,7 @@ fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
 
 fn session_json(device: &Device) -> Value {
     json!({"device_id": device.id.as_ref(), "device_name": device.name, "device_kind": device.kind.as_str(), "csrf_token": device.csrf,
-        "server_time": now(), "expires_at": device.expires, "device_permissions":{"read":true,"control":device.control}})
+        "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control}})
 }
 
 fn cookie(host: &Host, value: &str, max_age: u64) -> String {
@@ -757,6 +764,12 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
         csrf: secret().map_err(|_| Fault::unavailable())?,
         name: name.into(),
         expires: now() + DEVICE_LIFETIME,
+        workspaces: identity
+            .pair
+            .as_ref()
+            .expect("validated pairing ticket")
+            .workspaces
+            .clone(),
         control: identity
             .pair
             .as_ref()
@@ -775,7 +788,7 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
     if kind == DeviceKind::Native {
         Ok(Json(
             json!({"token": token, "device_id": device.id, "device_name": device.name,
-            "server_time": now(), "expires_at": device.expires, "device_permissions":{"read":true,"control":device.control}}),
+            "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control}}),
         )
         .into_response())
     } else {
@@ -836,6 +849,8 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
     let control = host.device_control(&device.id).ok_or_else(unauthorized)?;
     if system {
         value["writable"] = json!(control && value["writable"] == true);
+        value["scope"] = json!(device.workspaces.label());
+        value["workspace_scope"] = json!(device.workspaces);
         value["device_permissions"] = json!({"read": true, "control": control});
     }
     let etag = value
@@ -1326,6 +1341,7 @@ struct EventFilter {
 struct EventState {
     host: Host,
     device: Arc<str>,
+    workspaces: WorkspaceScope,
     changes: watch::Receiver<u64>,
     live: watch::Receiver<HashMap<u64, Live>>,
     session: Option<u64>,
@@ -1352,7 +1368,9 @@ impl EventState {
             let entry = self
                 .session
                 .and_then(|id| self.live.borrow_and_update().get(&id).cloned());
-            if let Some(entry) = entry.filter(|entry| entry.version != self.sent_live) {
+            if let Some(entry) = entry.filter(|entry| {
+                entry.version != self.sent_live && self.workspaces.allows(&entry.message.workspace)
+            }) {
                 self.sent_live = entry.version;
                 let data = json!({
                     "host_epoch": self.host.epoch(),
@@ -1387,19 +1405,32 @@ async fn events(
     Query(filter): Query<EventFilter>,
 ) -> Result<impl IntoResponse, Fault> {
     let device = auth(&host, &headers)?;
+    let session = filter
+        .session
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| id.parse::<u64>().map_err(|_| invalid()))
+        .transpose()?;
     let permit = host
         .0
         .event_slots
         .clone()
         .try_acquire_owned()
         .map_err(|_| limit())?;
+    // Reserve a bounded stream slot before waiting for the desktop-owned scope check.
+    if !matches!(device.workspaces, WorkspaceScope::All {})
+        && let Some(id) = session
+    {
+        read(host.clone(), headers.clone(), Read::Session(id)).await?;
+    }
     let state = EventState {
         changes: host.0.revision.subscribe(),
         live: host.0.live.subscribe(),
-        session: filter.session.and_then(|id| id.parse().ok()),
+        session,
         sent_revision: None,
         sent_live: 0,
         device: device.id,
+        workspaces: device.workspaces,
         host,
         _permit: permit,
     };

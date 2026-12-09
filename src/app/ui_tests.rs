@@ -368,7 +368,7 @@ fn error_retry_clears_cards_before_repeated_failures_and_preserves_output(cx: &m
 fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     use crate::domain::Provider;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton};
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent};
     cx.update(gpui_kit::init);
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let output = slot.clone();
@@ -417,12 +417,14 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
+        super::settings::redesign_tests::open_engine_picker_if_needed(cx, "settings-engine-0");
         let body = cx.debug_bounds("settings-workspace-body").unwrap();
         let engine_bounds = [
             "settings-engine-0",
             "settings-engine-1",
             "settings-engine-2",
             "settings-engine-3",
+            "settings-engine-4",
         ]
         .map(|selector| cx.debug_bounds(selector).expect(selector));
         for (index, bounds) in engine_bounds.iter().enumerate() {
@@ -434,7 +436,7 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
                         || bounds.right() <= previous.left()
                         || bounds.top() >= previous.bottom()
                         || bounds.bottom() <= previous.top(),
-                    "engine buttons must not overlap in either grid layout"
+                    "engine choices must not overlap"
                 );
             }
         }
@@ -443,34 +445,36 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
             ("settings-engine-3", Provider::Qoder),
             ("settings-engine-4", Provider::Gemini),
             ("settings-engine-2", Provider::OpenCode),
-            ("settings-nav-8", Provider::OpenCode),
+            ("connection-manage-services", Provider::OpenCode),
             ("settings-engine-0", Provider::Claude),
         ] {
-            if selector == "settings-nav-8" && compact {
-                super::settings::redesign_tests::keyboard_category(cx, 8);
-            } else {
-                if selector.starts_with("settings-engine-")
-                    && cx.debug_bounds(selector).is_none()
-                    && let Some(back) = cx.debug_bounds("engine-detail-back")
-                {
-                    cx.simulate_mouse_down(back.center(), MouseButton::Left, Modifiers::default());
-                    cx.simulate_mouse_up(back.center(), MouseButton::Left, Modifiers::default());
-                    cx.run_until_parked();
+            super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            if selector == "connection-manage-services" {
+                let viewport = cx.debug_bounds("settings-workspace-body").unwrap();
+                if bounds.top() < viewport.top() || bounds.bottom() > viewport.bottom() {
+                    cx.simulate_event(ScrollWheelEvent {
+                        position: viewport.center(),
+                        delta: ScrollDelta::Pixels(point(
+                            px(0.),
+                            viewport.center().y - bounds.center().y,
+                        )),
+                        ..Default::default()
+                    });
                     cx.update(|window, cx| {
                         let _ = window.draw(cx);
                     });
                 }
-                super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
-                let bounds = cx.debug_bounds(selector).unwrap();
-                cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-                cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
             }
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
             cx.update(|window, cx| {
                 let _ = window.draw(cx);
             });
             cx.update(|_, cx| assert_eq!(app.read(cx).connection_settings.engine, provider));
-            if selector == "settings-nav-8" {
+            if selector == "connection-manage-services" {
                 cx.update(|_, cx| assert_eq!(app.read(cx).settings_ui.page, 8));
                 assert!(cx.debug_bounds("settings-add-service").is_none());
             }
@@ -478,6 +482,18 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
         let add = cx
             .debug_bounds("settings-add-service")
             .expect("Claude service action");
+        let viewport = cx.debug_bounds("settings-workspace-body").unwrap();
+        if add.top() < viewport.top() || add.bottom() > viewport.bottom() {
+            cx.simulate_event(ScrollWheelEvent {
+                position: viewport.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), viewport.center().y - add.center().y)),
+                ..Default::default()
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        let add = cx.debug_bounds("settings-add-service").unwrap();
         cx.simulate_mouse_down(add.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(add.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -1682,6 +1698,18 @@ fn clipboard_images_are_collected_after_the_last_draft_or_history_reference(
         gpui_kit::component::Root::new(app, window, cx)
     });
     let app = slot.borrow().as_ref().unwrap().clone();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            assert!(
+                orphan.exists(),
+                "startup must wait for its dirty state to save"
+            );
+            assert!(this.attachments_cleanup_pending);
+            assert!(this.persist());
+            this.persistence.flush();
+            this.poll_persistence(cx);
+        });
+    });
     assert!(
         !orphan.exists(),
         "startup must collect leftovers from a discarded draft"
@@ -1734,6 +1762,11 @@ fn clipboard_images_are_collected_after_the_last_draft_or_history_reference(
             this.switch(0, None, window, cx);
             this.paste_attachments(&ClipboardItem::new_image(&image), window, cx);
             assert!(pasted.exists());
+            // The close path saves navigation and waits for persistence before
+            // discarding in-memory drafts. Match that ordering here.
+            assert!(this.persist());
+            this.persistence.flush();
+            this.poll_persistence(cx);
             this.discard_composer_attachments(cx);
             assert!(
                 !pasted.exists(),

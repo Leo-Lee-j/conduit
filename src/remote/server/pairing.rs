@@ -5,6 +5,7 @@ pub(super) struct Ticket {
     pub(super) secret: String,
     pub(super) expires: u64,
     pub(super) control: bool,
+    pub(super) workspaces: WorkspaceScope,
 }
 
 /// In-memory only. Deliberately has no Debug/Serialize implementation.
@@ -21,6 +22,28 @@ impl PairingLink {
 }
 
 impl Host {
+    pub(crate) fn pairing_scope(&self) -> WorkspaceScope {
+        self.identity().pairing_scope.clone()
+    }
+
+    pub(crate) fn set_pairing_scope(
+        &self,
+        expected: &WorkspaceScope,
+        scope: WorkspaceScope,
+    ) -> bool {
+        let mut identity = self.identity();
+        if !self.active()
+            || &identity.pairing_scope != expected
+            || expected == &scope
+            || !scope.valid()
+        {
+            return false;
+        }
+        identity.pairing_scope = scope;
+        identity.pair = None;
+        true
+    }
+
     pub(crate) fn pairing_control(&self) -> bool {
         self.identity().pairing_control
     }
@@ -42,6 +65,11 @@ impl Host {
         if !self.active() {
             return Err(std::io::Error::other("Web control is stopped."));
         }
+        if identity.pairing_scope.empty() {
+            return Err(std::io::Error::other(conduit::i18n::text(
+                "remote.scope_choose_workspace",
+            )));
+        }
         let current_time = now();
         if refresh
             || !identity
@@ -53,6 +81,7 @@ impl Host {
                 secret: secret()?,
                 expires: current_time + PAIR_LIFETIME,
                 control: identity.pairing_control,
+                workspaces: identity.pairing_scope.clone(),
             });
         }
         let ticket = identity.pair.as_ref().expect("pairing ticket created");

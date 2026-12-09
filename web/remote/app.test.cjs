@@ -886,3 +886,26 @@ test("slow HTTP snapshots cannot overwrite newer streamed text or reorder append
   assert.deepEqual(f.get('messages').children.map(node => node.querySelectorAll('p')[0].textContent), ['Message 1', 'new 2', 'new 3']);
 });
 
+
+
+test("selected workspace scope is visible without changing connection or draft state", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.system = {desktop_profile:"installed",desktop_pid:42,workspace_scope:{kind:"selected",ids:["w"]}}; $("draft").value="keep draft"; online(true);`);
+  assert.match(f.get("connection").title, /仅限指定工作空间/);
+  assert.equal(f.get("draft").value, "keep draft");
+  f.run(`model.system.workspace_scope = {kind:"all"}; online(true);`);
+  assert.doesNotMatch(f.get("connection").title, /仅限指定工作空间/);
+});
+
+test("pairing again with a selected scope cannot resend an old device's pending command", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.system.workspace_scope = {kind:"selected",ids:["w"]};
+    $("draft").value = "keep draft";
+    remember({id:"old-request",epoch:"epoch",device:"revoked-device",path:"/sessions/1/runs",kind:"send",body:'{"text":"keep draft"}'});`);
+  const before = f.calls.length;
+  await f.run("checkPending(true)");
+  assert.equal(f.calls.length, before);
+  assert.equal(f.json("model.pending"), null);
+  assert.equal(f.get("draft").value, "keep draft");
+  assert.match(f.get("notice").textContent, /连接身份已更新/);
+});

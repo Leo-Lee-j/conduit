@@ -304,6 +304,9 @@ impl Render for VerificationDialog {
             .child(div().font_medium().child(self.config.name.clone()))
             .child(
                 div()
+                    .id("controlled-verification-preview")
+                    .test_support()
+                    .role(gpui_kit::Role::Group)
                     .text_size(ui_text_size(12.))
                     .aria_label(self.preview.clone())
                     .child(self.preview.clone()),

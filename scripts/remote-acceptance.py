@@ -21,6 +21,16 @@ HELPER = "remote::tailscale::tests::command_test_child"
 # These are coverage gates, not the complete selection. Every discovered test in
 # app::remote and remote runs, so newly added cases are picked up automatically.
 REQUIRED = {
+    "workspace_scope": [
+        "remote::scope::tests::workspace_scope_rejects_malformed_and_duplicate_ids_and_never_expands_selection",
+        "remote::access::tests::workspace_scope_migrates_legacy_and_rejects_missing_or_invalid_current_grants",
+        "remote::server::tests::workspace_scope::workspace_pairing_scope_invalidates_tickets_and_survives_restart_without_expansion",
+        "remote::server::tests::workspace_scope::workspace_scope_cannot_be_overridden_by_pairing_input_or_empty_selection",
+        "remote::server::tests::workspace_scope::workspace_scope_sse_checks_target_and_filters_live_messages_and_revocation",
+        "app::remote::scope::tests::workspace_scope_filters_pagination_notifications_and_every_session_projection",
+        "app::remote::scope::tests::workspace_scope_bridge_blocks_cross_workspace_reads_and_writes_for_both_credentials",
+        "app::remote::pairing::scope::tests::workspace_scope_picker_binds_links_before_start_and_rejects_stale_clicks",
+    ],
     "execution_permissions": [
         "remote::client::permissions::tests::execution_permission_snapshots_reject_invalid_and_inconsistent_policies",
         "remote::client::permissions::tests::execution_permission_commands_require_control_and_preserve_action_identity",
