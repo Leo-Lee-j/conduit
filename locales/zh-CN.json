@@ -1,4 +1,8 @@
 {
+  "review.order_first": "组内按审查优先级排序",
+  "review.order_badge": "优先审查",
+  "review.order_conflict": "存在未解决冲突：检查解决结果及受影响的行为。",
+  "review.order_scope": "依据上次 Git 刷新，优先显示冲突、删除及测试、CI、依赖、配置路径。内容需打开 Diff 核对，其他文件也可能需要审查。",
   "review.risk_suggested": "建议优先审查这些变更",
   "review.risk_tests": "测试文件有变更：检查覆盖范围与断言是否仍能保护预期行为。",
   "review.risk_ci": "CI 文件有变更：检查触发条件、权限与必需的检查。",

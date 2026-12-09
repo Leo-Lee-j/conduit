@@ -35,7 +35,7 @@ pub(super) struct GitUi {
     pub(super) pending_tag_retry: HashMap<PathBuf, git::TagRetry>,
     pub(super) collapsed_groups: HashSet<GitChangeGroupKey>,
     pub(super) group_icons: RefCell<HashMap<GitChangeGroupKey, super::glyph_swap::GlyphSwap<bool>>>,
-    pub(super) group_by_status: bool,
+    pub(super) file_order: GitFileOrder,
     pub(super) selected_files: HashMap<PathBuf, HashSet<String>>,
     /// Paths present in the previous snapshot; new tracked changes are checked
     /// automatically, like IntelliJ's default changelist.
@@ -77,7 +77,7 @@ impl Default for GitUi {
             pending_tag_retry: HashMap::new(),
             collapsed_groups: HashSet::from([(GitChangeGroup::Untracked, None)]),
             group_icons: RefCell::default(),
-            group_by_status: false,
+            file_order: GitFileOrder::Path,
             selected_files: HashMap::new(),
             known_files: HashMap::new(),
             tag_expanded: HashSet::new(),
@@ -96,6 +96,13 @@ pub(super) struct IncomingFetch {
     pub(super) attempted_at: Instant,
     pub(super) last_success: Option<chrono::DateTime<chrono::Local>>,
     pub(super) failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GitFileOrder {
+    Path,
+    Status,
+    Review,
 }
 
 /// Changelist-style groups: a checked file is committed as it is on disk, so

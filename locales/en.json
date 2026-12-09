@@ -1,4 +1,8 @@
 {
+  "review.order_first": "Review priority within groups",
+  "review.order_badge": "Review first",
+  "review.order_conflict": "Unresolved conflict: review the resolution and affected behavior.",
+  "review.order_scope": "Last Git refresh: conflicts, deletions, then test, CI, dependency and configuration paths. Open a diff to check content; other files may also need review.",
   "review.risk_suggested": "Consider reviewing these changes first",
   "review.risk_tests": "Test files changed: check that coverage and assertions still protect the intended behavior.",
   "review.risk_ci": "CI files changed: check triggers, permissions and required checks.",

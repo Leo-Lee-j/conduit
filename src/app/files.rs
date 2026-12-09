@@ -4440,6 +4440,107 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
+    fn workspace_review_order_preserves_selection_drafts_and_refreshes_from_status(
+        cx: &mut TestAppContext,
+    ) {
+        fn choose_order(cx: &mut VisualTestContext, key: &'static str) {
+            click(cx, "git-group-options");
+            let point = cx.update(|window, _| {
+                window
+                    .find_by_label(conduit::i18n::text_static(key))
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        for path in ["a.rs", "Cargo.toml", "z.rs"] {
+            std::fs::write(repo.0.join(path), "before\n").unwrap();
+        }
+        repo.git(&["add", "--", "a.rs", "Cargo.toml", "z.rs"]);
+        repo.git(&["commit", "-qm", "priority fixture"]);
+        for path in ["a.rs", "Cargo.toml", "z.config.json"] {
+            std::fs::write(repo.0.join(path), "after\n").unwrap();
+        }
+        std::fs::remove_file(repo.0.join("z.rs")).unwrap();
+        let (app, cx) = commit_panel(cx, &repo);
+        click(cx, "git-group-Untracked");
+        click(cx, "git-change-file-Changes-a.rs");
+        let status_before = repo.git_output(&["status", "--porcelain=v1"]);
+        let selected = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.git.drafts[&repo.0].input.update(cx, |input, cx| {
+                    input.set_value("keep commit draft", window, cx);
+                });
+                app.git.selected_files[&repo.0].clone()
+            })
+        });
+        choose_order(cx, "review.order_first");
+        assert!(cx.debug_bounds("git-review-order-scope").is_some());
+        let y = |cx: &mut VisualTestContext, selector| cx.debug_bounds(selector).unwrap().origin.y;
+        assert!(
+            y(cx, "git-change-file-Changes-z.rs") < y(cx, "git-change-file-Changes-Cargo.toml")
+        );
+        assert!(
+            y(cx, "git-change-file-Changes-Cargo.toml") < y(cx, "git-change-file-Changes-a.rs")
+        );
+        assert!(
+            y(cx, "git-change-file-Untracked-z.config.json")
+                < y(cx, "git-change-file-Untracked-new file.txt")
+        );
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.git.selected_files[&repo.0], selected);
+            assert!(app.git.highlighted_files[&repo.0].contains("a.rs"));
+            assert_eq!(
+                app.git.drafts[&repo.0].input.read(cx).value().as_ref(),
+                "keep commit draft"
+            );
+            assert!(app.store.reviews.ai.is_empty() && app.store.reviews.viewed.is_empty());
+            assert!(app.session_control.runs.is_empty() && app.git.operation.is_none());
+        });
+        assert_eq!(
+            repo.git_output(&["status", "--porcelain=v1"]),
+            status_before
+        );
+        // After reordering, the checkbox still refers to its path, never its old row number.
+        click(cx, "git-select-Changes-a.rs");
+        cx.update(|_, cx| {
+            let mut expected = selected.clone();
+            expected.remove("a.rs");
+            assert_eq!(app.read(cx).git.selected_files[&repo.0], expected);
+        });
+        choose_order(cx, "git.stash.sort_by_path");
+        assert!(cx.debug_bounds("git-review-order-scope").is_none());
+        assert!(y(cx, "git-change-file-Changes-a.rs") < y(cx, "git-change-file-Changes-z.rs"));
+        choose_order(cx, "review.order_first");
+        // New status takes effect on refresh; no old deletion priority survives.
+        std::fs::write(repo.0.join("z.rs"), "restored but changed\n").unwrap();
+        repo.git(&["add", "--", "z.rs"]);
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.refresh_git(cx);
+                app.git.auto_stage_after_refresh = false;
+            })
+        });
+        wait_git(cx, &app);
+        assert!(y(cx, "git-change-file-Changes-a.rs") < y(cx, "git-change-file-Changes-z.rs"));
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.git.error = Some("status unavailable".into());
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("git-review-order-scope").is_none());
+        assert!(cx.debug_bounds("git-change-file-Changes-z.rs").is_none());
+    }
+
+    #[gpui_kit::test]
     fn partially_staged_file_is_one_row_and_commits_its_disk_content(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();

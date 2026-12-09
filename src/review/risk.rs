@@ -1,4 +1,4 @@
-//! Explainable review hints for the displayed patch, not a safety verdict.
+//! Explainable review hints for a displayed patch or Git status, not a safety verdict.
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus};
 
 const LARGE_DELETION_LINES: usize = 50;
@@ -33,6 +33,53 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// Status-only hints for every changed file, including untracked files and both
+    /// rename paths. No staged patch is treated as the full working-tree contents.
+    pub fn from_change(file: &crate::git::ChangedFile) -> Self {
+        let mut result = Self::default();
+        result.path(&file.path);
+        if let Some(original) = &file.original {
+            result.path(original);
+        }
+        if file.conflicted() {
+            result.limited = true;
+        } else if file.index == 'D' || file.worktree == 'D' {
+            result.add(Reason::DeletedFile);
+        }
+        result
+    }
+
+    /// Conflicts, deletions, then path hints; ties retain deterministic path order.
+    /// These are review categories, not estimated defect probabilities.
+    fn priority(&self) -> u8 {
+        if self.limited {
+            0
+        } else if self.reasons.contains(&Reason::DeletedFile) {
+            1
+        } else if !self.reasons.is_empty() {
+            2
+        } else {
+            3
+        }
+    }
+
+    pub fn change_details(&self) -> Option<String> {
+        if self.reasons.is_empty() && !self.limited {
+            return None;
+        }
+        let mut lines = vec![conduit::i18n::text("review.risk_suggested")];
+        if self.limited {
+            lines.push(conduit::i18n::text("review.order_conflict"));
+        }
+        lines.extend(
+            self.reasons
+                .iter()
+                .map(|reason| format!("• {}", reason.label())),
+        );
+        lines.push(conduit::i18n::text("review.order_scope"));
+        Some(lines.join("\n"))
+    }
+
     /// Reuse the viewer's parsed files and counts; never inspect newer disk contents.
     /// Notes are conservatively treated as incomplete context, regardless of locale.
     pub fn from_files(files: &[DiffFile], has_notes: bool) -> Self {
@@ -174,6 +221,10 @@ impl Assessment {
             self.add(Reason::Configuration);
         }
     }
+}
+
+pub fn prioritize_changes(files: &mut [&crate::git::ChangedFile]) {
+    files.sort_by_cached_key(|file| (Assessment::from_change(file).priority(), file.path.as_str()));
 }
 
 #[cfg(test)]

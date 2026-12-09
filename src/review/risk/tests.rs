@@ -112,3 +112,78 @@ fn review_risk_does_not_flag_unchanged_context_and_localizes_explanations() {
         assert!(Assessment::default().details().is_none());
     }
 }
+
+#[test]
+fn workspace_priority_uses_all_status_paths_without_claiming_content_coverage() {
+    use crate::git::ChangedFile;
+    let change = |path: &str, index, worktree, original: Option<&str>| ChangedFile {
+        path: path.into(),
+        index,
+        worktree,
+        original: original.map(str::to_owned),
+    };
+    let files = vec![
+        change("a.rs", 'M', 'M', None),
+        change("z.rs", 'M', 'D', None),
+        change("b.rs", 'R', ' ', Some("tests/input.rs")),
+        change("Cargo.toml", 'M', ' ', None),
+        change("config/new.json", '?', '?', None),
+        change("conflict.rs", 'D', 'U', None),
+        change("docs/testing.md", ' ', 'M', None),
+    ];
+    let original = files.clone();
+    let mut ordered: Vec<_> = files.iter().collect();
+    prioritize_changes(&mut ordered);
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "conflict.rs",
+            "z.rs",
+            "Cargo.toml",
+            "b.rs",
+            "config/new.json",
+            "a.rs",
+            "docs/testing.md"
+        ]
+    );
+    assert_eq!(files, original);
+    let renamed = Assessment::from_change(&files[2]);
+    assert_eq!(renamed.reasons, [Reason::Tests]);
+    assert_eq!(
+        Assessment::from_change(&files[1]).reasons,
+        [Reason::DeletedFile]
+    );
+    assert!(Assessment::from_change(&files[5]).limited);
+    for locale in ["en", "zh-CN"] {
+        let _locale = crate::test_support::scoped(locale);
+        for file in &files {
+            let hint = Assessment::from_change(file);
+            assert!(!hint.reasons.contains(&Reason::LargeDeletion));
+            if let Some(details) = hint.change_details() {
+                assert!(details.contains(conduit::i18n::text_static("review.order_scope")));
+                assert!(!details.contains("review.order_") && !details.contains("%{"));
+            }
+        }
+    }
+    assert!(
+        Assessment::from_change(&files[0])
+            .change_details()
+            .is_none()
+    );
+    // A fresh status must replace the old rename/deletion hints, without retaining a score.
+    assert_eq!(
+        Assessment::from_change(&change("z.rs", ' ', 'M', None)),
+        Assessment::default()
+    );
+    assert_eq!(
+        Assessment::from_change(&change("b.rs", ' ', 'M', None)),
+        Assessment::default()
+    );
+    ordered.reverse();
+    prioritize_changes(&mut ordered);
+    assert_eq!(ordered[0].path, "conflict.rs");
+    assert_eq!(ordered[3].path, "b.rs");
+}

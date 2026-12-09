@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::git_state::GitFileOrder;
 pub(super) use super::git_state::{GitChangeGroup, GitUi};
 use gpui_kit::component::{checkbox::Checkbox, skeleton::Skeleton};
 
@@ -820,7 +821,7 @@ impl ConduitApp {
         let collapsed = active_groups
             .iter()
             .all(|kind| self.git.collapsed_groups.contains(&(*kind, None)));
-        let group_by_status = self.git.group_by_status;
+        let file_order = self.git.file_order;
         let collapse_app = view.clone();
         // IntelliJ's commit toolbar acts on the highlighted row: show its diff
         // or roll it back.
@@ -970,20 +971,21 @@ impl ConduitApp {
                         }),
                     )
                     .separator();
-                for (status, key) in [
-                    (false, "git.stash.sort_by_path"),
-                    (true, "git.stash.sort_by_kind"),
+                for (order, key) in [
+                    (GitFileOrder::Path, "git.stash.sort_by_path"),
+                    (GitFileOrder::Status, "git.stash.sort_by_kind"),
+                    (GitFileOrder::Review, "review.order_first"),
                 ] {
                     let app = view.clone();
                     let workspace = path.clone();
                     menu = menu.item(
                         PopupMenuItem::new(conduit::i18n::text_static(key))
                             .icon(FullIconName::ListFilter)
-                            .checked(group_by_status == status)
+                            .checked(file_order == order)
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |this, cx| {
                                     if this.selected_workspace_path().as_ref() == Some(&workspace) {
-                                        this.git.group_by_status = status;
+                                        this.git.file_order = order;
                                         cx.notify();
                                     }
                                 });
@@ -2699,11 +2701,14 @@ impl ConduitApp {
         &self,
         kind: GitChangeGroup,
         status: Option<git::ChangeKind>,
-        files: Vec<&git::ChangedFile>,
+        mut files: Vec<&git::ChangedFile>,
         view: Entity<Self>,
         cx: &App,
     ) -> AnyElement {
         let selected_palette = theme::git_row_selected_palette();
+        if self.git.file_order == GitFileOrder::Review {
+            crate::review::risk::prioritize_changes(&mut files);
+        }
         let key = (kind, status);
         let id = status.map_or_else(
             || format!("{kind:?}"),
@@ -2927,7 +2932,7 @@ impl ConduitApp {
         );
         if !collapsed
             && status.is_none()
-            && self.git.group_by_status
+            && self.git.file_order == GitFileOrder::Status
             && kind == GitChangeGroup::Changes
         {
             let mut subgroups = v_flex().w_full().flex_shrink_0().pl(px(16.));
@@ -2993,6 +2998,24 @@ impl ConduitApp {
                     .parent()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let attention = (self.git.file_order == GitFileOrder::Review)
+                    .then(|| crate::review::risk::Assessment::from_change(file).change_details())
+                    .flatten();
+                let mut accessibility = conduit::i18n::format(
+                    "git_ui.double_click_to_open_a_diff_tab",
+                    &[("arg0", file.path.to_string())],
+                );
+                let mut tooltip = format!(
+                    "{}\n{} · index: {} / worktree: {}",
+                    file.path,
+                    file_kind.label(),
+                    file.index,
+                    file.worktree
+                );
+                if let Some(details) = &attention {
+                    accessibility.push_str(&format!("\n{details}"));
+                    tooltip.push_str(&format!("\n{details}"));
+                }
                 rows = rows.child(
                     h_flex()
                         .id(SharedString::from(format!(
@@ -3005,10 +3028,7 @@ impl ConduitApp {
                             let path = file.path.clone();
                             move || format!("git-change-file-{kind:?}-{path}")
                         })
-                        .aria_label(conduit::i18n::format(
-                            "git_ui.double_click_to_open_a_diff_tab",
-                            &[("arg0", file.path.to_string())],
-                        ))
+                        .aria_label(accessibility)
                         .w_full()
                         .min_w_0()
                         .gap(px(6.))
@@ -3019,13 +3039,6 @@ impl ConduitApp {
                         .rounded(px(3.))
                         .cursor_pointer()
                         .tooltip({
-                            let tooltip = format!(
-                                "{}\n{} · index: {} / worktree: {}",
-                                file.path,
-                                file_kind.label(),
-                                file.index,
-                                file.worktree
-                            );
                             move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                                     .build(window, cx)
@@ -3141,6 +3154,15 @@ impl ConduitApp {
                                 .text_color(rgb(row_palette.muted))
                                 .child(parent),
                         )
+                        .when(attention.is_some(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(10.))
+                                    .text_color(rgb(row_palette.muted))
+                                    .child(conduit::i18n::text_static("review.order_badge")),
+                            )
+                        })
                         .when_some(file.original.clone(), |row, original| {
                             row.child(
                                 div()
@@ -3271,6 +3293,18 @@ impl ConduitApp {
                     ),
             );
         } else {
+            if self.git.file_order == GitFileOrder::Review {
+                body = body.child(
+                    div()
+                        .id("git-review-order-scope")
+                        .debug_selector(|| "git-review-order-scope".into())
+                        .px_2()
+                        .py_1()
+                        .text_size(ui_text_size(11.))
+                        .text_color(rgb(palette().muted))
+                        .child(conduit::i18n::text_static("review.order_scope")),
+                );
+            }
             let mut groups = v_flex().w_full().flex_shrink_0().gap(px(2.));
             for kind in GitChangeGroup::ALL {
                 let files: Vec<_> = snapshot
