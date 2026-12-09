@@ -27,6 +27,7 @@ pub(super) struct RemoteUi {
     server: Option<Serving>,
     paired_devices: Vec<remote::PairedDevice>,
     pairing_qr: Option<pairing::PairingQr>,
+    pairing_read_only: bool,
     pending: Vec<PendingSave>,
     diff_jobs: usize,
     error: Option<String>,
@@ -372,6 +373,9 @@ impl ConduitApp {
             ));
         }
         let (host, requests) = start()?;
+        if self.remote.pairing_read_only {
+            host.set_pairing_control(true, false);
+        }
         self.remote.pairing_qr = None;
         self.remote.server = Some(Serving {
             host: host.clone(),

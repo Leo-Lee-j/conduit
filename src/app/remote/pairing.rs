@@ -64,6 +64,108 @@ fn qr_canvas(code: Arc<QrCode>, host: Host, ticket: Arc<remote::PairingLink>) ->
 }
 
 impl ConduitApp {
+    fn remote_pairing_control(&self) -> bool {
+        self.remote
+            .server
+            .as_ref()
+            .filter(|server| server.host.active())
+            .map_or(!self.remote.pairing_read_only, |server| {
+                server.host.pairing_control()
+            })
+    }
+
+    fn set_remote_pairing_control(
+        &mut self,
+        epoch: Option<&str>,
+        expected: bool,
+        control: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active());
+        if host.map(Host::epoch) != epoch
+            || self.remote_pairing_control() != expected
+            || control == expected
+        {
+            return;
+        }
+        if let Some(host) = host
+            && !host.set_pairing_control(expected, control)
+        {
+            return;
+        }
+        self.remote.pairing_read_only = !control;
+        self.remote.pairing_qr = None;
+        self.remote.error = epoch.map(|_| self.remote_settings_text("pair_permission_changed"));
+        cx.notify();
+    }
+
+    pub(super) fn remote_pairing_permission_panel(&self, view: Entity<Self>) -> Div {
+        let control = self.remote_pairing_control();
+        let epoch = self
+            .remote
+            .server
+            .as_ref()
+            .filter(|server| server.host.active())
+            .map(|server| server.host.epoch().to_owned());
+        v_flex()
+            .gap_1()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(self.remote_settings_text("pair_permission")),
+                    )
+                    .children([false, true].into_iter().map(|allowed| {
+                        let view = view.clone();
+                        let epoch = epoch.clone();
+                        let id = if allowed {
+                            "remote-pair-control"
+                        } else {
+                            "remote-pair-read-only"
+                        };
+                        Button::new(id)
+                            .debug_selector(move || id.into())
+                            .small()
+                            .selected(control == allowed)
+                            .label(self.remote_settings_text(if allowed {
+                                "device_control"
+                            } else {
+                                "device_read_only"
+                            }))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |app, cx| {
+                                    app.set_remote_pairing_control(
+                                        epoch.as_deref(),
+                                        control,
+                                        allowed,
+                                        cx,
+                                    );
+                                })
+                            })
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette().muted))
+                    .whitespace_normal()
+                    .child(self.remote_settings_text(if control {
+                        "pair_control_hint"
+                    } else {
+                        "pair_read_only_hint"
+                    })),
+            )
+    }
+
     fn show_remote_pairing(&mut self, epoch: &str, refresh: bool, cx: &mut Context<Self>) {
         let Some(host) = self
             .remote

@@ -3905,7 +3905,11 @@
     "device_read_only_hint": "此设备为只读，可查看历史和实时回复。请在被控电脑允许控制后再操作。",
     "device_read_only_set": "此设备已设为只读。尚未执行的命令已拒绝，已开始的任务会继续运行。",
     "device_control_set": "已允许此设备控制。此前被拒绝的命令不会重新执行。",
-    "device_permission_failed": "无法保存设备权限，远控已停止。请检查授权文件后再重新开启。"
+    "device_permission_failed": "无法保存设备权限，远控已停止。请检查授权文件后再重新开启。",
+    "pair_permission": "新设备权限",
+    "pair_control_hint": "新设备可查看所有工作空间并操作会话。",
+    "pair_read_only_hint": "新设备只可查看所有工作空间，之后可逐台允许控制。",
+    "pair_permission_changed": "新设备权限已更改，旧配对码已失效。请重新复制链接或显示二维码。"
   },
   "subagents.open": "打开子会话：%{title}",
   "subagents.back": "返回主会话",

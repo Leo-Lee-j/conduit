@@ -161,3 +161,133 @@ fn pairing_qr_clicks_share_refresh_hide_consume_and_reject_stale_hosts(cx: &mut 
         })
     });
 }
+
+#[gpui_kit::test]
+fn pairing_permission_choice_precedes_start_and_invalidates_visible_and_copied_links(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-pairing-permission");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            // Show the offline chooser without starting any Tailscale probe.
+            app.writable = false;
+            app.input
+                .update(cx, |input, cx| input.set_value("local draft", window, cx));
+            app.remote_setup_dialog(window, cx);
+        })
+    });
+    cx.simulate_resize(size(px(850.), px(500.)));
+    draw(cx);
+    click(cx, "remote-pair-read-only");
+    let host = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.remote.pairing_read_only);
+            app.writable = true;
+            app.remote_start("", cx).unwrap();
+            app.copy_remote_pair(cx);
+            app.remote.server.as_ref().unwrap().host.clone()
+        })
+    });
+    draw(cx);
+    assert!(!host.pairing_control());
+    let original = host.pairing_link(false).unwrap();
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            original.url()
+        )
+    });
+    click(cx, "remote-qr-toggle");
+    assert_eq!(shown_link(&app, cx), original.url());
+    click(cx, "remote-pair-control");
+    assert!(host.pairing_control());
+    assert!(host.pairing_remaining(&original).is_none());
+    assert!(cx.debug_bounds("remote-qr-image").is_none());
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            original.url(),
+            "do not overwrite another clipboard item on a permission click"
+        );
+        assert_eq!(
+            app.read(cx).remote.error.as_deref(),
+            Some(conduit::i18n::text("remote.pair_permission_changed").as_str())
+        );
+    });
+    click(cx, "remote-qr-toggle");
+    let control_link = shown_link(&app, cx);
+    assert_ne!(control_link, original.url());
+    click(cx, "remote-pair-control");
+    assert_eq!(shown_link(&app, cx), control_link);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_remote_pairing_control(Some("old-epoch"), true, false, cx);
+            app.set_remote_pairing_control(None, true, false, cx);
+            app.set_remote_pairing_control(Some(host.epoch()), false, true, cx);
+            assert!(host.pairing_control());
+            assert_eq!(host.link().unwrap(), control_link);
+        })
+    });
+    click(cx, "remote-pair-read-only");
+    assert!(cx.debug_bounds("remote-qr-image").is_none());
+    click(cx, "remote-pair");
+    click(cx, "remote-qr-toggle");
+    let readonly_link = shown_link(&app, cx);
+    assert_ne!(readonly_link, control_link);
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            readonly_link
+        )
+    });
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .into();
+    let paired: Value = agent
+        .post(format!("{}/api/remote/v1/auth/pair", host.origin()))
+        .header("Origin", host.origin())
+        .send_json(
+            json!({"secret":readonly_link.split_once("#pair=").unwrap().1,
+            "device_name":"Read-only phone"}),
+        )
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(paired["device_permissions"]["control"], false);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.poll_remote_pairing(cx);
+            assert!(app.remote.pairing_qr.is_none());
+            assert_eq!(app.input.read(cx).value().as_str(), "local draft");
+            assert_eq!(app.selected_session, Some(1));
+        })
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.remote_setup_dialog(window, cx)));
+    draw(cx);
+    assert!(!host.pairing_control());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.remote.revoke();
+            app.remote_start("", cx).unwrap();
+            let current = app.remote.server.as_ref().unwrap().host.clone();
+            assert!(
+                !current.pairing_control(),
+                "keep the user's choice during this app process"
+            );
+            app.set_remote_pairing_control(Some(host.epoch()), false, true, cx);
+            assert!(!current.pairing_control());
+            assert!(
+                !RemoteUi::default().pairing_read_only,
+                "the choice is not persisted as an application setting"
+            );
+            app.remote.revoke();
+        })
+    });
+}

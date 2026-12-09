@@ -3905,7 +3905,11 @@
     "device_read_only_hint": "This device has read-only access to history and live replies. Allow control on the host computer to make changes.",
     "device_read_only_set": "This device is now read only. Queued commands were rejected; tasks already started keep running.",
     "device_control_set": "Control is allowed for this device. Previous rejected commands will not run again.",
-    "device_permission_failed": "Could not save the device permission. Remote control has stopped. Check the access file before enabling it again."
+    "device_permission_failed": "Could not save the device permission. Remote control has stopped. Check the access file before enabling it again.",
+    "pair_permission": "New device access",
+    "pair_control_hint": "New devices can view all workspaces and control sessions.",
+    "pair_read_only_hint": "New devices can view all workspaces. Allow control individually later.",
+    "pair_permission_changed": "New device access changed. The old pairing code is invalid. Copy a new link or show a new QR code."
   },
   "subagents.open": "Open child conversation: %{title}",
   "subagents.back": "Back to main conversation",

@@ -1,5 +1,12 @@
 use super::*;
 
+/// Permissions belong to the secret issued by this host, never to client input.
+pub(super) struct Ticket {
+    pub(super) secret: String,
+    pub(super) expires: u64,
+    pub(super) control: bool,
+}
+
 /// In-memory only. Deliberately has no Debug/Serialize implementation.
 pub(crate) struct PairingLink {
     url: String,
@@ -14,6 +21,21 @@ impl PairingLink {
 }
 
 impl Host {
+    pub(crate) fn pairing_control(&self) -> bool {
+        self.identity().pairing_control
+    }
+
+    /// Host UI only. A changed grant invalidates every previously copied ticket.
+    pub(crate) fn set_pairing_control(&self, expected: bool, control: bool) -> bool {
+        let mut identity = self.identity();
+        if !self.active() || identity.pairing_control != expected || expected == control {
+            return false;
+        }
+        identity.pairing_control = control;
+        identity.pair = None;
+        true
+    }
+
     /// Copy and QR share a single-use ticket; only explicit refresh rotates it.
     pub(crate) fn pairing_link(&self, refresh: bool) -> std::io::Result<PairingLink> {
         let mut identity = self.identity();
@@ -25,15 +47,19 @@ impl Host {
             || !identity
                 .pair
                 .as_ref()
-                .is_some_and(|(_, expires)| *expires > current_time)
+                .is_some_and(|ticket| ticket.expires > current_time)
         {
-            identity.pair = Some((secret()?, current_time + PAIR_LIFETIME));
+            identity.pair = Some(Ticket {
+                secret: secret()?,
+                expires: current_time + PAIR_LIFETIME,
+                control: identity.pairing_control,
+            });
         }
-        let (secret, expires) = identity.pair.as_ref().expect("pairing ticket created");
+        let ticket = identity.pair.as_ref().expect("pairing ticket created");
         Ok(PairingLink {
-            url: format!("{}/#pair={secret}", self.origin()),
-            secret: secret.clone(),
-            expires: *expires,
+            url: format!("{}/#pair={}", self.origin(), ticket.secret),
+            secret: ticket.secret.clone(),
+            expires: ticket.expires,
         })
     }
 
@@ -42,11 +68,11 @@ impl Host {
     pub(crate) fn pairing_remaining(&self, ticket: &PairingLink) -> Option<u64> {
         let identity = self.identity();
         let current_time = now();
-        let (secret, expires) = identity.pair.as_ref()?;
+        let current = identity.pair.as_ref()?;
         (self.active()
-            && *expires > current_time
-            && *expires == ticket.expires
-            && bool::from(secret.as_bytes().ct_eq(ticket.secret.as_bytes())))
-        .then(|| expires - current_time)
+            && current.expires > current_time
+            && current.expires == ticket.expires
+            && bool::from(current.secret.as_bytes().ct_eq(ticket.secret.as_bytes())))
+        .then(|| current.expires - current_time)
     }
 }

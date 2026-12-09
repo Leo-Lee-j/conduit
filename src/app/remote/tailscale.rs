@@ -143,7 +143,8 @@ impl ConduitApp {
                                     env!("CARGO_PKG_VERSION"),
                                     std::process::id()
                                 )),
-                        );
+                        )
+                        .child(app.remote_pairing_permission_panel(view.clone()));
                     if let Some(server) = server {
                         let copy_view = view.clone();
                         let stop_view = view.clone();
@@ -158,9 +159,6 @@ impl ConduitApp {
                                     .whitespace_normal()
                                     .child(server.host.origin().to_owned()),
                             )
-                            .when_some(app.remote.error.clone(), |body, message| {
-                                body.child(message)
-                            })
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -201,7 +199,11 @@ impl ConduitApp {
                                     ),
                             )
                             .child(app.remote_pairing_panel(&server.host, view.clone()))
-                            .child(app.remote_devices_panel(&server.host, view.clone()));
+                            .child(app.remote_devices_panel(&server.host, view.clone()))
+                            // Feedback must not move a device action out from under the pointer.
+                            .when_some(app.remote.error.clone(), |body, message| {
+                                body.child(message)
+                            });
                     } else {
                         let enable_view = view.clone();
                         let check_view = view.clone();

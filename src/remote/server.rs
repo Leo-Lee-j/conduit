@@ -80,7 +80,8 @@ struct Live {
 }
 
 struct Identity {
-    pair: Option<(String, u64)>,
+    pair: Option<pairing::Ticket>,
+    pairing_control: bool,
     next_pair_attempt: Option<std::time::Instant>,
     devices: Vec<Device>,
     operations: HashMap<String, Operation>,
@@ -217,6 +218,7 @@ impl Host {
             access,
             identity: Mutex::new(Identity {
                 pair: None,
+                pairing_control: true,
                 next_pair_attempt: None,
                 devices,
                 operations: HashMap::new(),
@@ -688,7 +690,7 @@ fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
 
 fn session_json(device: &Device) -> Value {
     json!({"device_id": device.id.as_ref(), "device_name": device.name, "device_kind": device.kind.as_str(), "csrf_token": device.csrf,
-        "server_time": now(), "expires_at": device.expires})
+        "server_time": now(), "expires_at": device.expires, "device_permissions":{"read":true,"control":device.control}})
 }
 
 fn cookie(host: &Host, value: &str, max_age: u64) -> String {
@@ -731,8 +733,9 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
     }
     identity.next_pair_attempt = Some(instant + Duration::from_millis(400));
     if !host.active()
-        || !identity.pair.as_ref().is_some_and(|(secret, expires)| {
-            *expires > now() && bool::from(secret.as_bytes().ct_eq(pair.secret.as_bytes()))
+        || !identity.pair.as_ref().is_some_and(|ticket| {
+            ticket.expires > now()
+                && bool::from(ticket.secret.as_bytes().ct_eq(pair.secret.as_bytes()))
         })
     {
         return Err(unauthorized());
@@ -750,7 +753,11 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
         csrf: secret().map_err(|_| Fault::unavailable())?,
         name: name.into(),
         expires: now() + DEVICE_LIFETIME,
-        control: true,
+        control: identity
+            .pair
+            .as_ref()
+            .expect("validated pairing ticket")
+            .control,
     };
     let previous = identity.devices.len();
     identity.devices.push(device.clone());
@@ -764,7 +771,7 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
     if kind == DeviceKind::Native {
         Ok(Json(
             json!({"token": token, "device_id": device.id, "device_name": device.name,
-            "server_time": now(), "expires_at": device.expires}),
+            "server_time": now(), "expires_at": device.expires, "device_permissions":{"read":true,"control":device.control}}),
         )
         .into_response())
     } else {
