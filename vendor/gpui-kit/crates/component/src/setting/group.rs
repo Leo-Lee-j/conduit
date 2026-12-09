@@ -20,6 +20,7 @@ pub struct SettingGroup {
     content_style: StyleRefinement,
     footer: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     variant: Option<GroupBoxVariant>,
+    title_in_content: bool,
 
     pub(super) title: Option<SharedString>,
     pub(super) description: Option<SharedString>,
@@ -40,6 +41,7 @@ impl SettingGroup {
             content_style: StyleRefinement::default(),
             footer: None,
             variant: None,
+            title_in_content: false,
             title: None,
             description: None,
             items: Vec::new(),
@@ -49,6 +51,12 @@ impl SettingGroup {
     /// Set the label of the setting group, default is None.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Place the group title and description inside the content surface.
+    pub fn title_in_content(mut self, inside: bool) -> Self {
+        self.title_in_content = inside;
         self
     }
 
@@ -126,10 +134,60 @@ impl SettingGroup {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
+        let title_inside = self.title_in_content;
+        let mut children = Vec::with_capacity(self.items.len() + usize::from(title_inside));
+        if title_inside {
+            if let Some(title) = self.title.clone() {
+                let heading = v_flex()
+                    .w_full()
+                    .gap_1()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        crate::label::Label::new(title)
+                            .font_semibold()
+                            .text_color(cx.theme().foreground),
+                    )
+                    .when_some(self.description.clone(), |this, description| {
+                        this.child(
+                            crate::label::Label::new(description)
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    });
+                children.push(heading.into_any_element());
+            }
+        }
+        let mut visible_item_ix = 0;
+        for (item_ix, item) in self.items.iter().enumerate() {
+            if !item.is_match(&query, cx) {
+                continue;
+            }
+            let item = item
+                .clone()
+                .render_item(&options.with_item_ix(item_ix), window, cx);
+            let item = if title_inside {
+                crate::v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .py_2()
+                    .when(visible_item_ix > 0, |row| {
+                        row.border_t_1().border_color(cx.theme().border)
+                    })
+                    .child(item)
+                    .into_any_element()
+            } else {
+                item.into_any_element()
+            };
+            children.push(item);
+            visible_item_ix += 1;
+        }
+        let title = self.title.clone();
         GroupBox::new()
             .id(SharedString::from(format!("group-{}", options.group_ix())))
             .with_variant(self.variant.unwrap_or(options.group_variant()))
-            .when_some(self.title.clone(), |this, title| {
+            .when_some(title.filter(|_| !title_inside), |this, title| {
                 this.title(v_flex().gap_1().child(title).when_some(
                     self.description.clone(),
                     |this, description| {
@@ -143,13 +201,7 @@ impl SettingGroup {
             })
             .gap_4()
             .content_style(self.content_style)
-            .children(self.items.iter().enumerate().filter_map(|(item_ix, item)| {
-                if item.is_match(&query, cx) {
-                    Some(item.clone().render_item(&options.with_item_ix(item_ix), window, cx))
-                } else {
-                    None
-                }
-            }))
+            .children(children)
             .when_some(self.footer, |this, footer| this.footer(footer(window, cx)))
             .refine_style(&self.style)
     }

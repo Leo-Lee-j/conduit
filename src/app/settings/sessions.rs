@@ -3,7 +3,7 @@
 use super::*;
 use gpui_kit::component::switch::Switch;
 
-/// Keep the label beside the control so a short preference never spans the pane.
+/// Use the same label, supporting copy and trailing control as other settings.
 fn preference_toggle(
     id: &'static str,
     label: &'static str,
@@ -13,18 +13,14 @@ fn preference_toggle(
     get: fn(&ConduitApp) -> bool,
     set: fn(&mut ConduitApp, bool, &mut Context<ConduitApp>),
 ) -> SettingItem {
-    SettingItem::render(move |_, _, cx| {
+    let field = SettingField::render(move |_, _, cx| {
         let checked = get(view.read(cx));
         let view = view.clone();
         Switch::new(id)
             .small()
-            .label(conduit::i18n::text_static(label))
             .accessibility_label(conduit::i18n::text_static(label))
             .checked(checked)
             .disabled(disabled)
-            .when_some(hint, |control, hint| {
-                control.tooltip(conduit::i18n::text_static(hint))
-            })
             .on_click(move |value, _, cx| {
                 view.update(cx, |app, cx| {
                     if !app.writable || app.closing {
@@ -33,15 +29,20 @@ fn preference_toggle(
                     set(app, *value, cx);
                 });
             })
-    })
+    });
+    let item = SettingItem::new(conduit::i18n::text_static(label), field).disabled(disabled);
+    if let Some(hint) = hint {
+        item.description(settings_description(conduit::i18n::text_static(hint)))
+    } else {
+        item
+    }
 }
 
 fn preference_section(title: &'static str) -> SettingGroup {
     settings_section(conduit::i18n::text_static(title))
         .w_full()
-        .max_w(ui_text_size(640.))
-        .gap_3()
-        .content_style(&settings_group_style().p_4().gap_3().font_normal())
+        .gap_2()
+        .content_style(&settings_group_style().p_3().gap_0().font_normal())
 }
 
 impl ConduitApp {
@@ -72,7 +73,6 @@ impl ConduitApp {
                 SettingGroup::new()
                     .variant(GroupBoxVariant::Normal)
                     .w_full()
-                    .max_w(ui_text_size(640.))
                     .content_style(&settings_group_style().p_3().gap_0().font_normal())
                     .items([
                         self.settings_preferences_disclosure(
@@ -211,7 +211,7 @@ impl ConduitApp {
                 conduit::i18n::text_static("settings.sessions.auto_archive_after"),
                 period,
             )
-            .layout(gpui_kit::Axis::Vertical)
+            .layout(gpui_kit::Axis::Horizontal)
             .disabled(disabled || !self.store.ui.auto_archive.enabled),
             keep_recent,
         ]
@@ -286,24 +286,21 @@ impl ConduitApp {
                     menu
                 })
         });
-        preference_section("settings.preferences.permissions")
-            .item(
-                SettingItem::new(
-                    conduit::i18n::text_static("settings.general.default_session_permission"),
-                    permission_field,
-                )
-                .layout(gpui_kit::Axis::Vertical)
-                .disabled(disabled),
+        preference_section("settings.preferences.permissions").item(
+            SettingItem::new(
+                conduit::i18n::text_static("settings.general.default_session_permission"),
+                permission_field,
             )
-            .footer(move |_, _| {
-                settings_description(conduit::i18n::text_static(
-                    if permission == PermissionLevel::FullAccess {
-                        "settings.sessions.permission_risk"
-                    } else {
-                        "settings.preferences.permissions_hint"
-                    },
-                ))
-            })
+            .layout(gpui_kit::Axis::Horizontal)
+            .description(settings_description(conduit::i18n::text_static(
+                if permission == PermissionLevel::FullAccess {
+                    "settings.sessions.permission_risk"
+                } else {
+                    "settings.preferences.permissions_hint"
+                },
+            )))
+            .disabled(disabled),
+        )
     }
 
     fn settings_conversation_display_group(
@@ -426,7 +423,7 @@ impl ConduitApp {
         vec![
             auto_rename,
             SettingItem::new(conduit::i18n::text_static("settings.general.trigger"), mode)
-                .layout(gpui_kit::Axis::Vertical)
+                .layout(gpui_kit::Axis::Horizontal)
                 .disabled(disabled || !self.store.ui.auto_rename),
         ]
     }
@@ -459,19 +456,19 @@ impl ConduitApp {
                     conduit::i18n::text_static("settings.general.naming_engine"),
                     provider,
                 )
-                .layout(gpui_kit::Axis::Vertical)
+                .layout(gpui_kit::Axis::Horizontal)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.naming_service"),
                     channel,
                 )
-                .layout(gpui_kit::Axis::Vertical)
+                .layout(gpui_kit::Axis::Horizontal)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.naming_model"),
                     model,
                 )
-                .layout(gpui_kit::Axis::Vertical)
+                .layout(gpui_kit::Axis::Horizontal)
                 .disabled(disabled),
 ],
         )]

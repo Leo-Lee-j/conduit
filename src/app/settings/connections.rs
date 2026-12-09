@@ -271,7 +271,7 @@ impl ConduitApp {
             .group(
                 SettingGroup::new()
                     .variant(GroupBoxVariant::Normal)
-                    .content_style(&settings_group_style().p_4().gap_3())
+                    .content_style(&settings_group_style().p_3().gap_0())
                     .item(status),
             )
             .group(
@@ -279,7 +279,7 @@ impl ConduitApp {
                     .title(conduit::i18n::text_static(
                         "settings.connections.conversation_setup",
                     ))
-                    .content_style(&settings_group_style().p_4().gap_4().font_normal())
+                    .content_style(&settings_group_style().p_3().gap_0().font_normal())
                     .item(actions)
                     .footer(move |_, _| {
                         settings_description(conduit::i18n::text_static(if saving {
@@ -298,7 +298,7 @@ impl ConduitApp {
         SettingsContent::new(
             div()
                 .size_full()
-                .max_w(ui_text_size(680.))
+                .max_w(ui_text_size(760.))
                 .child(settings_controls(
                     "connection-overview",
                     page.into_page(None, view.clone()),

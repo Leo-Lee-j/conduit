@@ -65,7 +65,8 @@ checkout without changing Cargo's cache or running a preparation script.
 - `crates/component/src/setting/item.rs`: exposes the existing field renderer
   for use without group borders inside an accordion.
 - `crates/component/src/setting/group.rs`: optional style for the shared content
-  surface, leaving the group heading and footer outside it.
+  surface, optional in-surface group heading, and consistent setting-row
+  separators; default upstream heading placement remains unchanged.
 - `crates/component/src/setting/settings.rs`: omits the resizable sidebar and
   its divider when the host sets the sidebar width to zero.
 - `crates/component/src/icon.rs`: applies the runtime icon scale to SVG paint

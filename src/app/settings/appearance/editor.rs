@@ -96,9 +96,8 @@ struct PropertyList {
     properties: Vec<Property>,
     changed_groups: [bool; 5],
     view: Entity<ConduitApp>,
-    stacked: bool,
+    available_width: f32,
     previews: bool,
-    side_by_side: bool,
 }
 
 impl RenderOnce for PropertyList {
@@ -129,6 +128,17 @@ impl RenderOnce for PropertyList {
                 continue;
             }
             fields.sort_by_key(|property| !property.exact_match(&query));
+            let scale = (self.view.read(cx).store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
+            let preview = if self.previews {
+                self.view.read(cx).appearance_group_preview(group)
+            } else {
+                None
+            };
+            // Only reserve a second column for a real preview, after allowing
+            // for page/card insets, a readable form, and the preview itself.
+            let side_by_side = preview.is_some() && self.available_width >= 940. * scale;
+            let property_width =
+                self.available_width - (56. + if side_by_side { 284. } else { 0. }) * scale;
             let changed = self.changed_groups[group as usize];
             let reset = self.view.clone();
             let heading = v_flex()
@@ -142,7 +152,7 @@ impl RenderOnce for PropertyList {
                         .flex_wrap()
                         .child(
                             div()
-                                .text_size(ui_text_size(15.))
+                                .text_size(ui_text_size(14.))
                                 .font_semibold()
                                 .child(group.label()),
                         )
@@ -195,12 +205,12 @@ impl RenderOnce for PropertyList {
                         .child(group.scope()),
                 );
             let mut controls = v_flex().w_full().min_w_0();
-            for property in fields {
+            for (field_index, property) in fields.into_iter().enumerate() {
                 let options = RenderOptions::new()
                     .with_item_ix(property_index(property.id))
                     .with_size(Size::Small)
                     .with_disabled(disabled)
-                    .with_layout(if self.stacked {
+                    .with_layout(if property_width < 420. * scale {
                         Axis::Vertical
                     } else {
                         Axis::Horizontal
@@ -214,8 +224,9 @@ impl RenderOnce for PropertyList {
                         .min_h(ui_text_size(42.))
                         .py_2()
                         .gap_2()
-                        .border_b_1()
-                        .border_color(settings_group_border())
+                        .when(field_index > 0, |row| {
+                            row.border_t_1().border_color(settings_group_border())
+                        })
                         .child(
                             div()
                                 .w(px(4.))
@@ -232,13 +243,8 @@ impl RenderOnce for PropertyList {
                         ),
                 );
             }
-            let preview = if self.previews {
-                self.view.read(cx).appearance_group_preview(group)
-            } else {
-                None
-            };
             let fields = if let Some(preview) = preview {
-                if self.side_by_side {
+                if side_by_side {
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -263,9 +269,18 @@ impl RenderOnce for PropertyList {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_3()
-                    .child(heading)
-                    .child(fields),
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(settings_group_border())
+                    .p_3()
+                    .gap_0()
+                    .child(
+                        heading
+                            .pb_3()
+                            .border_b_1()
+                            .border_color(settings_group_border()),
+                    )
+                    .child(v_flex().w_full().min_w_0().pt_3().child(fields)),
             );
         }
         list
@@ -324,9 +339,6 @@ impl ConduitApp {
         view: Entity<Self>,
         cx: &App,
     ) -> SettingsContent {
-        let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-        let side_by_side = available_width >= 800. * scale;
-        let property_width = available_width - if side_by_side { 284. * scale } else { 0. };
         let query = self.settings_ui.appearance_filter.read(cx).value();
         let all_properties = self.appearance_properties(view.clone());
         let changed_groups = AppearanceGroup::ALL.map(|group| {
@@ -372,9 +384,8 @@ impl ConduitApp {
                 properties,
                 changed_groups,
                 view: view.clone(),
-                stacked: property_width < 360. * scale,
+                available_width,
                 previews: self.settings_ui.appearance_preview_open,
-                side_by_side,
             });
         }
         let body = h_flex()

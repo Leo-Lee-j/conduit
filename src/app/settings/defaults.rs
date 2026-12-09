@@ -64,7 +64,7 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> SettingGroup {
         let engine = self.connection_settings.engine;
-        let stacked = self.settings_ui.page == 3 && self.settings_ui.group.is_none();
+        let overview = self.settings_ui.page == 3 && self.settings_ui.group.is_none();
         let disabled = disabled || self.connection_settings.saving;
         let selection = self.default_selection(engine);
         let mut channels = vec![(
@@ -98,14 +98,14 @@ impl ConduitApp {
             )
         });
         let route_view = view.clone();
-        let route = SettingField::render(move |_, _, _| {
+        let route = SettingField::render(move |options, _, _| {
             let channels = channels.clone();
             let display_channel = display_channel.clone();
             let view = route_view.clone();
             settings_choice(("default-channel", engine as usize))
                 .debug_selector(move || format!("default-channel-{}", engine as usize))
                 .w(rems(14.))
-                .when(stacked, |picker| picker.w_full())
+                .when(options.layout().is_vertical(), |picker| picker.w_full())
                 .max_w_full()
                 .label(label.clone())
                 .tooltip(label.clone())
@@ -137,18 +137,13 @@ impl ConduitApp {
                 })
         });
         let route = SettingItem::new(
-            conduit::i18n::text_static(if stacked {
+            conduit::i18n::text_static(if overview {
                 "settings.connections.connection_field"
             } else {
                 "settings.sessions.default_service"
             }),
             route,
-        )
-        .layout(if stacked {
-            Axis::Vertical
-        } else {
-            Axis::Horizontal
-        });
+        );
         let route = if let Some(warning) = service_warning {
             route.description(settings_description(warning))
         } else {
@@ -177,7 +172,7 @@ impl ConduitApp {
             models.push((selected_model_id.clone(), label.clone()));
         }
         let model_view = view.clone();
-        let model = SettingField::render(move |_, _, _| model_picker::DefaultModelPicker {
+        let model = SettingField::render(move |options, _, _| model_picker::DefaultModelPicker {
             app: model_view.clone(),
             engine,
             channel: selection.channel.clone(),
@@ -190,21 +185,16 @@ impl ConduitApp {
                 .collect(),
             selected: selected_model_id.clone(),
             disabled: disabled || service_unavailable,
-            full_width: stacked,
+            full_width: options.layout().is_vertical(),
         });
         let model = SettingItem::new(
-            conduit::i18n::text_static(if stacked {
+            conduit::i18n::text_static(if overview {
                 "settings.connections.model_field"
             } else {
                 "settings.sessions.default_model"
             }),
             model,
-        )
-        .layout(if stacked {
-            Axis::Vertical
-        } else {
-            Axis::Horizontal
-        });
+        );
         let model = if service_unavailable || model_unconfirmed {
             model.description(settings_description(conduit::i18n::text_static(
                 if service_unavailable {

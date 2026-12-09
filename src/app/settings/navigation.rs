@@ -361,6 +361,24 @@ impl ConduitApp {
                         ),
                         page.into_page(self.settings_ui.group, view.clone()),
                     );
+                    let controls = if matches!(
+                        route,
+                        SettingsRoute::General
+                            | SettingsRoute::Git
+                            | SettingsRoute::Maintenance
+                            | SettingsRoute::AutomaticNaming
+                            | SettingsRoute::Sessions
+                    ) {
+                        div()
+                            .w_full()
+                            .h_full()
+                            .min_h_0()
+                            .max_w(ui_text_size(760.))
+                            .child(controls)
+                            .into_any_element()
+                    } else {
+                        controls.into_any_element()
+                    };
                     let content = SettingsContent::new(controls);
                     if route == SettingsRoute::Sessions && self.settings_ui.group == Some(0) {
                         content.with_toolbar(management_toolbar(

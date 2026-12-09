@@ -211,20 +211,12 @@ fn accordion_fields(
 pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
     SettingGroup::new()
         .variant(GroupBoxVariant::Normal)
+        .title_in_content(true)
         .title(title)
         .gap_2()
         .text_size(ui_text_size(14.))
         .font_semibold()
-        .content_style(
-            &settings_group_style()
-                .rounded_none()
-                .border_0()
-                .border_t_1()
-                .px_0()
-                .py_2()
-                .gap_2()
-                .font_normal(),
-        )
+        .content_style(&settings_group_style().gap_0().font_normal())
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.
