@@ -155,6 +155,26 @@ impl Command {
         self.method == "PATCH" && self.path.ends_with("/models")
     }
 
+    pub(crate) fn permission(
+        system: &Value,
+        state: &super::permissions::Permissions,
+        permission: crate::domain::PermissionLevel,
+    ) -> Result<Self, Error> {
+        if !state.can_change || state.confined || !state.choices.contains(&permission) {
+            return Err(Error::InvalidResponse);
+        }
+        let mut command = Self::base(system, &state.session_id)?;
+        command.method = "PATCH";
+        command.path = format!("/sessions/{}/permission", state.session_id);
+        command.version = Some(state.version.clone());
+        command.body = json!({"permission":permission});
+        Ok(command)
+    }
+
+    pub(crate) fn edits_permission(&self) -> bool {
+        self.method == "PATCH" && self.path.ends_with("/permission")
+    }
+
     pub(crate) fn new(
         system: &Value,
         session: &Value,
@@ -295,6 +315,7 @@ impl Command {
                         && if self.sent_text().is_some()
                             || self.edits_metadata()
                             || self.edits_model()
+                            || self.edits_permission()
                         {
                             result["saved"] == true
                         } else {

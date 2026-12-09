@@ -20,6 +20,7 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) mod commands;
 pub(crate) mod events;
 pub(crate) mod models;
+pub(crate) mod permissions;
 
 struct SyncBudget {
     started: Instant,

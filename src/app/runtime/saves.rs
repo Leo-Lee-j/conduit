@@ -52,6 +52,13 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn composer_save_pending(&self) -> bool {
+        #[cfg(feature = "remote")]
+        if self
+            .composer_session()
+            .is_some_and(|id| self.remote_permission_save_pending(id))
+        {
+            return true;
+        }
         if self.design_save_pending() {
             return true;
         }

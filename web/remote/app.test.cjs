@@ -466,6 +466,131 @@ test("model selection is session-bound, versioned, and preserves the draft", asy
   assert.equal(f.get("draft").value, "unsent phone draft");
 });
 
+function permissionState() {
+  return {session_id:"2",version:'"p1"',engine:"codex",permission:"workspace_write",confined:false,can_change:true,
+    choices:["read_only","workspace_write","full_access"],
+    descriptions:{read_only:"本地只读沙箱；MCP 可能修改外部数据。",workspace_write:"工作区操作",full_access:"允许修改工作区外的内容"}};
+}
+
+async function openPermission(f, state = permissionState()) {
+  f.signedIn();
+  f.run(`model.session = {id:"2",engine:"codex",state:"idle",archived:false,queued:false}; model.sessionFresh = true;
+    model.system.session_permissions = {version:1}; model.system.server_time = 1000;
+    model.system.local_time = Math.floor(Date.now()/1000); controls();`);
+  f.route(async () => response(state));
+  await f.get("choose-permission").listeners.click();
+}
+
+test("execution permissions use host choices and block read-only devices, busy and stale sessions", async () => {
+  const f = await fixture(); await openPermission(f);
+  assert.equal(f.get("permission-dialog").open, true);
+  assert.equal(f.get("permission-level").value, "workspace_write");
+  assert.equal(f.get("permission-save").disabled, true);
+  f.get("permission-level").value = "full_access";
+  f.get("permission-level").listeners.change();
+  assert.equal(f.get("permission-save").disabled, false);
+  assert.match(f.get("permission-description").textContent, /工作区外/);
+  f.get("draft").value = "keep draft";
+  for (const block of ["model.system.writable = false", "model.session.state = 'running'", "model.session.queued = true",
+    "model.session.archived = true", "model.sessionFresh = false", "model.system.host_epoch = 'new-epoch'"]) {
+    f.run(`${block}; controls()`);
+    assert.equal(f.get("permission-save").disabled, true);
+    assert.equal(f.get("permission-level").disabled, true);
+    f.get("permission-form").listeners.submit({preventDefault(){}});
+    assert.equal(f.run("model.pending"), null);
+    f.run("model.system.writable = true; model.session.state = 'idle'; model.session.queued = false; model.session.archived = false; model.sessionFresh = true; model.system.host_epoch = 'epoch';");
+  }
+  assert.equal(f.get("permission-level").value, "full_access");
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("execution permission forms reject invalid policies and respect design confinement and legacy hosts", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-dialog").close();
+  for (const patch of [{permission:"unknown"}, {session_id:"3"}, {engine:"gemini"}, {version:"bad\nversion"},
+    {choices:["read_only","read_only","full_access"]}, {confined:true}, {descriptions:{}}]) {
+    f.route(async () => response({...permissionState(), ...patch}));
+    await f.get("choose-permission").listeners.click();
+    assert.equal(f.get("permission-dialog").open, false);
+  }
+  const confined = {...permissionState(),confined:true,can_change:false,choices:["workspace_write"]};
+  f.route(async () => response(confined));
+  await f.get("choose-permission").listeners.click();
+  assert.deepEqual(f.get("permission-level").children.map(item => item.value), ["workspace_write"]);
+  assert.match(f.get("permission-hint").textContent, /设计会话/);
+  assert.equal(f.get("permission-save").disabled, true);
+  f.run("delete model.system.session_permissions; controls()");
+  assert.equal(f.get("choose-permission").hidden, true);
+});
+
+test("execution permission retries preserve request identity and wait for a matching saved receipt", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("draft").value = "keep draft";
+  f.get("permission-level").value = "full_access";
+  f.route(async () => { throw new Error("lost response"); });
+  f.get("permission-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  const pending = f.json("model.pending");
+  assert.equal(pending.version, '"p1"');
+  assert.deepEqual(JSON.parse(pending.body), {permission:"full_access"});
+  let reads = 0, submitted;
+  f.route(async (url, options) => {
+    if (url.endsWith("/permission")) { submitted = options; return response({}, 202); }
+    return ++reads === 1 ? response({}, 404) : response({state:"saving"});
+  });
+  await f.run("checkPending()");
+  assert.equal(submitted.method, "PATCH");
+  assert.equal(submitted.body, pending.body);
+  assert.equal(submitted.headers["Idempotency-Key"], pending.id);
+  assert.equal(submitted.headers["If-Match"], pending.version);
+  assert.equal(f.get("permission-dialog").open, true);
+  for (const result of [{session_id:"3",saved:true}, {session_id:"2",saved:false}]) {
+    f.route(async () => response({id:pending.id,host_epoch:pending.epoch,state:"succeeded",result}));
+    await f.run("checkPending()");
+    assert.equal(f.run("model.pending.id"), pending.id);
+    assert.equal(f.get("permission-dialog").open, true);
+  }
+  f.route(async () => response({id:pending.id,host_epoch:pending.epoch,state:"succeeded",result:{session_id:"2",saved:true}}));
+  await f.run("checkPending()");
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("permission-dialog").open, false);
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("failed execution permission saves keep the selection and require a fresh snapshot", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-level").value = "read_only";
+  f.get("draft").value = "keep draft";
+  f.route(async url => url.endsWith("/permission") ? response({}, 202)
+    : response({state:"failed",error:{code:"stale_version",message:"Refresh permission"}}));
+  f.get("permission-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("permission-dialog").open, true);
+  assert.equal(f.get("permission-level").value, "read_only");
+  assert.equal(f.get("permission-save").disabled, true);
+  assert.equal(f.get("draft").value, "keep draft");
+  assert.match(f.get("permission-hint").textContent, /重新打开/);
+});
+
+test("a delayed permission response cannot open a form for another session or host epoch", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-dialog").close();
+  let release;
+  f.route(() => new Promise(resolve => { release = resolve; }));
+  const opening = f.get("choose-permission").listeners.click();
+  f.run("model.system.host_epoch = 'new-epoch'");
+  release(response(permissionState()));
+  await opening;
+  assert.equal(f.get("permission-dialog").open, false);
+  f.run("model.system.host_epoch = 'epoch'; controls()");
+  const moved = f.get("choose-permission").listeners.click();
+  f.run("model.session.id = '3'; model.generation++");
+  release(response(permissionState()));
+  await moved;
+  assert.equal(f.get("permission-dialog").open, false);
+});
+
 function reasoningCatalog() {
   return {session_id:"2",version:'"m1"',can_change:true,engine:"codex",channel:"cli",model:"gpt-5",reasoning_effort:"ultra",
     channels:[{id:"cli",name:"CLI",reasoning:{levels:["low"],default:"low"},models:[

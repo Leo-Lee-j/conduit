@@ -137,6 +137,11 @@ fn device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_
             ("PATCH", "/sessions/42/metadata", json!({"title":"blocked"})),
             (
                 "PATCH",
+                "/sessions/42/permission",
+                json!({"permission":"full_access"}),
+            ),
+            (
+                "PATCH",
                 "/sessions/42/models",
                 json!({"channel":"cli","model":null}),
             ),

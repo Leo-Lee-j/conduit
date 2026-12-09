@@ -29,6 +29,7 @@ impl ConduitApp {
         let target = match query {
             Read::Session(id)
             | Read::Models(id)
+            | Read::Permission(id)
             | Read::Metadata(id)
             | Read::Approvals(id)
             | Read::Messages { session: id, .. } => Some(*id),

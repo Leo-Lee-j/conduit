@@ -484,6 +484,10 @@ fn router(host: Host) -> Router {
             get(models).patch(select_model),
         )
         .route(
+            "/sessions/{session}/permission",
+            get(permission).patch(select_permission),
+        )
+        .route(
             "/sessions/{session}/metadata",
             get(metadata).patch(patch_metadata),
         )
@@ -907,6 +911,13 @@ async fn models(
 ) -> Result<Response, Fault> {
     read(host, headers, Read::Models(session)).await
 }
+async fn permission(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(session): Path<u64>,
+) -> Result<Response, Fault> {
+    read(host, headers, Read::Permission(session)).await
+}
 async fn messages(
     State(host): State<Host>,
     headers: HeaderMap,
@@ -1119,6 +1130,33 @@ struct ModelSelection {
     channel: crate::providers::ModelChannel,
     model: Option<String>,
     reasoning_effort: Option<crate::providers::ReasoningEffort>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionSelection {
+    permission: crate::domain::PermissionLevel,
+}
+
+async fn select_permission(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(session): Path<u64>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    let data: PermissionSelection = decode(&headers, &body)?;
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        &format!("permission/{session}"),
+        &body,
+        Write::Permission {
+            session,
+            version,
+            permission: data.permission,
+        },
+    )
 }
 
 async fn select_model(

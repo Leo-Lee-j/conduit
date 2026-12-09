@@ -1002,6 +1002,9 @@ impl ConduitApp {
             && session.permission != permission
         {
             session.permission = permission;
+            #[cfg(feature = "remote")]
+            self.supersede_remote_permission_save(id);
+            self.session_control.changed(id);
             self.persist();
         } else if target.is_none() {
             self.set_composer_permission(permission);

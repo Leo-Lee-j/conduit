@@ -88,6 +88,7 @@
   <dialog id="manage-dialog" class="sheet">
     <form id="manage-form">
       <h2>会话管理</h2>
+      <button id="choose-permission" type="button" aria-haspopup="dialog" hidden>执行权限</button>
       <label for="session-title">名称</label>
       <input id="session-title" maxlength="80" required>
       <div class="switch-group">
@@ -107,6 +108,16 @@
       <p id="model-reasoning-hint" class="muted" role="status" hidden></p>
       <p id="model-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="model-save" class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="permission-dialog" class="sheet" aria-labelledby="permission-title">
+    <form id="permission-form">
+      <h2 id="permission-title">执行权限</h2>
+      <p class="muted">设置这段会话下一条消息的工具权限。完全访问允许修改工作区外的内容。</p>
+      <label for="permission-level">权限范围</label><select id="permission-level" required></select>
+      <p id="permission-description" class="muted"></p>
+      <p id="permission-hint" class="muted" role="status"></p>
+      <div class="dialog-actions"><button type="button" data-close>返回</button><button id="permission-save" class="primary">保存</button></div>
     </form>
   </dialog>
 </body>

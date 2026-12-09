@@ -21,6 +21,17 @@ HELPER = "remote::tailscale::tests::command_test_child"
 # These are coverage gates, not the complete selection. Every discovered test in
 # app::remote and remote runs, so newly added cases are picked up automatically.
 REQUIRED = {
+    "execution_permissions": [
+        "remote::client::permissions::tests::execution_permission_snapshots_reject_invalid_and_inconsistent_policies",
+        "remote::client::permissions::tests::execution_permission_commands_require_control_and_preserve_action_identity",
+        "remote::server::tests::execution_permissions::execution_permission_http_reads_and_retries_keep_one_saved_operation",
+        "remote::server::tests::execution_permissions::execution_permission_http_rejects_invalid_values_and_conflicting_retries",
+        "app::remote::permissions::tests::execution_permission_saves_target_and_blocks_turns_until_confirmed",
+        "app::remote::permissions::tests::execution_permission_rejects_busy_external_archived_and_confined_sessions",
+        "app::remote::permissions::tests::execution_permission_failure_rolls_back_and_preserves_newer_desktop_choice",
+        "app::remote::desktop::reader::permissions::tests::execution_permission_editor_guards_stale_state_and_preserves_failed_drafts",
+        "app::remote::desktop::reader::permissions::tests::execution_permission_controls_click_and_save_at_compact_window_size",
+    ],
     "reasoning_settings": [
         "remote::client::models::tests::reasoning_catalog_preserves_defaults_and_rejects_partial_or_invalid_capabilities",
         "remote::client::commands::model_tests::reasoning_commands_use_exact_levels_and_reject_unadvertised_or_read_only_changes",

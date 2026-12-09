@@ -108,6 +108,7 @@ pub(crate) enum Read {
     },
     Session(u64),
     Models(u64),
+    Permission(u64),
     Metadata(u64),
     Approvals(u64),
     Messages {
@@ -151,6 +152,11 @@ pub(crate) enum Write {
         channel: crate::providers::ModelChannel,
         model: Option<String>,
         reasoning_effort: Option<crate::providers::ReasoningEffort>,
+    },
+    Permission {
+        session: u64,
+        version: String,
+        permission: crate::domain::PermissionLevel,
     },
     Approval {
         session: u64,

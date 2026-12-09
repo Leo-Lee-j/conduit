@@ -1,6 +1,7 @@
 use super::*;
 mod devices;
 mod diffs;
+mod execution_permissions;
 mod native_commands;
 mod native_models;
 mod pairing;

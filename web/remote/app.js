@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const apiPath = "/api/remote/v1";
 const stateLabels = {
-  idle: "空闲", busy: "原生会话正在其他标签运行", pending_save: "正在保存消息",
+  idle: "空闲", busy: "原生会话正在其他标签运行", pending_save: "正在保存",
   running: "运行中", waiting_input: "等待回答", waiting_approval: "等待审批",
   cancelling: "正在停止", cleanup_blocked: "电脑正在重新清理进程",
   external_running: "外部会话运行中", external_unknown: "外部状态待确认",
@@ -22,6 +22,7 @@ const model = {
   pending: null, checking: false, metadata: null, generation: 0,
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
+  permissions: null, permissionsStale: false, permissionSequence: 0,
   lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -109,6 +110,17 @@ function controls() {
   const reasoning = modelReasoning();
   if (model.models?.reasoning_effort !== undefined && (!reasoning || !reasoning.includes($("model-reasoning").value))) $("model-save").disabled = true;
   for (const id of ["model-channel", "model-name", "model-reasoning"]) $(id).disabled = $("choose-model").disabled || !model.models?.can_change;
+  $("choose-permission").hidden = model.system?.session_permissions?.version !== 1;
+  $("choose-permission").disabled = $("choose-model").disabled || !!session?.archived || $("choose-permission").hidden;
+  const permission = model.permissions;
+  const permissionBlocked = $("choose-permission").disabled || !permission?.can_change || permission.confined
+    || permission.session_id !== session?.id || permission.engine !== session?.engine
+    || permission.epoch !== model.system?.host_epoch || model.permissionsStale;
+  $("permission-level").disabled = permissionBlocked;
+  $("permission-save").disabled = permissionBlocked || !permission?.choices.includes($("permission-level").value)
+    || $("permission-level").value === permission?.permission;
+  if (model.permissionsStale || (permission && permission.epoch !== model.system?.host_epoch))
+    $("permission-hint").textContent = "设置或连接已变化，请重新打开执行权限后再保存。";
   $("stop").hidden = !session?.run_id || ["cancelling", "cleanup_blocked"].includes(session.state);
   $("stop").disabled = blocked;
   $("more-sessions").disabled = !model.online || model.updating;
@@ -844,6 +856,7 @@ function openChat(session) {
   stored(`conduit-last-session-${session.workspace_id || model.workspace?.id}`, session.id);
   model.sessionFresh = false;
   model.models = null;
+  model.permissions = null;
   model.approval = null;
   model.chatReady = false;
   model.history = [];
@@ -869,6 +882,7 @@ function exitChat() {
   model.resumeChat = false;
   model.sessionFresh = false;
   model.models = null;
+  model.permissions = null;
   model.approval = null;
   model.sessions = [];
   model.sessionPages = 1;
@@ -954,6 +968,7 @@ async function checkPending(first = false) {
       operation = await api(`/operations/${request.id}`);
     }
     if (operation.state === "failed") {
+      if (request.kind === "permission") model.permissionsStale = true;
       remember(null);
       notice(operation.error.message);
     } else if (operation.state === "succeeded") {
@@ -988,11 +1003,19 @@ async function checkPending(first = false) {
         if (model.session?.id === request.session) $("model-dialog").close();
         notice("模型与推理设置已保存，对下一条消息生效", 3000);
       }
+      else if (request.kind === "permission") {
+        if (operation.result?.saved !== true || operation.result.session_id !== request.session
+          || operation.host_epoch !== request.epoch || operation.id !== request.id) throw new Error("保存结果尚未确认");
+        if (model.session?.id === request.session) $("permission-dialog").close();
+        model.permissionsStale = true;
+        notice("执行权限已保存，对下一条消息生效", 3000);
+      }
       else notice("已保存", 3000);
       remember(null);
     }
   } catch (error) {
     if ([400, 403, 409, 410, 412, 413, 422, 428].includes(error.status)) {
+      if (request.kind === "permission") model.permissionsStale = true;
       remember(null);
       notice(error.message);
     } else {
@@ -1216,6 +1239,58 @@ $("model-form").addEventListener("submit", (event) => {
   }
   void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", body, catalog.version, "PATCH"));
 });
+const permissionLabels = {read_only:"只读", workspace_write:"工作区写入", full_access:"完全访问"};
+
+function validPermissions(state, id) {
+  const choices = state?.confined ? ["workspace_write"] : Object.keys(permissionLabels);
+  return state?.session_id === id && typeof state.version === "string" && state.version.length >= 3
+    && state.version.length <= 128 && !/[\x00-\x1f\x7f]/.test(state.version)
+    && ["claude","codex","opencode","qoder","gemini"].includes(state.engine)
+    && typeof state.can_change === "boolean" && typeof state.confined === "boolean"
+    && (!state.confined || !state.can_change) && Array.isArray(state.choices)
+    && state.choices.length === choices.length && choices.every(level => state.choices.includes(level))
+    && state.choices.includes(state.permission)
+    && choices.every(level => typeof state.descriptions?.[level] === "string" && state.descriptions[level].length <= 2048);
+}
+
+function renderPermission() {
+  const state = model.permissions;
+  $("permission-description").textContent = state?.descriptions?.[$("permission-level").value] || "";
+  $("permission-hint").textContent = model.permissionsStale ? "设置已变化或保存未完成，请重新打开执行权限后再保存。"
+    : state?.confined ? "设计会话固定使用工作区权限。"
+    : !state?.can_change ? "会话正在运行、排队或保存，请结束后再修改。" : "保存成功后对下一条消息生效。";
+  controls();
+}
+
+$("choose-permission").addEventListener("click", async () => {
+  controls();
+  if ($("choose-permission").disabled) return;
+  const id = model.session.id, generation = model.generation, epoch = model.system.host_epoch;
+  const sequence = ++model.permissionSequence;
+  try {
+    const state = await api(`/sessions/${id}/permission`);
+    if (model.session?.id !== id || generation !== model.generation || epoch !== model.system?.host_epoch
+      || sequence !== model.permissionSequence) return;
+    if (!validPermissions(state, id) || state.engine !== model.session.engine) throw new Error("执行权限信息不完整，请刷新后重试。");
+    model.permissions = {...state, epoch};
+    model.permissionsStale = false;
+    $("permission-level").replaceChildren(...state.choices.map(level => new Option(permissionLabels[level], level)));
+    $("permission-level").value = state.permission;
+    renderPermission();
+    $("manage-dialog").close();
+    $("permission-dialog").showModal();
+  } catch (error) { notice([404,405].includes(error.status) ? "此电脑尚不支持远程执行权限设置。" : error.message); }
+});
+$("permission-level").addEventListener("change", renderPermission);
+$("permission-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  controls();
+  if ($("permission-save").disabled) return;
+  const state = model.permissions;
+  void startRequest(requestInfo(`/sessions/${state.session_id}/permission`, "permission",
+    {permission:$("permission-level").value}, state.version, "PATCH"));
+});
+
 for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => button.closest("dialog").close());
 }

@@ -17,6 +17,7 @@ mod devices;
 mod diffs;
 mod messages;
 mod pairing;
+mod permissions;
 mod tailscale;
 
 #[derive(Default)]
@@ -160,12 +161,21 @@ enum SavedChange {
         before: ComposerSelection,
         applied: String,
     },
+    Permission {
+        id: u64,
+        before: PermissionLevel,
+        applied: PermissionLevel,
+        superseded: bool,
+    },
 }
 
 impl SavedChange {
     fn id(&self) -> u64 {
         match self {
-            Self::Created { id, .. } | Self::Metadata { id, .. } | Self::Model { id, .. } => *id,
+            Self::Created { id, .. }
+            | Self::Metadata { id, .. }
+            | Self::Model { id, .. }
+            | Self::Permission { id, .. } => *id,
         }
     }
 }
@@ -447,6 +457,7 @@ impl ConduitApp {
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
                 "notifications": self.remote.completions.snapshot(),
                 "session_management": {"version": 1},
+                "session_permissions": {"version": 1},
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
             Read::Workspaces { offset } => {
@@ -487,6 +498,7 @@ impl ConduitApp {
             }
             Read::Session(id) => Ok(self.remote_session(host, self.remote_target(id)?)),
             Read::Models(id) => self.remote_models(host, id),
+            Read::Permission(id) => self.remote_permission(host, id),
             Read::Metadata(id) => {
                 let session = self.remote_target(id)?;
                 let version = metadata_version(host, session);
@@ -710,6 +722,8 @@ impl ConduitApp {
             } else {
                 "running"
             }
+        } else if self.remote_permission_save_pending(id) {
+            "pending_save"
         } else if self.session_busy(id) {
             "busy"
         } else {
@@ -749,6 +763,13 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
+            Write::Permission {
+                session,
+                version,
+                permission,
+            } => {
+                self.remote_set_permission(host, operation, session, &version, permission, cx)?;
+            }
             Write::Model {
                 session: id,
                 version: expected,
@@ -1125,6 +1146,22 @@ impl ConduitApp {
 
     fn rollback_remote_change(&mut self, change: SavedChange, cx: &mut Context<Self>) {
         match change {
+            SavedChange::Permission {
+                id,
+                before,
+                applied,
+                superseded,
+            } => {
+                // Turns cannot start until this save completes. Preserve any newer
+                // desktop selection rather than reverting the user's later choice.
+                if !superseded
+                    && let Some(session) = self.session_mut(id)
+                    && session.permission == applied
+                {
+                    session.permission = before;
+                    self.session_control.changed(id);
+                }
+            }
             SavedChange::Model {
                 id,
                 before,

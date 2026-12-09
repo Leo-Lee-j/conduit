@@ -386,6 +386,10 @@ impl ConduitApp {
         if let Some(reason) = target.and_then(|id| self.child_resume_blocked(id)) {
             return Err(reason);
         }
+        #[cfg(feature = "remote")]
+        if target.is_some_and(|id| self.remote_permission_save_pending(id)) {
+            return Err(conduit::i18n::text("remote_desktop.permission_saving"));
+        }
         if target.is_some_and(|id| self.session_busy(id)) {
             return Err(
                 conduit::i18n::text_static("runtime.a_task_is_already_running_in_this").into(),

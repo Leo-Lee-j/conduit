@@ -219,6 +219,9 @@ impl RemoteReader {
                 } else if pending.command.edits_model() {
                     self.model_edit = None;
                     self.models = None;
+                } else if pending.command.edits_permission() {
+                    self.permission_edit = None;
+                    self.permissions = None;
                 } else {
                     self.form = None;
                     self.approval = None;
