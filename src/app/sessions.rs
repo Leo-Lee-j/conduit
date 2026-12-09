@@ -60,18 +60,48 @@ pub(super) fn naming_mode_label(mode: NamingMode) -> &'static str {
     }
 }
 
-/// Fit a naming failure into the toolbar's single line: first non-empty line,
-/// capped at a readable length.
+/// Decode native diagnostics before flattening them for the toolbar. Keep the
+/// full message for its tooltip; the toolbar truncates visually.
 pub(super) fn naming_failure_text(error: &str) -> String {
-    let line = error
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or(conduit::i18n::text_static("sessions.unknown_error"));
-    if line.chars().count() > 120 {
-        format!("{}…", line.chars().take(120).collect::<String>())
+    let message = crate::failure::friendly_failure(error);
+    let text = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        conduit::i18n::text_static("sessions.unknown_error").into()
     } else {
-        line.to_string()
+        text
+    }
+}
+
+#[cfg(test)]
+mod naming_failure_tests {
+    use super::naming_failure_text;
+
+    #[test]
+    fn naming_failure_decodes_pretty_native_errors() {
+        let error = serde_json::to_string_pretty(&serde_json::json!({
+            "error": {"message": "Selected model is unavailable"},
+            "willRetry": false
+        }))
+        .unwrap();
+        assert_eq!(naming_failure_text(&error), "Selected model is unavailable");
+    }
+
+    #[test]
+    fn naming_failure_keeps_multiline_and_long_details_for_tooltip() {
+        let detail = format!("Request failed\n  Cause: {}", "模型不可用".repeat(40));
+        let expected = format!("Request failed Cause: {}", "模型不可用".repeat(40));
+        assert_eq!(naming_failure_text(&detail), expected);
+        let error = serde_json::to_string_pretty(&serde_json::json!({
+            "error": {"message": detail}
+        }))
+        .unwrap();
+        assert_eq!(naming_failure_text(&error), expected);
+    }
+
+    #[test]
+    fn naming_failure_has_a_fallback_for_empty_errors() {
+        let _locale = crate::test_support::chinese();
+        assert_eq!(naming_failure_text(" \n \t"), "未知错误");
     }
 }
 
