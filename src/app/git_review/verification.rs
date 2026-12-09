@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    review::verification::{self, Record},
+    review::verification::{self, Record, requirements::Requirements},
     run_configs::RunConfig,
 };
 use std::sync::{
@@ -12,6 +12,7 @@ struct VerificationDialog {
     host: WeakEntity<ConduitApp>,
     config: RunConfig,
     preview: String,
+    requirements: Option<Requirements>,
     request: Option<Record>,
     cancel: Option<Arc<AtomicBool>>,
     error: Option<String>,
@@ -27,6 +28,24 @@ impl Drop for VerificationDialog {
 }
 
 impl ConduitApp {
+    fn verification_requirements(&self, workspace: &Path) -> Result<Requirements, String> {
+        if self.selected_workspace_path().as_deref() != Some(workspace) {
+            return Err(label("review.controlled_requirements_changed").into());
+        }
+        let source = self
+            .selected_session
+            .map(|id| {
+                self.store
+                    .workspaces
+                    .iter()
+                    .find(|w| w.path == workspace)
+                    .and_then(|w| w.sessions.iter().find(|s| s.id == id && !s.archived))
+                    .ok_or_else(|| label("review.controlled_requirements_changed").to_owned())
+            })
+            .transpose()?;
+        Requirements::capture(workspace, source, &self.store.workflow.tasks)
+    }
+
     pub(in crate::app) fn open_controlled_verification(
         &mut self,
         mut config: RunConfig,
@@ -50,12 +69,19 @@ impl ConduitApp {
             config = saved.clone();
         }
         let preview = config.preview();
+        let requirements = self.verification_requirements(&config.workspace);
+        let error = preview
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .or_else(|| requirements.as_ref().err().cloned());
         let host = cx.entity();
         let view = cx.new(|cx| VerificationDialog {
             host: host.downgrade(),
             config,
             preview: preview.as_ref().cloned().unwrap_or_default(),
-            error: preview.err().map(|e| e.to_string()),
+            error,
+            requirements: requirements.ok(),
             request: None,
             cancel: None,
             _subscription: cx.observe(&host, |_, _, cx| cx.notify()),
@@ -81,6 +107,7 @@ impl VerificationDialog {
             return;
         };
         let config = self.config.clone();
+        let requirements = self.requirements.clone();
         let reserved = host.update(cx, |app, cx| {
             if !app.writable
                 || app.closing
@@ -93,7 +120,20 @@ impl VerificationDialog {
             {
                 return Err(label("review.controlled_unavailable").to_owned());
             }
-            let request = app.store.reviews.verifications.reserve(&config)?;
+            if app
+                .verification_requirements(&config.workspace)
+                .ok()
+                .as_ref()
+                != requirements.as_ref()
+                || requirements.is_none()
+            {
+                return Err(label("review.controlled_requirements_changed").to_owned());
+            }
+            let request = app
+                .store
+                .reviews
+                .verifications
+                .reserve(&config, requirements)?;
             app.persist();
             cx.notify();
             Ok(request)
@@ -140,6 +180,11 @@ pub(super) fn details(record: &Record) -> String {
         record.workspace.display(),
         record.cwd
     );
+    text.push_str(&record.requirements.as_ref().map_or_else(
+        || label("review.controlled_requirements_unknown").to_owned(),
+        Requirements::details,
+    ));
+    text.push('\n');
     let Some(result) = &record.result else {
         text.push_str(label("review.controlled_pending"));
         return text;
@@ -266,6 +311,15 @@ impl Render for VerificationDialog {
                     .text_size(ui_text_size(11.))
                     .child(label("review.controlled_hint")),
             )
+            .when(self.request.is_none(), |body| {
+                body.when_some(self.requirements.as_ref(), |body, requirements| {
+                    body.child(
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(requirements.details()),
+                    )
+                })
+            })
             .when_some(self.error.clone(), |body, error| {
                 body.child(div().text_color(rgb(palette().danger_text)).child(error))
             })
@@ -307,7 +361,32 @@ mod tests {
         run_configs::{RunConfig, Template},
     };
     use gpui_kit::component::WindowExt;
-    use gpui_kit::{ElementId, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+    use gpui_kit::{
+        AppContext as _, ElementId, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
+    };
+
+    fn task(root: &std::path::Path) -> crate::workflow::WorkItem {
+        serde_json::from_value(serde_json::json!({
+            "id":3, "workspace":root, "title":"Fix", "goal":"Keep drafts",
+            "branch":null, "sessions":[1], "criteria":[{"id":7,"text":"Cancel preserves the draft","done":false}],
+            "status":"Active", "archived":false, "created_at":10, "acceptance_revision":2
+        })).unwrap()
+    }
+
+    fn config(root: &std::path::Path) -> RunConfig {
+        RunConfig {
+            id: 0,
+            workspace: root.into(),
+            name: "Explicit check".into(),
+            cwd: String::new(),
+            env: vec![],
+            ready: None,
+            template: Template::Command {
+                program: "missing-verification-program.exe".into(),
+                args: vec![],
+            },
+        }
+    }
 
     fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
@@ -338,19 +417,8 @@ mod tests {
             app.update(cx, |app, cx| {
                 app.persistence.flush();
                 app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
-                let config = RunConfig {
-                    id: 0,
-                    workspace: root.clone(),
-                    name: "Explicit check".into(),
-                    cwd: String::new(),
-                    env: vec![],
-                    ready: None,
-                    template: Template::Command {
-                        program: "missing-verification-program.exe".into(),
-                        args: vec![],
-                    },
-                };
-                app.open_controlled_verification(config, window, cx);
+                app.store.workflow.tasks.push(task(&root));
+                app.open_controlled_verification(config(&root), window, cx);
             })
         });
         draw(cx);
@@ -383,7 +451,25 @@ mod tests {
                     Outcome::Failed(_)
                 ));
                 assert!(record.result.as_ref().unwrap().started_at_ms.is_none());
+                let captured = record.requirements.clone().unwrap();
+                assert_eq!(captured.tasks.len(), 1);
+                assert_eq!(captured.tasks[0].identity.revision, 2);
+                assert_eq!(captured.tasks[0].goal, "Keep drafts");
+                assert!(!app.store.workflow.tasks[0].criteria[0].done);
                 let id = record.id.clone();
+                app.store.workflow.tasks[0].goal = "New goal after execution".into();
+                assert_eq!(
+                    app.store.reviews.verifications.records()[0]
+                        .requirements
+                        .as_ref(),
+                    Some(&captured)
+                );
+                let details = super::details(&app.store.reviews.verifications.records()[0]);
+                assert!(
+                    details.contains("Keep drafts")
+                        && details.contains("Cancel preserves the draft")
+                );
+                assert!(!details.contains("%{") && !details.contains("New goal after execution"));
                 assert!(app.store.reviews.comments.is_empty());
                 assert!(app.store.reviews.viewed.is_empty());
                 assert!(app.session_control.runs.is_empty());
@@ -407,6 +493,109 @@ mod tests {
                 app.persistence.flush();
                 app.writable = false;
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn controlled_verification_rejects_changed_requirements_until_preview_is_reopened(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "controlled-requirements-preview");
+        cx.simulate_resize(gpui_kit::size(px(1100.), px(1000.)));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                app.store.workflow.tasks.push(task(&root));
+                app.open_controlled_verification(config(&root), window, cx);
+            })
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.store.workflow.tasks[0].criteria[0].text = "New requirement".into();
+                app.store.workflow.tasks[0].acceptance_revision += 1;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "controlled-verification-start");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.store.reviews.verifications.records().is_empty());
+                window.close_dialog(cx);
+                app.open_controlled_verification(config(&root), window, cx);
+                // Acceptance marks are independent of the requirement contents.
+                app.store.workflow.tasks[0].criteria[0].done = true;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "controlled-verification-start");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let records = app.store.reviews.verifications.records();
+                assert_eq!(records.len(), 1);
+                let requirements = records[0].requirements.as_ref().unwrap();
+                assert_eq!(requirements.tasks[0].identity.revision, 3);
+                assert_eq!(requirements.tasks[0].criteria[0].1, "New requirement");
+                assert!(app.store.workflow.tasks[0].criteria[0].done);
+                window.close_dialog(cx);
+                app.persistence.flush();
+                app.writable = false;
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn controlled_verification_rejects_changed_source_and_oversized_requirements(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (host, cx, root) = fixture(cx, "controlled-requirements-source");
+        cx.update(|_, cx| {
+            host.update(cx, |app, _| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                app.store.workflow.tasks.push(task(&root));
+            });
+            for change in 0..5 {
+                let requirements = host.read(cx).verification_requirements(&root).unwrap();
+                let view = cx.new(|cx| super::VerificationDialog {
+                    host: host.downgrade(),
+                    config: config(&root),
+                    preview: String::new(),
+                    requirements: Some(requirements),
+                    request: None,
+                    cancel: None,
+                    error: None,
+                    _subscription: cx.observe(&host, |_, _, cx| cx.notify()),
+                });
+                let saved = host.read(cx).store.workspaces[0].sessions[0].clone();
+                let selected = host.read(cx).selected_workspace;
+                host.update(cx, |app, _| match change {
+                    0 => app.selected_session = None,
+                    1 => app.store.workspaces[0].sessions[0].created_at += 1,
+                    2 => app.store.workspaces[0].sessions[0].archived = true,
+                    3 => app.selected_workspace = None,
+                    _ => app.store.workflow.tasks[0].goal = "x".repeat(4096),
+                });
+                view.update(cx, |view, cx| view.start(cx));
+                assert!(view.read(cx).request.is_none());
+                assert!(view.read(cx).error.is_some());
+                host.update(cx, |app, _| {
+                    assert!(app.store.reviews.verifications.records().is_empty());
+                    app.store.workspaces[0].sessions[0] = saved;
+                    app.selected_workspace = selected;
+                    app.selected_session = Some(1);
+                    app.store.workflow.tasks[0] = task(&root);
+                });
+            }
+            host.update(cx, |app, _| {
+                app.persistence.flush();
+                app.writable = false;
+            });
         });
     }
 }

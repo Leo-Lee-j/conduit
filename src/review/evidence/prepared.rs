@@ -82,7 +82,7 @@ impl Evidence {
                 .and_then(|r| r.as_ref().ok());
             for run in &runs.records {
                 summary.push_str(&format!(
-                    "\n{} · {} · {}",
+                    "\n{} · {} · {} · {}",
                     run.record.name,
                     run.record
                         .result
@@ -90,6 +90,7 @@ impl Evidence {
                         .map(|r| r.outcome.label())
                         .unwrap_or_else(|| conduit::i18n::text("review.controlled_pending")),
                     run.applicability(current).label(),
+                    run.requirements_status(&self.binding).label(),
                 ));
             }
         }

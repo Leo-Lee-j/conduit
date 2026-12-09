@@ -104,6 +104,21 @@ pub enum Applicability {
 }
 
 impl BoundRun {
+    pub fn requirements_status(
+        &self,
+        binding: &crate::review::evidence::Binding,
+    ) -> super::requirements::Status {
+        if self.record.workspace != binding.target.workspace {
+            return super::requirements::Status::Unknown;
+        }
+        self.record
+            .requirements
+            .as_ref()
+            .map_or(super::requirements::Status::Unknown, |requirements| {
+                requirements.status(binding.source.as_ref(), &binding.requirements)
+            })
+    }
+
     /// Only compares the complete worktree at the last explicit check. Neither
     /// a matching tree nor exit zero proves coverage of the patch or requirements.
     pub fn applicability(&self, current: Option<&Snapshot>) -> Applicability {

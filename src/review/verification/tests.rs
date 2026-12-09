@@ -133,7 +133,7 @@ fn controlled_bound_evidence_detects_changes_outside_the_reviewed_file() {
     let repo = Repo::new();
     let config = repo.config("Write-Output 'ran'; exit 0");
     let mut ledger = Ledger::default();
-    let request = ledger.reserve(&config).unwrap();
+    let request = ledger.reserve(&config, None).unwrap();
     let result = execute(config, &AtomicBool::new(false));
     assert_eq!(result.outcome, Outcome::Exited(0));
     assert!(ledger.finish(&request, result));
@@ -392,8 +392,8 @@ fn controlled_ledger_keeps_unknown_interrupted_records_and_rejects_rebinding() {
     let repo = Repo::new();
     let config = repo.config("exit 0");
     let mut ledger = Ledger::default();
-    let request = ledger.reserve(&config).unwrap();
-    assert!(ledger.reserve(&config).is_err());
+    let request = ledger.reserve(&config, None).unwrap();
+    assert!(ledger.reserve(&config, None).is_err());
     assert!(!ledger.remove(&repo.0, &request.id));
     let mut rebound = request.clone();
     rebound.configuration.push('x');
@@ -409,8 +409,8 @@ fn controlled_ledger_keeps_unknown_interrupted_records_and_rejects_rebinding() {
     assert!(ledger.finish(&request, ResultRecord::empty()));
     assert!(!ledger.finish(&request, ResultRecord::empty()));
     for _ in 1..MAX_RECORDS {
-        let request = ledger.reserve(&config).unwrap();
+        let request = ledger.reserve(&config, None).unwrap();
         assert!(ledger.finish(&request, ResultRecord::empty()));
     }
-    assert!(ledger.reserve(&config).is_err());
+    assert!(ledger.reserve(&config, None).is_err());
 }

@@ -169,7 +169,7 @@ pub struct Requirement {
     pub fingerprint: String,
 }
 
-fn linked<'a>(
+pub(super) fn linked<'a>(
     workspace: &Path,
     source: Option<&Source>,
     tasks: &'a [WorkItem],
@@ -187,7 +187,7 @@ fn linked<'a>(
     tasks
 }
 
-fn requirements(tasks: &[&WorkItem]) -> Vec<Requirement> {
+pub(super) fn requirements(tasks: &[&WorkItem]) -> Vec<Requirement> {
     tasks
         .iter()
         .map(|task| {
@@ -301,9 +301,17 @@ impl Evidence {
             context.push_str("\n\n");
             context.push_str(&conduit::i18n::text("review.commands_hint"));
         }
-        if self.binding.controlled.is_some() {
+        if let Some(runs) = &self.binding.controlled {
             context.push_str("\n\n");
             context.push_str(&conduit::i18n::text("review.controlled_binding_hint"));
+            for run in &runs.records {
+                context.push('\n');
+                context.push_str(&quote(&format!(
+                    "{}: {}",
+                    run.record.name,
+                    run.requirements_status(&self.binding).label()
+                )));
+            }
         }
         if let Some(summary) = self.prepared_summary() {
             context.push_str("\n\n");

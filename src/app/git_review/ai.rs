@@ -259,14 +259,15 @@ impl ConduitApp {
                 .and_then(|r| r.as_ref().ok());
             for run in &runs.records {
                 text.push_str(&format!(
-                    "\n{} · {} · {}",
+                    "\n{} · {} · {} · {}",
                     run.record.name,
                     run.record
                         .result
                         .as_ref()
                         .map(|r| r.outcome.label())
                         .unwrap_or_else(|| label("review.controlled_pending").to_owned()),
-                    run.applicability(current).label()
+                    run.applicability(current).label(),
+                    run.requirements_status(&evidence.binding).label(),
                 ));
             }
         }

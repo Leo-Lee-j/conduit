@@ -14,6 +14,7 @@ use std::{
 mod copy;
 pub mod evidence;
 mod process;
+pub mod requirements;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,8 @@ pub struct Record {
     pub cwd: String,
     pub configuration: String,
     pub requested_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<requirements::Requirements>,
     pub result: Option<ResultRecord>,
 }
 
@@ -97,8 +100,15 @@ impl Ledger {
         self.running.remove(id);
     }
 
-    pub fn reserve(&mut self, config: &RunConfig) -> Result<Record, String> {
+    pub fn reserve(
+        &mut self,
+        config: &RunConfig,
+        requirements: Option<requirements::Requirements>,
+    ) -> Result<Record, String> {
         config.validate().map_err(|e| e.to_string())?;
+        if let Some(requirements) = &requirements {
+            requirements.validate()?;
+        }
         if self.records.len() >= MAX_RECORDS || !self.running.is_empty() {
             return Err(label("review.controlled_limit"));
         }
@@ -123,6 +133,7 @@ impl Ledger {
             cwd: config.cwd.clone(),
             configuration: digest(&encoded),
             requested_at_ms,
+            requirements,
             result: None,
         };
         self.running.insert(id);
@@ -138,6 +149,8 @@ impl Ledger {
             r.id == request.id
                 && r.workspace == request.workspace
                 && r.configuration == request.configuration
+                && r.requested_at_ms == request.requested_at_ms
+                && r.requirements == request.requirements
                 && r.result.is_none()
         }) else {
             return false;

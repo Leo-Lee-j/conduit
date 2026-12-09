@@ -17,6 +17,7 @@ pub(crate) fn ledger(workspace: &Path) -> Ledger {
         cwd: "".into(),
         configuration: "configuration".into(),
         requested_at_ms: 10,
+        requirements: None,
         result: Some(ResultRecord {
             snapshot: Some(Snapshot {
                 root: workspace.into(),

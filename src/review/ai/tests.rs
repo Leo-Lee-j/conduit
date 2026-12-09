@@ -30,14 +30,33 @@ fn report(review: &Review, findings: Vec<Value>) -> Value {
 fn bound_request() -> Review {
     let mut review = request();
     let source = crate::app::tests::session();
+    let tasks = serde_json::from_value::<Vec<crate::workflow::WorkItem>>(json!([{
+        "id":3, "workspace":review.target.workspace, "title":"Fix", "goal":"Keep drafts",
+        "branch":null, "sessions":[source.id], "criteria":[{"id":7,"text":"Cancel preserves the draft", "done":false}],
+        "status":"Active", "archived":false, "created_at":10, "acceptance_revision":2
+    }])).unwrap();
+    let mut ledger = serde_json::to_value(crate::review::verification::evidence::tests::ledger(
+        &review.target.workspace,
+    ))
+    .unwrap();
+    ledger["records"][0]["requirements"] = serde_json::to_value(
+        crate::review::verification::requirements::Requirements::capture(
+            &review.target.workspace,
+            Some(&source),
+            &tasks,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let ledger = serde_json::from_value(ledger).unwrap();
     let (evidence, _) = super::super::evidence::Evidence::capture(
         review.target.clone(),
         review.fingerprint.clone(),
         Some(&source),
-        &[],
+        &tasks,
         None,
         50,
-        &crate::review::verification::evidence::tests::ledger(&review.target.workspace),
+        &ledger,
     )
     .unwrap();
     let snapshot = evidence.binding.controlled.as_ref().unwrap().records[0]
@@ -57,7 +76,7 @@ fn bound_request() -> Review {
                     worktree: Some(Ok(snapshot)),
                 },
             },
-            &[],
+            &tasks,
         )
         .unwrap();
     review.evidence = Some(std::sync::Arc::new(evidence));
@@ -91,6 +110,11 @@ fn cross_review_preserves_snapshot_and_brief_but_uses_new_identity_and_engine() 
     assert_eq!(
         next.evidence.as_ref().unwrap().fingerprint,
         original.evidence.as_ref().unwrap().fingerprint
+    );
+    assert!(
+        serde_json::to_string(&next.evidence)
+            .unwrap()
+            .contains("Cancel preserves the draft")
     );
     next.reviewer = Some(Reviewer {
         provider: Provider::Codex,
@@ -199,6 +223,17 @@ fn verification_opinions_are_atomic_deduplicated_and_never_resolve_or_mark_viewe
     assert_eq!(
         record.evidence.fingerprint,
         request.evidence.as_ref().unwrap().fingerprint
+    );
+    assert_eq!(
+        record.evidence.binding.controlled.as_ref().unwrap().records[0]
+            .record
+            .requirements
+            .as_ref()
+            .unwrap()
+            .tasks[0]
+            .criteria[0]
+            .1,
+        "Cancel preserves the draft"
     );
     assert!(note.verification_current(record));
     note.repair.as_mut().unwrap().revision += 1;
