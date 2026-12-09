@@ -246,13 +246,13 @@ fn powershell_paths(tokens: &[Token], cwd: &str) -> BTreeSet<String> {
             Token::Symbol('(' | '[') => depth += 1,
             Token::Symbol(')' | ']') => depth = depth.saturating_sub(1),
             Token::Symbol('\n' | ';') if depth == 0 => {
-                statement(&tokens[start..i], &cwd, &mut variables, &mut paths);
+                statement(&tokens[start..i], cwd, &mut variables, &mut paths);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    statement(&tokens[start..], &cwd, &mut variables, &mut paths);
+    statement(&tokens[start..], cwd, &mut variables, &mut paths);
     paths
 }
 

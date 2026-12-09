@@ -104,10 +104,10 @@ pub(super) fn paths(source: &str) -> Vec<String> {
         {
             break;
         }
-        if let [Token::Word(name), eq, ..] = tokens.as_slice() {
-            if eq.symbol('=') {
-                functions.remove(name);
-            }
+        if let [Token::Word(name), eq, ..] = tokens.as_slice()
+            && eq.symbol('=')
+        {
+            functions.remove(name);
         }
         analyze(tokens, &mut variables, &functions, &mut found);
         i += 1;
@@ -122,10 +122,10 @@ pub(super) fn paths(source: &str) -> Vec<String> {
 }
 
 fn invalidate(tokens: &[Token], vars: &mut BTreeMap<String, Target>) {
-    if let [Token::Word(name), eq, ..] = tokens {
-        if eq.symbol('=') || eq.symbol('+') || eq.symbol('/') {
-            vars.remove(name);
-        }
+    if let [Token::Word(name), eq, ..] = tokens
+        && (eq.symbol('=') || eq.symbol('+') || eq.symbol('/'))
+    {
+        vars.remove(name);
     }
 }
 
@@ -151,77 +151,75 @@ fn analyze(
     functions: &BTreeMap<String, Vec<Target>>,
     found: &mut BTreeSet<Target>,
 ) {
-    if let [Token::Word(name), equals, rest @ ..] = tokens {
-        if equals.symbol('=') {
-            let value = path(rest, vars)
-                .filter(|(_, used)| *used == rest.len())
-                .map(|(p, _)| p);
-            vars.remove(name);
-            if let Some(value) = value.filter(|_| vars.len() < MAX_PATH_VARIABLES) {
-                vars.insert(name.clone(), value);
-            }
-            return;
+    if let [Token::Word(name), equals, rest @ ..] = tokens
+        && equals.symbol('=')
+    {
+        let value = path(rest, vars)
+            .filter(|(_, used)| *used == rest.len())
+            .map(|(p, _)| p);
+        vars.remove(name);
+        if let Some(value) = value.filter(|_| vars.len() < MAX_PATH_VARIABLES) {
+            vars.insert(name.clone(), value);
         }
+        return;
     }
     let writer = if tokens.first().is_some_and(|t| t.word("with")) {
         &tokens[1..]
     } else {
         tokens
     };
-    if let Some((target, used)) = path(writer, vars) {
-        if writer.get(used).is_some_and(|t| t.symbol('.'))
-            && writer.get(used + 2).is_some_and(|t| t.symbol('('))
-        {
-            let write = writer
-                .get(used + 1)
-                .is_some_and(|t| t.word("write_text") || t.word("write_bytes"));
-            let open = writer.get(used + 1).is_some_and(|t| t.word("open"))
-                && matches!(writer.get(used+3), Some(Token::Literal(mode)) if ["w","wb","w+","wb+","a","ab","a+","ab+","x","xb"].contains(&mode.as_str()));
-            if write || open {
-                found.insert(target);
-            }
+    if let Some((target, used)) = path(writer, vars)
+        && writer.get(used).is_some_and(|t| t.symbol('.'))
+        && writer.get(used + 2).is_some_and(|t| t.symbol('('))
+    {
+        let write = writer
+            .get(used + 1)
+            .is_some_and(|t| t.word("write_text") || t.word("write_bytes"));
+        let open = writer.get(used + 1).is_some_and(|t| t.word("open"))
+            && matches!(writer.get(used+3), Some(Token::Literal(mode)) if ["w","wb","w+","wb+","a","ab","a+","ab+","x","xb"].contains(&mode.as_str()));
+        if write || open {
+            found.insert(target);
         }
     }
     // Summarized helpers must be called, not merely mentioned in text or defined.
-    if let Some(Token::Word(name)) = tokens.first() {
-        if let Some(summary) = functions
+    if let Some(Token::Word(name)) = tokens.first()
+        && let Some(summary) = functions
             .get(name)
             .filter(|_| tokens.get(1).is_some_and(|t| t.symbol('(')))
-        {
-            let mut arguments = Vec::new();
-            let (mut start, mut depth) = (2, 0usize);
-            for (at, t) in tokens.iter().enumerate().skip(2) {
-                if depth == 0 && (t.symbol(',') || t.symbol(')')) {
-                    let arg = &tokens[start..at];
-                    let value = match arg {
-                        [Token::Literal(p)] => Some(Target::Literal(p.clone())),
-                        _ => path(arg, vars)
-                            .filter(|(_, n)| *n == arg.len())
-                            .map(|(p, _)| p),
-                    };
-                    arguments.push(value);
-                    start = at + 1;
-                    if t.symbol(')') {
-                        break;
-                    }
-                }
-                if t.symbol('(') || t.symbol('[') || t.symbol('{') {
-                    depth += 1;
-                }
-                if t.symbol(')') || t.symbol(']') || t.symbol('}') {
-                    depth = depth.saturating_sub(1);
+    {
+        let mut arguments = Vec::new();
+        let (mut start, mut depth) = (2, 0usize);
+        for (at, t) in tokens.iter().enumerate().skip(2) {
+            if depth == 0 && (t.symbol(',') || t.symbol(')')) {
+                let arg = &tokens[start..at];
+                let value = match arg {
+                    [Token::Literal(p)] => Some(Target::Literal(p.clone())),
+                    _ => path(arg, vars)
+                        .filter(|(_, n)| *n == arg.len())
+                        .map(|(p, _)| p),
+                };
+                arguments.push(value);
+                start = at + 1;
+                if t.symbol(')') {
+                    break;
                 }
             }
-            for target in summary {
-                match target {
-                    Target::Parameter(index) => {
-                        if let Some(Some(value)) = arguments.get(*index) {
-                            found.insert(value.clone());
-                        }
+            if t.symbol('(') || t.symbol('[') || t.symbol('{') {
+                depth += 1;
+            }
+            if t.symbol(')') || t.symbol(']') || t.symbol('}') {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        for target in summary {
+            match target {
+                Target::Parameter(index) => {
+                    if let Some(Some(value)) = arguments.get(*index) {
+                        found.insert(value.clone());
                     }
-                    Target::Literal(p) => {
-                        found.insert(Target::Literal(p.clone()));
-                    }
+                }
+                Target::Literal(p) => {
+                    found.insert(Target::Literal(p.clone()));
                 }
             }
         }
