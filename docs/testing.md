@@ -105,6 +105,23 @@ cargo test --locked --lib update:: -- --test-threads=1
 
 选择筛选条件后核对实际执行数量，避免零测试通过。默认忽略的真实 CLI / 账户测试不进入 CI，按需明确选取单个用例。子进程测试以握手信号确认启动，再检查取消和资源释放，不把冷启动耗时算作清理耗时。
 
+### AI 审查真实模型验收
+
+`review::ai::live_tests::real_model_review_repair_and_verification` 使用已登录的 Claude CLI 和真实模型服务，默认忽略。显式设置可执行文件路径后运行，可能产生模型费用；模型配置沿用 CLI 默认值，也可通过 `CONDUIT_CLAUDE_TEST_MODEL`、`CONDUIT_CODEX_TEST_MODEL` 指定。
+
+```powershell
+$env:CONDUIT_REVIEW_LIVE_CLAUDE = 'C:/path/to/claude.exe'
+# 可选：加入 Codex 跨引擎复核，并由 Codex 完成修复后复验。
+$env:CONDUIT_REVIEW_LIVE_CODEX = 'C:/path/to/codex.exe'
+cargo test --locked --features ui-tests --bin conduit review::ai::live_tests::real_model_review_repair_and_verification -- --exact --ignored --nocapture --test-threads=1
+```
+
+验收在独立临时 Git 仓库中制造一个边界条件错误，复用产品的需求绑定、风险提示、请求格式、CLI 运行时、报告导入与验证命令执行器。先确认真实命令失败，再由模型审查、提出修复并复验；修复内容限定为一个允许的比较运算符，由夹具写入文件，不执行任意模型生成的脚本。设置 Codex 路径时，第二引擎复用第一份请求的原始材料，跨引擎结果不能缺失或以单引擎结果替代。
+
+通过要求包括：实际发现成功导入、修复前后命令分别退出 12 和 0、复验逐项关联原发现和修复版本、结论为 `fixed`，且意见仍为待复核、验收项未勾选、文件未标为已查看。模型请求禁用工具并使用新会话；每轮最多等待 180 秒，超时请求取消并等待运行时清理。普通测试和 CI 不访问模型账户。
+
+请求、助手正文、模型调用状态、命令结果和最终 `summary.json` 保存在 `target/review-live-<时间>-<进程>/`，临时仓库路径记在 `fixture.json` 中。仅最终 `summary.json` 的 `passed: true` 表示该次验收通过；`cross_engine` 明确记录是否覆盖第二引擎。失败不会自动重试或伪造模型回复。该验收覆盖运行时与审查领域逻辑，不替代桌面点击流程、完整开发任务或不受限模型编辑的验收。
+
 ## Windows 人工验收
 
 Design 工作副本预览使用 `cargo test --locked --features ui-tests --bin conduit app::design_mode::preview::` 检查保存与原子替换。`artboard` 测试过滤器覆盖多文件导入、对话目标与选中方案确认，以及会话执行时自动打开预览、窄窗和弹窗隐藏时延迟打开、手动关闭、失败重试和选择 HTML 时的竞态。GPUI 测试验证启动请求与状态，真实 WebView 仍需窗口验收。用 Node 22+ 运行 `node --test scripts/tests/design-preview-live.test.mjs scripts/tests/design-boards.test.mjs` 可验证 Chromium 里的多板选择、平移缩放、逐板刷新、变化定位和点选反馈。画布回归同时检查聚焦时的响应式宽度、手动缩放后的中心保持，以及真实子页面在切板、切工具、切设备、Esc 和刷新后的点选取消。测试会查找本机 Edge 或 Chrome，也可通过 `CHROMIUM_PATH` 指定浏览器。
