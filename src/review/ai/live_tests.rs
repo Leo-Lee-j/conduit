@@ -14,7 +14,7 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     os::windows::process::CommandExt,
     path::Path,
@@ -215,17 +215,22 @@ impl Live {
         let mut last = None;
         let mut native_id = None;
         let mut usage = None;
+        let mut failures = VecDeque::new();
+        let mut activity = None;
         let start = Instant::now();
         let mut cancelled_at = None;
+        let mut cancel_reason = None;
         loop {
             if start.elapsed() > Duration::from_secs(180) && cancelled_at.is_none() {
                 runtime.cancel();
                 cancelled_at = Some(Instant::now());
+                cancel_reason = Some("model response deadline exceeded");
             }
             if cancelled_at.is_some_and(|at| at.elapsed() > Duration::from_secs(20)) {
                 self.save(
                     &format!("{name}-result.json"),
-                    &json!({"success":false,"error":"cleanup deadline exceeded"}),
+                    &json!({"success":false,"error":"cleanup deadline exceeded",
+                        "cancel_reason":cancel_reason,"failures":failures,"last_activity":activity}),
                 );
                 panic!(
                     "live model cleanup deadline exceeded; see {}",
@@ -243,12 +248,28 @@ impl Live {
                 }
                 Ok(Event::NativeId(id)) => native_id = Some(id),
                 Ok(Event::Usage(value)) => usage = Some(value),
+                Ok(Event::Activity(value)) => {
+                    activity = Some(crate::protocol::presentation::bounded(&value));
+                }
+                Ok(Event::Failure(failure)) => {
+                    activity = failure.retry_message().map(|message| message.render());
+                    if failures.len() == 32 {
+                        failures.pop_front();
+                    }
+                    failures.push_back(json!({
+                        "diagnostic":crate::protocol::presentation::bounded(&failure.diagnostic),
+                        "will_retry":failure.will_retry,"elapsed_ms":start.elapsed().as_millis()
+                    }));
+                    // Preserve causes even if the runtime later stalls or disconnects.
+                    self.save(&format!("{name}-failures.json"), &failures);
+                }
                 Ok(Event::Approval(approval)) => runtime.decide(approval.id, false),
                 Ok(Event::Finished { error, cancelled }) => {
                     self.save(&format!("{name}-messages.json"), &messages);
                     self.save(&format!("{name}-result.json"), &json!({
                         "success":error.is_none() && !cancelled,"error":error,"cancelled":cancelled,
-                        "native_id":native_id,"usage":usage,"elapsed_ms":start.elapsed().as_millis()
+                        "native_id":native_id,"usage":usage,"elapsed_ms":start.elapsed().as_millis(),
+                        "cancel_reason":cancel_reason,"failures":failures,"last_activity":activity
                     }));
                     assert!(
                         error.is_none() && !cancelled,
@@ -268,6 +289,7 @@ impl Live {
             {
                 runtime.cancel();
                 cancelled_at = Some(Instant::now());
+                cancel_reason = Some("assistant reply size exceeded");
             }
         }
     }

@@ -122,6 +122,8 @@ cargo test --locked --features ui-tests --bin conduit review::ai::live_tests::re
 
 请求、助手正文、模型调用状态、命令结果和最终 `summary.json` 保存在 `target/review-live-<时间>-<进程>/`，临时仓库路径记在 `fixture.json` 中。仅最终 `summary.json` 的 `passed: true` 表示该次验收通过；`cross_engine` 明确记录是否覆盖第二引擎。失败不会自动重试或伪造模型回复。该验收覆盖运行时与审查领域逻辑，不替代桌面点击流程、完整开发任务或不受限模型编辑的验收。
 
+CLI 自身的服务重试会记录在 `<轮次>-failures.json`（最近 32 条），轮次结果同时保留失败原因、最后活动和取消原因。诊断超时时先检查这些记录中的 HTTP 状态与错误类型；CLI 显示已登录、服务首页可达均不等于消息接口可用。认证失败或服务端无可用账户时，修复对应配置或等待服务恢复后再显式重跑，不把纯等待或取消当成验收通过。
+
 ## Windows 人工验收
 
 Design 工作副本预览使用 `cargo test --locked --features ui-tests --bin conduit app::design_mode::preview::` 检查保存与原子替换。`artboard` 测试过滤器覆盖多文件导入、对话目标与选中方案确认，以及会话执行时自动打开预览、窄窗和弹窗隐藏时延迟打开、手动关闭、失败重试和选择 HTML 时的竞态。GPUI 测试验证启动请求与状态，真实 WebView 仍需窗口验收。用 Node 22+ 运行 `node --test scripts/tests/design-preview-live.test.mjs scripts/tests/design-boards.test.mjs` 可验证 Chromium 里的多板选择、平移缩放、逐板刷新、变化定位和点选反馈。画布回归同时检查聚焦时的响应式宽度、手动缩放后的中心保持，以及真实子页面在切板、切工具、切设备、Esc 和刷新后的点选取消。测试会查找本机 Edge 或 Chrome，也可通过 `CHROMIUM_PATH` 指定浏览器。
