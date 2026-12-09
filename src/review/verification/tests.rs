@@ -5,6 +5,131 @@ use std::{os::windows::process::CommandExt, sync::Arc};
 struct Repo(PathBuf);
 
 #[test]
+fn review_risk_respects_staged_and_unstaged_git_comparisons() {
+    use crate::git::{ChangedFile, FileDiffScope, load_file_diff_scoped};
+    use crate::review::risk::{Assessment, Reason};
+    use gpui_kit::component::diff::DiffFile;
+    let repo = Repo::new();
+    let original = "line\n".repeat(60);
+    fs::write(repo.0.join("input.txt"), &original).unwrap();
+    repo.git(&["add", "input.txt"]);
+    repo.git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "baseline",
+    ]);
+    fs::write(repo.0.join("input.txt"), "line\n").unwrap();
+    repo.git(&["add", "input.txt"]);
+    // The worktree restores the deleted lines, while the index still deletes 59.
+    fs::write(repo.0.join("input.txt"), &original).unwrap();
+    let file = ChangedFile {
+        index: 'M',
+        worktree: 'M',
+        path: "input.txt".into(),
+        original: None,
+    };
+    let cancel = AtomicBool::new(false);
+    let risk = |scope| {
+        let diff = load_file_diff_scoped(&repo.0, &file, scope, &cancel).unwrap();
+        Assessment::from_files(
+            &DiffFile::parse(&diff.patch).unwrap(),
+            !diff.notes.is_empty(),
+        )
+    };
+    assert_eq!(risk(FileDiffScope::Staged).reasons, [Reason::LargeDeletion]);
+    assert_eq!(risk(FileDiffScope::Unstaged), Assessment::default());
+    assert_eq!(risk(FileDiffScope::All), Assessment::default());
+}
+
+#[test]
+fn controlled_real_run_binds_requirements_and_keeps_review_evidence_after_changes() {
+    use crate::review::{
+        Target,
+        evidence::{CodeQuery, Evidence},
+        fingerprint,
+    };
+    use requirements::{Requirements, Status};
+    let repo = Repo::new();
+    let source = crate::app::tests::session();
+    let mut tasks: Vec<crate::workflow::WorkItem> = vec![serde_json::from_value(serde_json::json!({
+        "id":3,"workspace":repo.0,"title":"Check input","goal":"Read captured input",
+        "sessions":[source.id],"criteria":[{"id":7,"text":"The copied file contains after", "done":false}],
+        "status":"Active","archived":false,"created_at":10,"acceptance_revision":2
+    })).unwrap()];
+    fs::write(repo.0.join("input.txt"), "after\n").unwrap();
+    let config = repo.config("if ((Get-Content -LiteralPath input.txt -Raw).Trim() -ne 'after') { exit 9 }; Write-Output 'captured input verified'; exit 0");
+    let requirements = Requirements::capture(&repo.0, Some(&source), &tasks).unwrap();
+    let mut ledger = Ledger::default();
+    let request = ledger.reserve(&config, Some(requirements.clone())).unwrap();
+    let result = execute(config, &AtomicBool::new(false));
+    assert_eq!(result.outcome, Outcome::Exited(0));
+    assert!(result.stdout.contains("captured input verified"));
+    assert_eq!(result.inputs_unchanged, Some(true));
+    assert!(ledger.finish(&request, result));
+    let target = Target {
+        workspace: repo.0.clone(),
+        path: "input.txt".into(),
+        source: "working-tree:All".into(),
+    };
+    let diff = crate::git::review_file_diff(
+        &repo.0,
+        "input.txt",
+        crate::git::FileDiffScope::All,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let capture = |tasks: &[crate::workflow::WorkItem], ledger: &Ledger| {
+        Evidence::capture(
+            target.clone(),
+            fingerprint(&diff.patch),
+            Some(&source),
+            tasks,
+            Some(CodeQuery::WorkingTree {
+                scope: crate::git::FileDiffScope::All,
+            }),
+            50,
+            ledger,
+        )
+        .unwrap()
+    };
+    let (evidence, context) = capture(&tasks, &ledger);
+    assert!(context.contains("captured input verified") && context.contains("Read captured input"));
+    let record = &evidence.binding.controlled.as_ref().unwrap().records[0];
+    assert_eq!(record.record.requirements, Some(requirements.clone()));
+    assert_eq!(
+        requirements.status(
+            evidence.binding.source.as_ref(),
+            &evidence.binding.requirements
+        ),
+        Status::Matches
+    );
+    tasks[0].goal = "A different requirement".into();
+    let (changed, _) = capture(&tasks, &ledger);
+    assert_eq!(
+        requirements.status(
+            changed.binding.source.as_ref(),
+            &changed.binding.requirements
+        ),
+        Status::Changed
+    );
+    assert!(!tasks[0].criteria[0].done);
+    assert!(ledger.remove(&repo.0, &request.id));
+    let restored: Evidence =
+        serde_json::from_slice(&serde_json::to_vec(&evidence).unwrap()).unwrap();
+    assert!(restored.valid(&target, &fingerprint(&diff.patch)));
+    assert_eq!(
+        restored.binding.controlled.unwrap().records[0]
+            .record
+            .requirements,
+        Some(requirements)
+    );
+}
+
+#[test]
 fn review_preparation_separates_staged_patch_from_later_worktree_changes() {
     use crate::review::evidence::{Checked, CodeQuery, Evidence, PreparedCheck};
     let _locale = crate::test_support::scoped("en");

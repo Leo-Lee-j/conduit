@@ -1,4 +1,13 @@
 {
+  "review.risk_suggested": "建议优先审查这些变更",
+  "review.risk_tests": "测试文件有变更：检查覆盖范围与断言是否仍能保护预期行为。",
+  "review.risk_ci": "CI 文件有变更：检查触发条件、权限与必需的检查。",
+  "review.risk_dependencies": "依赖有变更：检查兼容性、来源与锁文件是否一致。",
+  "review.risk_configuration": "配置有变更：检查默认值与受影响的运行环境。",
+  "review.risk_deleted_file": "文件已删除：检查调用方及依赖它的行为。",
+  "review.risk_large_deletion": "该文件删除了至少 50 行：检查是否丢失行为或测试覆盖。",
+  "review.risk_limited": "当前 Diff 存在材料限制、二进制内容或未解决冲突，请结合可用材料审查后再判断。",
+  "review.risk_hint": "提示仅针对当前显示的文件与比较范围，属于审查建议，不代表已发现问题或证明安全。可通过“准备 AI 审查”创建可编辑草稿。",
   "review.preparing_draft": "正在准备审查草稿",
   "review.preparing_hint": "正在核对文件补丁及验证记录对应的源码快照，完成后生成审查草稿。等待期间可以取消。",
   "review.preparation_changed": "核对期间，会话、草稿、模型设置或审查证据发生变化，未创建审查草稿。请从预期来源重新准备。",

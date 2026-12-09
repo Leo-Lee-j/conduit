@@ -7,6 +7,7 @@ use gpui_kit::component::diff::{DiffAnnotation, DiffLinePosition, DiffLineRange,
 pub(super) struct ReviewUi {
     pub host: Option<WeakEntity<ConduitApp>>,
     pub fingerprint: String,
+    pub risk: review::risk::Assessment,
     pub open: bool,
     pub editor: Option<Entity<TextareaState>>,
     pub anchor: Option<Anchor>,
@@ -340,7 +341,7 @@ impl GitDiffDialog {
                 }
             }
         }
-        let prompt = conduit::i18n::format(
+        let mut prompt = conduit::i18n::format(
             "review.ai_prompt",
             &[
                 ("path", self.file.path.clone()),
@@ -357,6 +358,10 @@ impl GitDiffDialog {
                 ),
             ],
         );
+        if let Some(attention) = self.review_attention() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&attention);
+        }
         if prompt.len() > review::MAX_FEEDBACK_BYTES {
             self.review.error = Some(label("review.patch_limit").into());
             cx.notify();
@@ -498,6 +503,34 @@ impl GitDiffDialog {
                         menu
                     }),
             )
+            .into_any_element()
+    }
+
+    fn review_attention(&self) -> Option<String> {
+        if self.loading || self.error.is_some() {
+            return None;
+        }
+        self.review.risk.details()
+    }
+
+    pub(super) fn review_risk_banner(&self) -> AnyElement {
+        if self.review_host().is_none() {
+            return div().into_any_element();
+        }
+        let Some(details) = self.review_attention() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("review-risk-hint")
+            .debug_selector(|| "review-risk-hint".into())
+            .w_full()
+            .px_3()
+            .py_2()
+            .text_size(ui_text_size(11.))
+            .text_color(rgb(palette().muted))
+            .border_b_1()
+            .border_color(rgb(palette().border))
+            .child(details)
             .into_any_element()
     }
 
@@ -888,6 +921,8 @@ impl ConduitApp {
     }
 }
 
+#[cfg(all(test, feature = "ui-tests"))]
+mod risk_tests;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 

@@ -8,6 +8,7 @@ pub mod evidence;
 pub mod execution;
 pub mod follow_up;
 pub mod remote;
+pub mod risk;
 pub mod verification;
 
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;

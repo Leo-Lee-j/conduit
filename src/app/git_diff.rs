@@ -205,11 +205,18 @@ impl GitDiffDialog {
             Ok(diff)
                 if self.embedded && self.last_patch.as_deref() == Some(diff.patch.as_str()) =>
             {
+                self.review.risk = crate::review::risk::Assessment::from_files(
+                    self.state.read(cx).files(),
+                    !diff.notes.is_empty(),
+                );
                 self.notes = diff.notes;
                 self.error = None;
             }
             Ok(diff) => match DiffFile::parse(&diff.patch) {
                 Ok(files) => {
+                    self.review.risk =
+                        crate::review::risk::Assessment::from_files(&files, !diff.notes.is_empty());
+                    self.error = None;
                     self.review.fingerprint = crate::review::fingerprint(&diff.patch);
                     self.last_patch = Some(diff.patch);
                     self.unchanged_expanded = false;
@@ -955,6 +962,7 @@ impl Render for GitDiffDialog {
             .child(self.header(cx))
             .child(self.toolbar(cx))
             .child(self.review_toolbar(cx))
+            .child(self.review_risk_banner())
             .when(!self.notes.is_empty(), |dialog| {
                 dialog.child(self.notes_banner())
             })

@@ -1,4 +1,13 @@
 {
+  "review.risk_suggested": "Consider reviewing these changes first",
+  "review.risk_tests": "Test files changed: check that coverage and assertions still protect the intended behavior.",
+  "review.risk_ci": "CI files changed: check triggers, permissions and required checks.",
+  "review.risk_dependencies": "Dependencies changed: check compatibility, sources and lockfile consistency.",
+  "review.risk_configuration": "Configuration changed: check defaults and the environments affected.",
+  "review.risk_deleted_file": "A file was deleted: check callers and any behavior that relied on it.",
+  "review.risk_large_deletion": "At least 50 lines were removed from this file: check for lost behavior or coverage.",
+  "review.risk_limited": "The diff has limited context, binary content or unresolved conflicts. Review the available material before drawing conclusions.",
+  "review.risk_hint": "Hints use only the displayed file and comparison. They are review suggestions, not findings or proof of safety. Use Prepare AI review to create an editable draft.",
   "review.preparing_draft": "Preparing review draft",
   "review.preparing_hint": "Checking the patch and any source snapshots attached to verification records. The draft will be ready after this check. You can cancel while it runs.",
   "review.preparation_changed": "The conversation, draft, model settings or review evidence changed while checking. No review draft was created. Prepare it again from the intended source.",
