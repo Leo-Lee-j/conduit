@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod candidates;
 mod copy;
 pub mod evidence;
 mod process;

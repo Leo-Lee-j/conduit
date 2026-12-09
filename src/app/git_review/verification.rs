@@ -294,6 +294,7 @@ impl Render for VerificationDialog {
             .is_some_and(|a| a.writable && !a.closing && !a.updater.preparing());
         v_flex()
             .id("controlled-verification-dialog")
+            .debug_selector(|| "controlled-verification-dialog".into())
             .w_full()
             .gap_2()
             .max_h(px(
@@ -304,6 +305,7 @@ impl Render for VerificationDialog {
             .child(
                 div()
                     .text_size(ui_text_size(12.))
+                    .aria_label(self.preview.clone())
                     .child(self.preview.clone()),
             )
             .child(

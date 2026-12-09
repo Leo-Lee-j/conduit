@@ -419,6 +419,7 @@ impl GitDiffDialog {
             .collect();
         let verification_engines = engines.clone();
         let verification_owner = owner.clone();
+        let configurations = self.review_configuration_picker(cx);
         h_flex()
             .w_full()
             .flex_wrap()
@@ -503,6 +504,7 @@ impl GitDiffDialog {
                         menu
                     }),
             )
+            .child(configurations)
             .into_any_element()
     }
 
@@ -927,6 +929,7 @@ mod risk_tests;
 mod tests;
 
 mod ai;
+mod configurations;
 mod follow_up;
 mod inbox;
 mod observation;

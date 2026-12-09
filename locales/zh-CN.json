@@ -1,4 +1,8 @@
 {
+  "review.configurations_open": "选择验证配置",
+  "review.configurations_empty": "先在运行配置中保存配置，再从这里选择并预览验证命令。",
+  "review.configurations_hint": "已保存配置按与当前文件目录的接近程度排序。选择后预览命令，请核对它是否覆盖需要验证的行为。",
+  "review.configurations_scope": "执行使用当前工作树，包含未暂存变更。",
   "review.order_first": "组内按审查优先级排序",
   "review.order_badge": "优先审查",
   "review.order_conflict": "存在未解决冲突：检查解决结果及受影响的行为。",

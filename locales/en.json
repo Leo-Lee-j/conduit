@@ -1,4 +1,8 @@
 {
+  "review.configurations_open": "Choose verification configuration",
+  "review.configurations_empty": "Save a configuration in Run configurations first, then choose it here to preview verification.",
+  "review.configurations_hint": "Saved configurations are ordered by proximity to this file's directory. Choose one to preview its command; check that it covers the behavior you want to verify.",
+  "review.configurations_scope": "Runs use the current working tree, including unstaged changes.",
   "review.order_first": "Review priority within groups",
   "review.order_badge": "Review first",
   "review.order_conflict": "Unresolved conflict: review the resolution and affected behavior.",
