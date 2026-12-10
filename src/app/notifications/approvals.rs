@@ -34,13 +34,24 @@ fn approval_category(kind: ApprovalKind) -> Option<ApprovalCategory> {
 /// and leave the complete request in the conversation's approval details.
 pub(in crate::app) fn approval_message(approval: &Approval) -> String {
     const MAX_MESSAGE_CHARS: usize = 512;
-    let consequence = conduit::i18n::text_static(match approval_category(approval.kind) {
-        Some(ApprovalCategory::Command) => "notifications.approvals.consequence_command",
-        Some(ApprovalCategory::FileChange) => "notifications.approvals.consequence_file_change",
-        Some(ApprovalCategory::PermissionExpansion) => {
-            "notifications.approvals.consequence_permission_expansion"
+    let network_request = approval.kind == ApprovalKind::Command
+        && approval
+            .input
+            .get("networkApprovalContext")
+            .is_some_and(|context| !context.is_null());
+    let consequence = conduit::i18n::text_static(if network_request {
+        "notifications.approvals.consequence_network_access"
+    } else {
+        match approval_category(approval.kind) {
+            Some(ApprovalCategory::Command) => "notifications.approvals.consequence_command",
+            Some(ApprovalCategory::FileChange) => "notifications.approvals.consequence_file_change",
+            Some(ApprovalCategory::PermissionExpansion) => {
+                "notifications.approvals.consequence_permission_expansion"
+            }
+            Some(ApprovalCategory::Tool) | None => {
+                "notifications.approvals.consequence_unknown_tool"
+            }
         }
-        Some(ApprovalCategory::Tool) | None => "notifications.approvals.consequence_unknown_tool",
     });
     let prefix = format!("{}\n{consequence}", approval.title);
     let Some(preview) = approval_preview(approval) else {
@@ -365,6 +376,15 @@ mod tests {
         request.kind = ApprovalKind::Permissions;
         let permission = approval_message(&request);
         assert!(permission.contains("扩大本轮权限"), "{permission}");
+
+        request.kind = ApprovalKind::Command;
+        request.input["networkApprovalContext"] = serde_json::json!({"host":"example.com"});
+        let network = approval_message(&request);
+        assert!(network.contains("请求网络访问"), "{network}");
+
+        request.input["networkApprovalContext"] = serde_json::Value::Null;
+        let command = approval_message(&request);
+        assert!(command.contains("执行审批请求中的命令"), "{command}");
 
         request.kind = ApprovalKind::McpTool;
         let tool = approval_message(&request);

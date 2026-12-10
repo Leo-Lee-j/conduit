@@ -1032,6 +1032,7 @@
   "naming.the_model_returned_no_valid_title": "The model returned no valid title",
   "notifications.approvals.view_the_session_for_the_full_request": "… (view the session for the full request)",
   "notifications.approvals.consequence_command": "Effect: runs the requested command; its impact depends on the command and current permissions.",
+  "notifications.approvals.consequence_network_access": "Effect: requests network access; review the network approval context.",
   "notifications.approvals.consequence_file_change": "Effect: changes the requested files; review the paths and changes.",
   "notifications.approvals.consequence_permission_expansion": "Effect: expands permissions for this turn; review the requested access.",
   "notifications.approvals.consequence_unknown_tool": "Effect unknown: depends on the tool and request; review the full request.",
