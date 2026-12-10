@@ -450,6 +450,7 @@ impl ConduitApp {
         let since = unix_now().saturating_sub(30 * 24 * 60 * 60);
         let rows: Vec<_> = [
             ApprovalCategory::Command,
+            ApprovalCategory::NetworkAccess,
             ApprovalCategory::FileChange,
             ApprovalCategory::PermissionExpansion,
             ApprovalCategory::Tool,

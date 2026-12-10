@@ -1037,6 +1037,7 @@
   "notifications.approvals.consequence_permission_expansion": "Effect: expands permissions for this turn; review the requested access.",
   "notifications.approvals.consequence_unknown_tool": "Effect unknown: depends on the tool and request; review the full request.",
   "notifications.approvals.category_command": "Commands",
+  "notifications.approvals.category_network_access": "Network access",
   "notifications.approvals.category_file_change": "File changes",
   "notifications.approvals.category_permission_expansion": "Permission expansions",
   "notifications.approvals.category_tool": "Tools",

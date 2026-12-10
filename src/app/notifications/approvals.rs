@@ -12,8 +12,16 @@ pub(super) struct ApprovalBinding {
     request: String,
 }
 
-fn approval_category(kind: ApprovalKind) -> Option<ApprovalCategory> {
-    match kind {
+fn approval_category(approval: &Approval) -> Option<ApprovalCategory> {
+    if approval.kind == ApprovalKind::Command
+        && approval
+            .input
+            .get("networkApprovalContext")
+            .is_some_and(|context| !context.is_null())
+    {
+        return Some(ApprovalCategory::NetworkAccess);
+    }
+    match approval.kind {
         ApprovalKind::Command => Some(ApprovalCategory::Command),
         ApprovalKind::FileChange => Some(ApprovalCategory::FileChange),
         ApprovalKind::Permissions => Some(ApprovalCategory::PermissionExpansion),
@@ -34,24 +42,16 @@ fn approval_category(kind: ApprovalKind) -> Option<ApprovalCategory> {
 /// and leave the complete request in the conversation's approval details.
 pub(in crate::app) fn approval_message(approval: &Approval) -> String {
     const MAX_MESSAGE_CHARS: usize = 512;
-    let network_request = approval.kind == ApprovalKind::Command
-        && approval
-            .input
-            .get("networkApprovalContext")
-            .is_some_and(|context| !context.is_null());
-    let consequence = conduit::i18n::text_static(if network_request {
-        "notifications.approvals.consequence_network_access"
-    } else {
-        match approval_category(approval.kind) {
-            Some(ApprovalCategory::Command) => "notifications.approvals.consequence_command",
-            Some(ApprovalCategory::FileChange) => "notifications.approvals.consequence_file_change",
-            Some(ApprovalCategory::PermissionExpansion) => {
-                "notifications.approvals.consequence_permission_expansion"
-            }
-            Some(ApprovalCategory::Tool) | None => {
-                "notifications.approvals.consequence_unknown_tool"
-            }
+    let consequence = conduit::i18n::text_static(match approval_category(approval) {
+        Some(ApprovalCategory::Command) => "notifications.approvals.consequence_command",
+        Some(ApprovalCategory::NetworkAccess) => {
+            "notifications.approvals.consequence_network_access"
         }
+        Some(ApprovalCategory::FileChange) => "notifications.approvals.consequence_file_change",
+        Some(ApprovalCategory::PermissionExpansion) => {
+            "notifications.approvals.consequence_permission_expansion"
+        }
+        Some(ApprovalCategory::Tool) | None => "notifications.approvals.consequence_unknown_tool",
     });
     let prefix = format!("{}\n{consequence}", approval.title);
     let Some(preview) = approval_preview(approval) else {
@@ -166,7 +166,7 @@ impl ConduitApp {
         } else {
             Presentation::Toast
         });
-        if let Some(category) = approval_category(approval.kind) {
+        if let Some(category) = approval_category(approval) {
             notice = notice.approval_category(category);
         }
         let id = self.notify_user(notice, cx);
@@ -292,8 +292,11 @@ impl ConduitApp {
 
 #[cfg(test)]
 mod tests {
-    use super::approval_message;
-    use crate::protocol::{Approval, ApprovalKind};
+    use super::{approval_category, approval_message};
+    use crate::{
+        notifications::ApprovalCategory,
+        protocol::{Approval, ApprovalKind},
+    };
 
     fn approval(input: serde_json::Value, detail: serde_json::Value) -> Approval {
         Approval {
@@ -379,10 +382,15 @@ mod tests {
 
         request.kind = ApprovalKind::Command;
         request.input["networkApprovalContext"] = serde_json::json!({"host":"example.com"});
+        assert_eq!(
+            approval_category(&request),
+            Some(ApprovalCategory::NetworkAccess)
+        );
         let network = approval_message(&request);
         assert!(network.contains("请求网络访问"), "{network}");
 
         request.input["networkApprovalContext"] = serde_json::Value::Null;
+        assert_eq!(approval_category(&request), Some(ApprovalCategory::Command));
         let command = approval_message(&request);
         assert!(command.contains("执行审批请求中的命令"), "{command}");
 

@@ -1037,6 +1037,7 @@
   "notifications.approvals.consequence_permission_expansion": "后果：扩大本轮权限；请核对请求的访问范围。",
   "notifications.approvals.consequence_unknown_tool": "后果未知：影响取决于工具功能和请求内容，请检查完整请求。",
   "notifications.approvals.category_command": "命令",
+  "notifications.approvals.category_network_access": "网络访问",
   "notifications.approvals.category_file_change": "文件修改",
   "notifications.approvals.category_permission_expansion": "权限扩展",
   "notifications.approvals.category_tool": "工具",

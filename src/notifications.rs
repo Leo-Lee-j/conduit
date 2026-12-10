@@ -80,6 +80,7 @@ pub(crate) enum Presentation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ApprovalCategory {
     Command,
+    NetworkAccess,
     FileChange,
     PermissionExpansion,
     Tool,
@@ -89,6 +90,7 @@ impl ApprovalCategory {
     pub(crate) fn label(self) -> &'static str {
         conduit::i18n::text_static(match self {
             Self::Command => "notifications.approvals.category_command",
+            Self::NetworkAccess => "notifications.approvals.category_network_access",
             Self::FileChange => "notifications.approvals.category_file_change",
             Self::PermissionExpansion => "notifications.approvals.category_permission_expansion",
             Self::Tool => "notifications.approvals.category_tool",
