@@ -151,7 +151,7 @@ impl Rows {
                 failed: matches!(item.kind, ItemKind::Tool | ItemKind::Reasoning)
                     && tool_failed(item),
                 user: item.kind == ItemKind::User,
-                reply: item.kind == ItemKind::Assistant && !item.text.trim().is_empty(),
+                reply: visible && item.kind == ItemKind::Assistant,
             };
             // A replaced item may keep its shape but have a different stable key.
             rebuild |= self
@@ -556,6 +556,7 @@ mod tests {
             {"key":"legacy", "kind":"Reasoning", "text":"Legacy thinking"},
             {"key":"body", "kind":"Reasoning", "text":"Thinking body", "reasoning_summary":false},
             {"key":"empty", "kind":"Reasoning", "text":" ", "reasoning_summary":false},
+            {"key":"empty-reply", "kind":"Assistant", "text":"\u{200b}"},
             {"key":"reply", "kind":"Assistant", "text":"Answer"}
         ])).unwrap();
         let mut rows = super::Rows::default();
@@ -563,7 +564,7 @@ mod tests {
             session.provider = provider;
             rows.refresh(Some(&session), &Default::default(), Default::default());
             let visible: Vec<_> = rows.rows.iter().map(|row| row.message).collect();
-            assert_eq!(visible, vec![0, 1, 2, 4]);
+            assert_eq!(visible, vec![0, 1, 2, 5]);
         }
         session.provider = Provider::Codex;
         rows.refresh(Some(&session), &Default::default(), Default::default());
@@ -578,7 +579,7 @@ mod tests {
         rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
-            vec![1, 2, 4]
+            vec![1, 2, 5]
         );
     }
 

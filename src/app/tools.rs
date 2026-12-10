@@ -41,7 +41,11 @@ pub(super) fn contiguous_tool_group(
 /// Providers can start empty text blocks before issuing tools. Keep their keys
 /// for future stream updates, but give them no transcript chrome or spacing.
 pub(super) fn is_empty_chat_placeholder(item: &ChatItem) -> bool {
-    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning) && item.text.trim().is_empty()
+    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning)
+        && item
+            .text
+            .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{200b}')
+            .is_empty()
 }
 
 pub(super) fn is_groupable_activity(item: &ChatItem) -> bool {
