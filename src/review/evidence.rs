@@ -311,6 +311,22 @@ impl Evidence {
                     run.record.name,
                     run.requirements_status(&self.binding).label()
                 )));
+                if let Some(stage) = run
+                    .record
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.failure_stage)
+                {
+                    context.push('\n');
+                    context.push_str(&quote(&format!(
+                        "{}: {}",
+                        run.record.name,
+                        conduit::i18n::format(
+                            "review.controlled_failure_stage",
+                            &[("stage", stage.label())],
+                        )
+                    )));
+                }
             }
         }
         if let Some(summary) = self.prepared_summary() {

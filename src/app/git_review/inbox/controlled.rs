@@ -1,5 +1,24 @@
 use super::*;
 
+fn title(record: &review::verification::Record) -> String {
+    let result = record.result.as_ref();
+    let outcome = result
+        .map(|result| result.outcome.label())
+        .unwrap_or_else(|| label("review.controlled_pending").into());
+    let stage = result.and_then(|result| result.failure_stage).map(|stage| {
+        conduit::i18n::format(
+            "review.controlled_failure_stage_short",
+            &[("stage", stage.label())],
+        )
+    });
+    format!(
+        "{} · {}{}",
+        record.name,
+        outcome,
+        stage.map_or_else(String::new, |stage| format!(" · {stage}"))
+    )
+}
+
 impl ReviewInbox {
     pub(super) fn bound_controlled(
         &self,
@@ -74,15 +93,7 @@ impl ReviewInbox {
             let id = record.id.clone();
             let disclosure = format!("controlled-{id}");
             let expanded = self.expanded_commands.contains(&disclosure);
-            let title = format!(
-                "{} · {}",
-                record.name,
-                record
-                    .result
-                    .as_ref()
-                    .map(|r| r.outcome.label())
-                    .unwrap_or_else(|| label("review.controlled_pending").into())
-            );
+            let title = title(record);
             body = body.child(
                 v_flex()
                     .gap_1()

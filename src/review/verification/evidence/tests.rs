@@ -66,6 +66,8 @@ fn capture(ledger: &Ledger) -> (Evidence, String) {
 
 #[test]
 fn controlled_binding_preserves_failures_after_ledger_removal_and_rejects_tampering() {
+    let _locale = crate::test_support::scoped("en");
+    let mut staged_ledger = ledger(Path::new("C:/repo"));
     let mut ledger = ledger(Path::new("C:/repo"));
     let (evidence, context) = capture(&ledger);
     assert!(context.contains("failure output"));
@@ -103,6 +105,12 @@ fn controlled_binding_preserves_failures_after_ledger_removal_and_rejects_tamper
     assert!(!encoded.contains("controlled"));
     assert_eq!(legacy.fingerprint, fingerprint(&encoded));
     assert_ne!(legacy.fingerprint, evidence.fingerprint);
+
+    let result = staged_ledger.records[0].result.as_mut().unwrap();
+    result.outcome = Outcome::Failed("launch failed".into());
+    result.failure_stage = Some(crate::review::verification::FailureStage::CommandLaunch);
+    let (_, context) = capture(&staged_ledger);
+    assert!(context.contains("Failure occurred during: command preparation or launch"));
 }
 
 #[test]

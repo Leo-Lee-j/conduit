@@ -4327,6 +4327,7 @@
   "review.controlled_timeout": "验证已超时",
   "review.controlled_failed": "验证未能完成",
   "review.controlled_failure_stage": "失败发生阶段：%{stage}",
+  "review.controlled_failure_stage_short": "阶段：%{stage}",
   "review.controlled_stage_configuration": "配置校验",
   "review.controlled_stage_snapshot": "源码快照采集",
   "review.controlled_stage_copy": "隔离副本准备",

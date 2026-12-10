@@ -4327,6 +4327,7 @@
   "review.controlled_timeout": "Verification timed out",
   "review.controlled_failed": "Verification failed to complete",
   "review.controlled_failure_stage": "Failure occurred during: %{stage}",
+  "review.controlled_failure_stage_short": "Stage: %{stage}",
   "review.controlled_stage_configuration": "configuration validation",
   "review.controlled_stage_snapshot": "source snapshot capture",
   "review.controlled_stage_copy": "isolated copy preparation",
