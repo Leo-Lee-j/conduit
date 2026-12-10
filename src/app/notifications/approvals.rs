@@ -1,7 +1,7 @@
 //! Live approval capabilities are separate from persisted navigation/history.
 use super::*;
 use crate::{
-    notifications::ApprovalOutcome,
+    notifications::{ApprovalCategory, ApprovalOutcome},
     protocol::{Approval, ApprovalKind},
 };
 
@@ -12,28 +12,52 @@ pub(super) struct ApprovalBinding {
     request: String,
 }
 
-/// Prefer the command or affected paths to protocol IDs. Keep history bounded
-/// and leave the complete request in the conversation's approval details.
-pub(in crate::app) fn approval_message(approval: &Approval) -> String {
-    let consequence = conduit::i18n::text_static(match approval.kind {
-        ApprovalKind::Command => "notifications.approvals.consequence_command",
-        ApprovalKind::FileChange => "notifications.approvals.consequence_file_change",
-        ApprovalKind::Permissions => "notifications.approvals.consequence_permission_expansion",
+fn approval_category(kind: ApprovalKind) -> Option<ApprovalCategory> {
+    match kind {
+        ApprovalKind::Command => Some(ApprovalCategory::Command),
+        ApprovalKind::FileChange => Some(ApprovalCategory::FileChange),
+        ApprovalKind::Permissions => Some(ApprovalCategory::PermissionExpansion),
         ApprovalKind::ClaudeTool
         | ApprovalKind::OpenCodeTool
         | ApprovalKind::QoderTool
         | ApprovalKind::GeminiTool
-        | ApprovalKind::McpTool => "notifications.approvals.consequence_unknown_tool",
+        | ApprovalKind::McpTool => Some(ApprovalCategory::Tool),
         ApprovalKind::CodexUserInput
         | ApprovalKind::CodexAsyncUserInput
         | ApprovalKind::ClaudeUserInput
         | ApprovalKind::OpenCodeUserInput
-        | ApprovalKind::QoderUserInput => "notifications.approvals.consequence_unknown_tool",
-    });
-    match approval_preview(approval) {
-        Some(preview) => format!("{}\n{consequence}\n{preview}", approval.title),
-        None => format!("{}\n{consequence}", approval.title),
+        | ApprovalKind::QoderUserInput => None,
     }
+}
+
+/// Prefer the command or affected paths to protocol IDs. Keep history bounded
+/// and leave the complete request in the conversation's approval details.
+pub(in crate::app) fn approval_message(approval: &Approval) -> String {
+    const MAX_MESSAGE_CHARS: usize = 512;
+    let consequence = conduit::i18n::text_static(match approval_category(approval.kind) {
+        Some(ApprovalCategory::Command) => "notifications.approvals.consequence_command",
+        Some(ApprovalCategory::FileChange) => "notifications.approvals.consequence_file_change",
+        Some(ApprovalCategory::PermissionExpansion) => {
+            "notifications.approvals.consequence_permission_expansion"
+        }
+        Some(ApprovalCategory::Tool) | None => "notifications.approvals.consequence_unknown_tool",
+    });
+    let prefix = format!("{}\n{consequence}", approval.title);
+    let Some(preview) = approval_preview(approval) else {
+        return prefix.chars().take(MAX_MESSAGE_CHARS).collect();
+    };
+    let available = MAX_MESSAGE_CHARS.saturating_sub(prefix.chars().count() + 1);
+    if preview.chars().count() <= available {
+        return format!("{prefix}\n{preview}");
+    }
+    let hint =
+        conduit::i18n::text_static("notifications.approvals.view_the_session_for_the_full_request");
+    let body = preview.strip_suffix(hint).unwrap_or(&preview);
+    let hint_chars = hint.chars().count().min(available);
+    let body_chars = available.saturating_sub(hint_chars);
+    let mut bounded: String = body.chars().take(body_chars).collect();
+    bounded.extend(hint.chars().take(hint_chars));
+    format!("{prefix}\n{bounded}")
 }
 
 pub(in crate::app) fn approval_preview(approval: &Approval) -> Option<String> {
@@ -109,33 +133,32 @@ impl ConduitApp {
         let question = approval.is_user_input();
         // Questions also need a new notification when regeneration reuses a ticket.
         let key = format!("approval/{session}/{prefix}/{runtime}/{}", approval.id);
-        let id = self.notify_user(
-            Notice::new(
-                Source::Session,
-                Level::Warning,
-                if question {
-                    conduit::i18n::text_static(
-                        "notifications.approvals.session_awaiting_your_answer",
-                    )
-                } else {
-                    conduit::i18n::text_static("notifications.approvals.session_awaiting_approval")
-                },
-                if question {
-                    approval.title.clone()
-                } else {
-                    approval_message(approval)
-                },
-            )
-            .target(target)
-            .key(key, "waiting")
-            .active()
-            .presentation(if self.session_is_notification_visible(session) {
-                Presentation::History
+        let mut notice = Notice::new(
+            Source::Session,
+            Level::Warning,
+            if question {
+                conduit::i18n::text_static("notifications.approvals.session_awaiting_your_answer")
             } else {
-                Presentation::Toast
-            }),
-            cx,
-        );
+                conduit::i18n::text_static("notifications.approvals.session_awaiting_approval")
+            },
+            if question {
+                approval.title.clone()
+            } else {
+                approval_message(approval)
+            },
+        )
+        .target(target)
+        .key(key, "waiting")
+        .active()
+        .presentation(if self.session_is_notification_visible(session) {
+            Presentation::History
+        } else {
+            Presentation::Toast
+        });
+        if let Some(category) = approval_category(approval.kind) {
+            notice = notice.approval_category(category);
+        }
+        let id = self.notify_user(notice, cx);
         if !question
             && self
                 .notifications
