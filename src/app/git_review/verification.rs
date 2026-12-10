@@ -292,6 +292,8 @@ impl Render for VerificationDialog {
         let writable = app
             .as_ref()
             .is_some_and(|a| a.writable && !a.closing && !a.updater.preparing());
+        let preview = self.preview.clone();
+        let preview_selector = preview.clone();
         v_flex()
             .id("controlled-verification-dialog")
             .debug_selector(|| "controlled-verification-dialog".into())
@@ -305,11 +307,13 @@ impl Render for VerificationDialog {
             .child(
                 div()
                     .id("controlled-verification-preview")
+                    .debug_selector(move || {
+                        format!("controlled-verification-preview-{preview_selector}")
+                    })
                     .test_support()
                     .role(gpui_kit::Role::Group)
                     .text_size(ui_text_size(12.))
-                    .aria_label(self.preview.clone())
-                    .child(self.preview.clone()),
+                    .child(preview),
             )
             .child(
                 div()

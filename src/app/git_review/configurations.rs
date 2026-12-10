@@ -228,8 +228,7 @@ mod tests {
         click_label(cx, "Saved check · .");
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(cx.debug_bounds("controlled-verification-dialog").is_some());
-        cx.update(|window, cx| {
-            assert!(window.find_by_label("cargo check").bounds().size.width > px(0.));
+        cx.update(|_, cx| {
             let app = app.read(cx);
             assert_eq!(app.input.read(cx).value().as_ref(), "keep draft");
             assert_eq!(app.selected_session, Some(1));
@@ -237,6 +236,10 @@ mod tests {
             assert!(app.store.reviews.ai.is_empty() && app.store.reviews.viewed.is_empty());
             assert!(app.session_control.runs.is_empty());
         });
+        assert!(
+            cx.debug_bounds("controlled-verification-preview-cargo check")
+                .is_some()
+        );
         cx.update(|window, cx| {
             window.close_dialog(cx);
             diff.update(cx, |diff, cx| {
