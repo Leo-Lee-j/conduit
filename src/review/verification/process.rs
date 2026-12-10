@@ -55,6 +55,9 @@ pub(super) fn run(
             std::thread::sleep(Duration::from_millis(10));
         }
     })();
+    if execution.is_err() {
+        result.failure_stage = Some(FailureStage::ProcessExecution);
+    }
     result.outcome =
         execution.unwrap_or_else(|error| Outcome::Failed(short(&format!("{error:#}"), 2048)));
     // Finish or interrupt the whole Job before checking or deleting the copy.

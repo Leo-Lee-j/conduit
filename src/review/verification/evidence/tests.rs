@@ -34,6 +34,7 @@ pub(crate) fn ledger(workspace: &Path) -> Ledger {
             started_at_ms: Some(20),
             finished_at_ms: 30,
             outcome: Outcome::Exited(1),
+            failure_stage: None,
             stdout: "failure output".into(),
             stderr: "error detail".into(),
             output_truncated: false,

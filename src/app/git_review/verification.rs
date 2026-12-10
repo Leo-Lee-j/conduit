@@ -191,6 +191,13 @@ pub(super) fn details(record: &Record) -> String {
     };
     text.push_str(&result.outcome.label());
     text.push('\n');
+    if let Some(stage) = result.failure_stage {
+        text.push_str(&conduit::i18n::format(
+            "review.controlled_failure_stage",
+            &[("stage", stage.label())],
+        ));
+        text.push('\n');
+    }
     if let Some(snapshot) = &result.snapshot {
         text.push_str(&conduit::i18n::format(
             "review.snapshot_content",
@@ -373,6 +380,21 @@ mod tests {
     use gpui_kit::{
         AppContext as _, ElementId, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
     };
+    use std::os::windows::process::CommandExt;
+
+    fn git(root: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new(crate::git::resolve_git().unwrap())
+            .args(args)
+            .current_dir(root)
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn task(root: &std::path::Path) -> crate::workflow::WorkItem {
         serde_json::from_value(serde_json::json!({
@@ -421,6 +443,21 @@ mod tests {
     ) {
         let _locale = crate::test_support::scoped("en");
         let (app, cx, root) = fixture(cx, "controlled-verification-ui");
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join("input.txt"), "fixture\n").unwrap();
+        git(&root, &["add", "input.txt"]);
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
         cx.simulate_resize(gpui_kit::size(px(1100.), px(1000.)));
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -460,6 +497,10 @@ mod tests {
                     Outcome::Failed(_)
                 ));
                 assert!(record.result.as_ref().unwrap().started_at_ms.is_none());
+                assert_eq!(
+                    record.result.as_ref().unwrap().failure_stage,
+                    Some(crate::review::verification::FailureStage::CommandLaunch)
+                );
                 let captured = record.requirements.clone().unwrap();
                 assert_eq!(captured.tasks.len(), 1);
                 assert_eq!(captured.tasks[0].identity.revision, 2);
@@ -478,6 +519,7 @@ mod tests {
                     details.contains("Keep drafts")
                         && details.contains("Cancel preserves the draft")
                 );
+                assert!(details.contains("Failure occurred during: command preparation or launch"));
                 assert!(!details.contains("%{") && !details.contains("New goal after execution"));
                 assert!(app.store.reviews.comments.is_empty());
                 assert!(app.store.reviews.viewed.is_empty());

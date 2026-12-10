@@ -55,6 +55,8 @@ pub struct ResultRecord {
     pub started_at_ms: Option<u64>,
     pub finished_at_ms: u64,
     pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<FailureStage>,
     pub stdout: String,
     pub stderr: String,
     pub output_truncated: bool,
@@ -70,6 +72,28 @@ pub enum Outcome {
     Cancelled,
     TimedOut,
     Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureStage {
+    Configuration,
+    SourceSnapshot,
+    IsolatedCopy,
+    CommandLaunch,
+    ProcessExecution,
+}
+
+impl FailureStage {
+    pub fn label(self) -> String {
+        label(match self {
+            Self::Configuration => "review.controlled_stage_configuration",
+            Self::SourceSnapshot => "review.controlled_stage_snapshot",
+            Self::IsolatedCopy => "review.controlled_stage_copy",
+            Self::CommandLaunch => "review.controlled_stage_launch",
+            Self::ProcessExecution => "review.controlled_stage_execution",
+        })
+    }
 }
 
 fn label(key: &'static str) -> String {
@@ -184,6 +208,7 @@ impl ResultRecord {
             started_at_ms: None,
             finished_at_ms: now(),
             outcome: Outcome::Failed(label("review.controlled_failed")),
+            failure_stage: None,
             stdout: String::new(),
             stderr: String::new(),
             output_truncated: false,
@@ -221,6 +246,7 @@ fn execute_with_timeout(
 ) -> ResultRecord {
     let mut result = ResultRecord::empty();
     let mut owned = None;
+    let mut failure_stage = FailureStage::Configuration;
     let run =
         (|| -> anyhow::Result<()> {
             config.validate()?;
@@ -228,12 +254,14 @@ fn execute_with_timeout(
                 !cancel.load(Ordering::Acquire),
                 label("review.controlled_cancelled")
             );
+            failure_stage = FailureStage::SourceSnapshot;
             let original_root = config.workspace.canonicalize()?;
             let original_cwd = config.workspace.join(&config.cwd).canonicalize()?;
             let relative = original_cwd.strip_prefix(&original_root)?.to_owned();
             let frozen = observation::freeze(&original_root, &original_cwd)
                 .map_err(|e| anyhow::anyhow!(e.label()))?;
             result.snapshot = Some(frozen.snapshot.clone());
+            failure_stage = FailureStage::IsolatedCopy;
             owned = Some(copy::Copy::new(&frozen.snapshot.root)?);
             let copy = owned.as_mut().unwrap();
             result.copy_root = Some(copy.root.clone());
@@ -241,6 +269,7 @@ fn execute_with_timeout(
             result.inputs = Some(copy.fingerprint());
             config.workspace = copy.root.clone();
             config.cwd = relative.to_string_lossy().into_owned();
+            failure_stage = FailureStage::CommandLaunch;
             let command = config.command()?;
             // Child uses native argv quoting. Batch wrappers need cmd's separate
             // quoting contract, so never silently execute them with native quoting.
@@ -267,6 +296,9 @@ fn execute_with_timeout(
         } else {
             Outcome::Failed(short(&format!("{error:#}"), 2048))
         };
+        if matches!(result.outcome, Outcome::Failed(_)) {
+            result.failure_stage = Some(failure_stage);
+        }
     }
     result.finished_at_ms = now();
     if let Some(copy) = owned {
@@ -285,4 +317,20 @@ fn short(value: &str, limit: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+#[cfg(test)]
+mod failure_stage_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_result_records_default_to_no_failure_stage() {
+        let mut result = ResultRecord::empty();
+        result.failure_stage = Some(FailureStage::Configuration);
+        let mut value = serde_json::to_value(result).unwrap();
+        value.as_object_mut().unwrap().remove("failure_stage");
+
+        let restored: ResultRecord = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.failure_stage, None);
+    }
 }

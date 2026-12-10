@@ -349,6 +349,7 @@ fn controlled_commands_record_real_exit_output_and_copy_mutations() {
     let config = repo.config("[Console]::Write([IO.File]::ReadAllText((Join-Path (Get-Location) 'input.txt'))); [IO.File]::WriteAllText((Join-Path (Get-Location) 'input.txt'), 'changed'); [Console]::Error.Write('diagnostic'); exit 7");
     let result = execute(config, &AtomicBool::new(false));
     assert_eq!(result.outcome, Outcome::Exited(7), "{result:?}");
+    assert_eq!(result.failure_stage, None);
     assert_eq!(result.stdout, "before\r\n");
     assert_eq!(result.stderr, "diagnostic");
     assert_eq!(result.inputs_unchanged, Some(false));
@@ -387,6 +388,7 @@ fn controlled_cancellation_timeout_and_preparation_failures_are_not_exits() {
     let repo = Repo::new();
     let cancelled = execute(repo.config("exit 0"), &AtomicBool::new(true));
     assert_eq!(cancelled.outcome, Outcome::Cancelled);
+    assert_eq!(cancelled.failure_stage, None);
     assert!(cancelled.started_at_ms.is_none());
     let result = execute_with_timeout(
         repo.config("Start-Sleep -Seconds 60"),
@@ -394,6 +396,7 @@ fn controlled_cancellation_timeout_and_preparation_failures_are_not_exits() {
         Duration::from_millis(50),
     );
     assert_eq!(result.outcome, Outcome::TimedOut, "{result:?}");
+    assert_eq!(result.failure_stage, None);
     assert!(result.cleanup_error.is_none());
     assert!(!result.copy_root.unwrap().exists());
     let signal = Arc::new(AtomicBool::new(false));
@@ -414,6 +417,39 @@ fn controlled_cancellation_timeout_and_preparation_failures_are_not_exits() {
     let failed = execute(config, &AtomicBool::new(false));
     assert!(matches!(failed.outcome, Outcome::Failed(_)));
     assert!(failed.started_at_ms.is_none());
+    assert_eq!(failed.failure_stage, Some(FailureStage::SourceSnapshot));
+
+    let mut config = repo.config("exit 0");
+    config.template = Template::Command {
+        program: repo
+            .0
+            .join("missing-verification-program.exe")
+            .to_string_lossy()
+            .into_owned(),
+        args: vec![],
+    };
+    let failed = execute(config, &AtomicBool::new(false));
+    assert!(matches!(failed.outcome, Outcome::Failed(_)), "{failed:?}");
+    assert!(failed.started_at_ms.is_none());
+    assert_eq!(failed.failure_stage, Some(FailureStage::CommandLaunch));
+}
+
+#[test]
+fn controlled_invalid_executable_records_launch_failure_before_process_start() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("invalid.exe"), b"not a Windows executable").unwrap();
+    let mut config = repo.config("");
+    config.template = Template::Command {
+        program: "./invalid.exe".into(),
+        args: vec![],
+    };
+    let result = execute(config, &AtomicBool::new(false));
+    assert!(matches!(result.outcome, Outcome::Failed(_)), "{result:?}");
+    assert_eq!(result.failure_stage, Some(FailureStage::CommandLaunch));
+    assert!(result.executable.is_some());
+    assert!(result.started_at_ms.is_none());
+    assert!(result.cleanup_error.is_none());
+    assert!(!result.copy_root.unwrap().exists());
 }
 
 #[test]
