@@ -1,6 +1,9 @@
 //! Live approval capabilities are separate from persisted navigation/history.
 use super::*;
-use crate::{notifications::ApprovalOutcome, protocol::Approval};
+use crate::{
+    notifications::ApprovalOutcome,
+    protocol::{Approval, ApprovalKind},
+};
 
 #[derive(Clone)]
 pub(super) struct ApprovalBinding {
@@ -12,9 +15,24 @@ pub(super) struct ApprovalBinding {
 /// Prefer the command or affected paths to protocol IDs. Keep history bounded
 /// and leave the complete request in the conversation's approval details.
 pub(in crate::app) fn approval_message(approval: &Approval) -> String {
+    let consequence = conduit::i18n::text_static(match approval.kind {
+        ApprovalKind::Command => "notifications.approvals.consequence_command",
+        ApprovalKind::FileChange => "notifications.approvals.consequence_file_change",
+        ApprovalKind::Permissions => "notifications.approvals.consequence_permission_expansion",
+        ApprovalKind::ClaudeTool
+        | ApprovalKind::OpenCodeTool
+        | ApprovalKind::QoderTool
+        | ApprovalKind::GeminiTool
+        | ApprovalKind::McpTool => "notifications.approvals.consequence_unknown_tool",
+        ApprovalKind::CodexUserInput
+        | ApprovalKind::CodexAsyncUserInput
+        | ApprovalKind::ClaudeUserInput
+        | ApprovalKind::OpenCodeUserInput
+        | ApprovalKind::QoderUserInput => "notifications.approvals.consequence_unknown_tool",
+    });
     match approval_preview(approval) {
-        Some(preview) => format!("{}\n{preview}", approval.title),
-        None => approval.title.clone(),
+        Some(preview) => format!("{}\n{consequence}\n{preview}", approval.title),
+        None => format!("{}\n{consequence}", approval.title),
     }
 }
 
@@ -302,5 +320,32 @@ mod tests {
         let preview = approval_message(&request);
         assert!(preview.ends_with("…（完整请求请查看会话）"));
         assert!(preview.chars().count() < 520);
+    }
+
+    #[test]
+    fn consequence_summary_uses_protocol_kind_and_keeps_tool_impact_unknown() {
+        let _locale = crate::test_support::chinese();
+        let mut request = approval(
+            serde_json::json!({"command":"rm -rf important-data"}),
+            serde_json::Value::Null,
+        );
+        let command = approval_message(&request);
+        assert!(command.contains("执行审批请求中的命令"), "{command}");
+
+        request.kind = ApprovalKind::FileChange;
+        let file_change = approval_message(&request);
+        assert!(
+            file_change.contains("修改审批请求中的文件"),
+            "{file_change}"
+        );
+
+        request.kind = ApprovalKind::Permissions;
+        let permission = approval_message(&request);
+        assert!(permission.contains("扩大本轮权限"), "{permission}");
+
+        request.kind = ApprovalKind::McpTool;
+        let tool = approval_message(&request);
+        assert!(tool.contains("后果未知"), "{tool}");
+        assert!(tool.contains("rm -rf important-data"), "{tool}");
     }
 }
