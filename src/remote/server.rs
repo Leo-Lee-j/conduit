@@ -61,6 +61,7 @@ struct Shared {
     live: watch::Sender<HashMap<u64, Live>>,
     live_version: std::sync::atomic::AtomicU64,
     shutdown: watch::Sender<bool>,
+    discovery: Option<super::discovery::Responder>,
     api_slots: Arc<Semaphore>,
     event_slots: Arc<Semaphore>,
 }
@@ -140,19 +141,28 @@ impl Host {
 
     pub(crate) fn start_lan() -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
         let address = lan_ipv4()?;
-        Self::bind_lan(address, LISTEN_PORT)
+        Self::bind_lan_with_discovery(address, LISTEN_PORT, true)
     }
 
+    #[cfg(test)]
     fn bind_lan(
         address: Ipv4Addr,
         port: u16,
+    ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
+        Self::bind_lan_with_discovery(address, port, false)
+    }
+
+    fn bind_lan_with_discovery(
+        address: Ipv4Addr,
+        port: u16,
+        discovery: bool,
     ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
         if !address.is_private() {
             return Err(std::io::Error::other("Choose a private IPv4 address."));
         }
         let listener = TcpListener::bind((address, port))?;
         let origin = format!("http://{address}:{}", listener.local_addr()?.port());
-        Self::launch(listener, &origin, false, None)
+        Self::launch_with_discovery(listener, &origin, false, None, discovery)
     }
 
     fn bind(
@@ -188,6 +198,28 @@ impl Host {
         secure: bool,
         access: Option<PathBuf>,
     ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
+        Self::launch_with_discovery(listener, origin, secure, access, false)
+    }
+
+    fn launch_with_discovery(
+        listener: TcpListener,
+        origin: &str,
+        secure: bool,
+        access: Option<PathBuf>,
+        discovery_enabled: bool,
+    ) -> std::io::Result<(Self, async_channel::Receiver<Request>)> {
+        let discovery = if discovery_enabled {
+            let address = listener.local_addr()?;
+            let std::net::SocketAddr::V4(address) = address else {
+                return Err(std::io::Error::other("LAN discovery requires IPv4."));
+            };
+            Some(super::discovery::Responder::start(
+                *address.ip(),
+                address.port(),
+            )?)
+        } else {
+            None
+        };
         listener.set_nonblocking(true)?;
         // Restore before serving; a failed save keeps Web control off rather than
         // serving an authorization that the next restart could not revoke.
@@ -237,6 +269,7 @@ impl Host {
             shutdown,
             api_slots: Arc::new(Semaphore::new(32)),
             event_slots: Arc::new(Semaphore::new(4)),
+            discovery,
         }));
         let service = host.clone();
         std::thread::Builder::new()
@@ -282,6 +315,9 @@ impl Host {
     pub(crate) fn stop(&self) {
         self.0.shutdown.send_replace(true);
         self.0.requests.close();
+        if let Some(discovery) = &self.0.discovery {
+            discovery.stop();
+        }
         let mut identity = self.identity();
         identity.devices.clear();
         identity.pair = None;

@@ -11,6 +11,7 @@ mod reader;
 mod workspace;
 
 type StoreJob = mpsc::Receiver<Result<HostStore, String>>;
+type DiscoveryJob = mpsc::Receiver<Result<Vec<remote::discovery::DiscoveredHost>, String>>;
 
 #[derive(Default)]
 pub(super) struct DesktopRemote {
@@ -19,6 +20,9 @@ pub(super) struct DesktopRemote {
     load_failed: bool,
     loading_registry: bool,
     job: Option<StoreJob>,
+    discovery_job: Option<DiscoveryJob>,
+    discovered: Vec<remote::discovery::DiscoveredHost>,
+    discovery_error: Option<String>,
     error: Option<String>,
     expanded: HashSet<String>,
     readers: HashMap<RemoteSessionId, Entity<reader::RemoteReader>>,
@@ -76,7 +80,34 @@ impl ConduitApp {
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(text("worker_failed"))),
             Err(mpsc::TryRecvError::Empty) => None,
         });
-        let mut changed = result.is_some();
+        let discovery_result =
+            desktop
+                .discovery_job
+                .as_ref()
+                .and_then(|job| match job.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(text("discovery_failed"))),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        let mut changed = result.is_some() || discovery_result.is_some();
+        let discovered_before = desktop.discovered.len();
+        desktop
+            .discovered
+            .retain(|host| host.expires_at > std::time::Instant::now());
+        changed |= discovered_before != desktop.discovered.len();
+        if let Some(result) = discovery_result {
+            desktop.discovery_job = None;
+            match result {
+                Ok(hosts) => {
+                    desktop.discovered = hosts;
+                    desktop.discovery_error = None;
+                }
+                Err(error) => {
+                    desktop.discovered.clear();
+                    desktop.discovery_error = Some(error);
+                }
+            }
+        }
         if let Some(result) = result {
             desktop.job = None;
             let was_loading = std::mem::take(&mut desktop.loading_registry);
@@ -133,6 +164,22 @@ impl ConduitApp {
             self.poll_remote_notifications(cx);
             self.notify_remote_desktop(cx);
         }
+    }
+
+    fn scan_remote_lan(&mut self, cx: &mut Context<Self>) {
+        let desktop = &mut self.remote.desktop;
+        if desktop.discovery_job.is_some() || self.closing {
+            return;
+        }
+        desktop.discovered.clear();
+        desktop.discovery_error = None;
+        let (sender, receiver) = mpsc::channel();
+        desktop.discovery_job = Some(receiver);
+        std::thread::spawn(move || {
+            let result = remote::discovery::scan_lan().map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        self.notify_remote_desktop(cx);
     }
 
     fn pair_remote_desktop(&mut self, name: String, link: String, cx: &mut Context<Self>) {
@@ -205,6 +252,7 @@ impl ConduitApp {
 
     fn remote_desktop_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.poll_remote_desktop(cx);
+        self.scan_remote_lan(cx);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(text("name")));
         let link = cx.new(|cx| InputState::new(window, cx).placeholder(text("pair_link")));
         let view = cx.entity();
@@ -220,6 +268,7 @@ impl ConduitApp {
                         busy || app.remote.desktop.load_failed || !app.writable || app.closing;
                     let (submit, submit_name, submit_link) =
                         (view.clone(), name.clone(), link.clone());
+                    let refresh_discovery = view.clone();
                     let mut body = v_flex()
                         .id("remote-desktop-pair-form")
                         .max_h((window.viewport_size().height - px(160.)).max(px(120.)))
@@ -227,6 +276,61 @@ impl ConduitApp {
                         .gap_3()
                         .text_sm()
                         .child(text("pair_help"))
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(text(if app.remote.desktop.discovery_job.is_some() {
+                                    "discovery_searching"
+                                } else {
+                                    "discovery_title"
+                                }))
+                                .child(
+                                    Button::new("remote-hosts-discover-refresh")
+                                        .small()
+                                        .ghost()
+                                        .label(text("discovery_refresh"))
+                                        .disabled(app.remote.desktop.discovery_job.is_some())
+                                        .on_click(move |_, _, cx| {
+                                            refresh_discovery
+                                                .update(cx, |app, cx| app.scan_remote_lan(cx));
+                                        }),
+                                ),
+                        )
+                        .child(text("discovery_pairing_note"))
+                        .children(app.remote.desktop.discovered.iter().enumerate().map(
+                            |(index, host)| {
+                                let select_name = name.clone();
+                                let host_name = host.name.clone();
+                                let selector_origin = host.origin.clone();
+                                Button::new(("remote-discovered-host", index))
+                                    .debug_selector(move || {
+                                        format!("remote-discovered-host-{selector_origin}")
+                                    })
+                                    .small()
+                                    .ghost()
+                                    .w_full()
+                                    .label(format!("{} · {}", host.name, host.origin))
+                                    .on_click(move |_, window, cx| {
+                                        select_name.update(cx, |input, cx| {
+                                            input.set_value(host_name.clone(), window, cx)
+                                        });
+                                    })
+                            },
+                        ))
+                        .when(
+                            app.remote.desktop.discovered.is_empty()
+                                && app.remote.desktop.discovery_job.is_none()
+                                && app.remote.desktop.discovery_error.is_none(),
+                            |body| body.child(text("discovery_empty")),
+                        )
+                        .when_some(app.remote.desktop.discovery_error.clone(), |body, error| {
+                            body.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette().danger_text))
+                                    .child(format!("{}: {error}", text("discovery_failed"))),
+                            )
+                        })
                         .child(Input::new(&name).disabled(busy))
                         .child(Input::new(&link).disabled(busy))
                         .child(

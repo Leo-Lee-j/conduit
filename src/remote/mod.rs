@@ -3,6 +3,7 @@ pub(crate) mod access;
 pub(crate) mod activity;
 pub(crate) mod client;
 pub(crate) mod diff;
+pub(crate) mod discovery;
 pub(crate) mod host_store;
 pub(crate) mod hosts;
 pub(crate) mod notices;

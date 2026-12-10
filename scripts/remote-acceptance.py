@@ -78,6 +78,10 @@ REQUIRED = {
         "app::remote::pairing::tests::pairing_qr_decodes_exact_url_with_quiet_zone_at_common_display_scales",
         "app::remote::pairing::tests::pairing_qr_clicks_share_refresh_hide_consume_and_reject_stale_hosts",
     ],
+    "lan_discovery": [
+        "remote::discovery::tests::probe_returns_only_bounded_lan_connection_information",
+        "remote::discovery::tests::discovery_rejects_invalid_probes_sources_and_responses",
+    ],
     "pairing": [
         "remote::server::tests::native_pairing_coexists_with_browser_and_only_revokes_its_own_device",
         "remote::server::tests::tailscale_pairing_survives_restart_until_revoked",
