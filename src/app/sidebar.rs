@@ -704,19 +704,10 @@ impl ConduitApp {
                             .workspace_colors
                             .get(&self.store.workspaces[index].path)
                             .copied();
-                        let active_background = workspace_tint(workspace_color, 0.28)
-                            .unwrap_or_else(|| {
-                                rgb(if palette().restrained_projects {
-                                    palette().highlight_bg
-                                } else {
-                                    palette().surface_hover
-                                })
-                            });
-                        let hover_background = if active {
-                            workspace_tint(workspace_color, 0.36)
-                                .unwrap_or_else(|| rgb(palette().surface_hover))
+                        let row_palette = if active {
+                            theme::sidebar_session_selected_palette(workspace_color)
                         } else {
-                            rgb(palette().surface_hover)
+                            palette()
                         };
                         h_flex()
                             .id(("session", id))
@@ -735,19 +726,23 @@ impl ConduitApp {
                             .items_center()
                             .rounded(px(8.))
                             .text_size(ui_text_size(13.))
-                            .text_color(rgb(if archived {
-                                palette().faint
-                            } else if active {
-                                palette().text
+                            .text_color(rgb(if active {
+                                row_palette.text
+                            } else if archived {
+                                row_palette.faint
                             } else {
                                 theme::sidebar_session_text_color()
                             }))
-                            .when(active, |row| row.bg(fading_background(active_background)))
+                            .when(active, |row| row.bg(rgb(row_palette.highlight_bg)))
                             .cursor_pointer()
                             .hover(move |style| {
-                                style
-                                    .bg(fading_background(hover_background))
-                                    .text_color(rgb(palette().text))
+                                if active {
+                                    style.bg(rgb(row_palette.highlight_bg))
+                                } else {
+                                    style
+                                        .bg(fading_background(rgb(row_palette.surface_hover)))
+                                        .text_color(rgb(row_palette.text))
+                                }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.switch_sidebar_session(id, window, cx)
@@ -784,6 +779,7 @@ impl ConduitApp {
                                             .min_w_0()
                                             .truncate()
                                             .line_height(px(16.))
+                                            .when(active, |title| title.font_weight(FontWeight::SEMIBOLD))
                                             .child(if session.title.is_empty() {
                                                 conduit::i18n::text_static("files.new_session").to_string()
                                             } else {
@@ -791,20 +787,20 @@ impl ConduitApp {
                                             }),
                                     )
                                     .when(self.session_control.namings.contains_key(&id), |row| {
-                                        row.child(Spinner::new().small().color(rgb(palette().muted).into()))
+                                        row.child(Spinner::new().small().color(rgb(row_palette.muted).into()))
                                     })
                                     .when(pinned, |row| {
                                         row.child(
                                             Icon::new(FullIconName::Pin)
                                                 .size(px(12.))
-                                                .text_color(rgb(palette().faint)),
+                                                .text_color(rgb(row_palette.faint)),
                                         )
                                     })
                                     .when(archived, |row| {
                                         row.child(
                                             div()
                                                 .text_size(ui_text_size(12.))
-                                                .text_color(rgb(palette().faint))
+                                                .text_color(rgb(row_palette.faint))
                                                 .child(conduit::i18n::text_static("search.archived")),
                                         )
                                     })
@@ -819,7 +815,7 @@ impl ConduitApp {
                                                 .whitespace_nowrap()
                                                 .line_height(px(16.))
                                                 .text_size(ui_text_size(12.))
-                                                .text_color(rgb(palette().faint))
+                                                .text_color(rgb(row_palette.faint))
                                                 .child(age),
                                         )
                                     }),
