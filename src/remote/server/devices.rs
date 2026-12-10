@@ -60,4 +60,49 @@ impl Host {
         self.changed();
         Ok(true)
     }
+
+    /// Replace exactly one workspace grant when the host UI still shows the expected grant.
+    pub(crate) fn set_device_scope(
+        &self,
+        id: &str,
+        expected: &WorkspaceScope,
+        scope: WorkspaceScope,
+    ) -> std::io::Result<bool> {
+        let mut identity = self.identity();
+        if !self.active() {
+            return Ok(false);
+        }
+        let Some(device) = identity
+            .devices
+            .iter_mut()
+            .find(|device| device.id.as_ref() == id && device.expires > now())
+        else {
+            return Ok(false);
+        };
+        if &device.workspaces != expected
+            || device.workspaces == scope
+            || !scope.valid()
+            || scope.empty()
+        {
+            return Ok(false);
+        }
+        device.workspaces = scope;
+        if let Err(save) = self.persist(&identity) {
+            drop(identity);
+            let cleanup = self.revoke();
+            return Err(std::io::Error::other(match cleanup {
+                Ok(()) => {
+                    format!(
+                        "Could not save device workspace scope: {save}. All pairings were cleared."
+                    )
+                }
+                Err(clear) => format!(
+                    "Could not save device workspace scope: {save}. Could not clear saved pairings: {clear}."
+                ),
+            }));
+        }
+        drop(identity);
+        self.changed();
+        Ok(true)
+    }
 }

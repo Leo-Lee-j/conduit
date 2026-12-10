@@ -25,6 +25,8 @@ REQUIRED = {
         "remote::scope::tests::workspace_scope_rejects_malformed_and_duplicate_ids_and_never_expands_selection",
         "remote::access::tests::workspace_scope_migrates_legacy_and_rejects_missing_or_invalid_current_grants",
         "remote::server::tests::workspace_scope::workspace_pairing_scope_invalidates_tickets_and_survives_restart_without_expansion",
+        "remote::server::tests::workspace_scope::paired_device_scope_updates_with_compare_and_swap_and_persists",
+        "remote::server::tests::workspace_scope::device_scope_save_failure_stops_host_and_clears_saved_grants",
         "remote::server::tests::workspace_scope::workspace_scope_cannot_be_overridden_by_pairing_input_or_empty_selection",
         "remote::server::tests::workspace_scope::workspace_scope_sse_checks_target_and_filters_live_messages_and_revocation",
         "app::remote::scope::tests::workspace_scope_filters_pagination_notifications_and_every_session_projection",
@@ -85,6 +87,7 @@ REQUIRED = {
         "remote::server::tests::devices::device_revocation_save_failure_stops_host_and_clears_saved_grants",
         "remote::server::tests::devices::device_revocation_reports_failure_to_clear_saved_grants",
         "app::remote::devices::tests::host_device_panel_refreshes_and_revokes_only_clicked_pairing",
+        "app::remote::devices::tests::host_device_workspace_scope_edit_updates_existing_pairing",
     ],
     "session_management": [
         "remote::client::commands::management_tests::create_receipts_require_saved_session_and_exact_workspace_engine",

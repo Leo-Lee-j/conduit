@@ -43,6 +43,142 @@ impl ConduitApp {
         cx.notify();
     }
 
+    fn begin_remote_device_scope_edit(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        expected: WorkspaceScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active() && host.epoch() == epoch)
+            .cloned()
+        else {
+            return;
+        };
+        if host.device_scope(id).as_ref() != Some(&expected) {
+            return;
+        }
+        self.remote.device_scope_edit = Some(DeviceScopeEdit {
+            epoch: epoch.to_owned(),
+            device: id.to_owned(),
+            original: expected.clone(),
+            draft: expected,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn set_remote_device_scope_draft(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        expected_draft: &WorkspaceScope,
+        scope: WorkspaceScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.remote.device_scope_edit.as_ref().cloned() else {
+            return;
+        };
+        if edit.epoch != epoch
+            || edit.device != id
+            || &edit.draft != expected_draft
+            || !scope.valid()
+        {
+            return;
+        }
+        let Some(host) = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active() && host.epoch() == epoch)
+            .cloned()
+        else {
+            return;
+        };
+        if host.device_scope(id).as_ref() != Some(&edit.original) {
+            self.remote.device_scope_edit = None;
+            cx.notify();
+            return;
+        }
+        let Some(current) = self.remote.device_scope_edit.as_mut() else {
+            return;
+        };
+        if current.epoch == epoch && current.device == id && current.draft == edit.draft {
+            current.draft = scope;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_remote_device_scope(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.remote.device_scope_edit.as_ref().cloned() else {
+            return;
+        };
+        if edit.epoch != epoch
+            || edit.device != id
+            || edit.draft == edit.original
+            || edit.draft.empty()
+            || !edit.draft.valid()
+        {
+            return;
+        }
+        let Some(host) = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active() && host.epoch() == epoch)
+            .cloned()
+        else {
+            return;
+        };
+        match host.set_device_scope(id, &edit.original, edit.draft) {
+            Ok(true) => {
+                self.remote.device_scope_edit = None;
+                self.remote.error = Some(self.remote_settings_text("device_scope_updated"));
+            }
+            Ok(false) => {
+                self.remote.device_scope_edit = None;
+                self.remote.error = Some(self.remote_settings_text("device_scope_stale"));
+            }
+            Err(error) => {
+                self.remote.stop();
+                self.remote.error = Some(format!(
+                    "{} {error}",
+                    self.remote_settings_text("device_scope_failed")
+                ));
+            }
+        }
+        self.poll_remote_devices(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_remote_device_scope_edit(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .remote
+            .device_scope_edit
+            .as_ref()
+            .is_some_and(|edit| edit.epoch == epoch && edit.device == id)
+        {
+            self.remote.device_scope_edit = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn poll_remote_devices(&mut self, cx: &mut Context<Self>) {
         let current = self
             .remote
@@ -50,7 +186,20 @@ impl ConduitApp {
             .as_ref()
             .map(|server| server.host.paired_devices())
             .unwrap_or_default();
-        if current != self.remote.paired_devices {
+        let stale_editor = self.remote.device_scope_edit.as_ref().is_some_and(|edit| {
+            !self
+                .remote
+                .server
+                .as_ref()
+                .is_some_and(|server| server.host.active() && server.host.epoch() == edit.epoch)
+                || !current.iter().any(|device| {
+                    device.id.as_ref() == edit.device && device.workspaces == edit.original
+                })
+        });
+        if stale_editor {
+            self.remote.device_scope_edit = None;
+        }
+        if current != self.remote.paired_devices || stale_editor {
             self.remote.paired_devices = current;
             cx.notify();
         }
@@ -116,12 +265,25 @@ impl ConduitApp {
                     .children(devices.into_iter().map(|device| {
                         let view = view.clone();
                         let epoch = epoch.clone();
+                        let device_id = device.id.to_string();
                         let selector = format!("remote-revoke-{}", device.id);
                         let permission_selector = format!("remote-permission-{}", device.id);
                         let permission_view = view.clone();
                         let permission_epoch = epoch.clone();
                         let permission_id = device.id.clone();
+                        let scope_selector = format!("remote-device-scope-edit-{}", device.id);
+                        let scope_view = view.clone();
+                        let scope_epoch = epoch.clone();
+                        let scope_id = device.id.to_string();
+                        let scope_expected = device.workspaces.clone();
                         let scope_text = self.remote_device_scope_text(&device.workspaces);
+                        let editor = self
+                            .remote
+                            .device_scope_edit
+                            .as_ref()
+                            .filter(|edit| edit.device == device_id && edit.epoch == epoch)
+                            .cloned();
+                        let editor_view = view.clone();
                         let detail = format!(
                             "{} · {} · {}",
                             self.remote_settings_text(if device.native {
@@ -136,7 +298,7 @@ impl ConduitApp {
                                 "device_read_only"
                             })
                         );
-                        h_flex()
+                        let row = h_flex()
                             .flex_shrink_0()
                             .gap_2()
                             .min_w_0()
@@ -157,6 +319,22 @@ impl ConduitApp {
                                             .child(format!("{detail} · {scope_text}"))
                                             .tooltip(move |window, cx| {
                                                 Tooltip::new(scope_text.clone()).build(window, cx)
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(scope_selector.clone()))
+                                            .debug_selector(move || scope_selector.clone())
+                                            .small()
+                                            .label(self.remote_settings_text("edit_device_scope"))
+                                            .on_click(move |_, _, cx| {
+                                                scope_view.update(cx, |app, cx| {
+                                                    app.begin_remote_device_scope_edit(
+                                                        &scope_epoch,
+                                                        &scope_id,
+                                                        scope_expected.clone(),
+                                                        cx,
+                                                    );
+                                                })
                                             }),
                                     ),
                             )
@@ -190,7 +368,16 @@ impl ConduitApp {
                                             app.revoke_remote_device(&epoch, &device.id, cx);
                                         })
                                     }),
-                            )
+                            );
+                        if let Some(editor) = editor {
+                            v_flex()
+                                .gap_1()
+                                .min_w_0()
+                                .child(row)
+                                .child(self.remote_device_scope_editor(editor_view, editor))
+                        } else {
+                            v_flex().min_w_0().child(row)
+                        }
                     })),
             )
     }

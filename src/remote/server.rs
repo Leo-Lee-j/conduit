@@ -1353,7 +1353,7 @@ struct EventState {
 impl EventState {
     async fn next(mut self) -> Option<(Result<Event, std::convert::Infallible>, Self)> {
         loop {
-            if !self.host.authorized(&self.device) {
+            if self.host.device_scope(&self.device).as_ref() != Some(&self.workspaces) {
                 return None;
             }
             let revision = *self.changes.borrow_and_update();

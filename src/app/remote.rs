@@ -28,6 +28,7 @@ pub(super) struct RemoteUi {
     pub(super) completions: remote::notices::CompletionLog,
     server: Option<Serving>,
     paired_devices: Vec<remote::PairedDevice>,
+    device_scope_edit: Option<DeviceScopeEdit>,
     pairing_qr: Option<pairing::PairingQr>,
     pairing_read_only: bool,
     pairing_scope: WorkspaceScope,
@@ -54,11 +55,20 @@ struct Serving {
     last_live: Instant,
 }
 
+#[derive(Clone)]
+struct DeviceScopeEdit {
+    epoch: String,
+    device: String,
+    original: WorkspaceScope,
+    draft: WorkspaceScope,
+}
+
 impl RemoteUi {
     /// Stops serving but keeps a saved Tailscale pairing for the next launch.
     pub(super) fn stop(&mut self) {
         self.tailscale_task = None;
         self.paired_devices.clear();
+        self.device_scope_edit = None;
         self.pairing_qr = None;
         if let Some(server) = self.server.take() {
             server.host.stop();
@@ -69,6 +79,7 @@ impl RemoteUi {
     pub(super) fn revoke(&mut self) {
         self.tailscale_task = None;
         self.paired_devices.clear();
+        self.device_scope_edit = None;
         self.pairing_qr = None;
         self.error = None;
         if let Some(server) = self.server.take()

@@ -1,4 +1,4 @@
-//! A pairing's workspace grant is immutable; changing it requires a new pairing.
+//! Workspace grants use stable workspace IDs and remain independent per device.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

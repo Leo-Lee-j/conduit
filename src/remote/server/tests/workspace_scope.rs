@@ -23,7 +23,7 @@ fn workspace_pairing_scope_invalidates_tickets_and_survives_restart_without_expa
     let token = pair_directly(&host);
     let id = host.paired_devices()[0].id.clone();
     assert_eq!(host.device_scope(&id), Some(selected()));
-    // Scope edits govern future tickets only; they never widen an existing grant.
+    // Changing the next-pairing choice does not alter an existing device grant.
     assert!(host.set_pairing_scope(&selected(), WorkspaceScope::All {}));
     assert_eq!(host.device_scope(&id), Some(selected()));
     assert!(host.set_device_control(&id, true, false).unwrap());
@@ -35,6 +35,72 @@ fn workspace_pairing_scope_invalidates_tickets_and_survives_restart_without_expa
     assert_eq!(host.paired_devices()[0].workspaces, selected());
     host.revoke().unwrap();
     assert_eq!(host.device_scope(&id), None);
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn paired_device_scope_updates_with_compare_and_swap_and_persists() {
+    let path = access_path("device-workspace-scope");
+    let (host, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let token = pair_directly(&host);
+    let id = host.paired_devices()[0].id.clone();
+    let updated = selected();
+    assert!(
+        host.set_device_scope(&id, &WorkspaceScope::All {}, updated.clone())
+            .unwrap()
+    );
+    assert_eq!(host.device_scope(&id), Some(updated.clone()));
+    assert!(
+        !host
+            .set_device_scope(&id, &WorkspaceScope::All {}, WorkspaceScope::All {})
+            .unwrap()
+    );
+    assert!(
+        !host
+            .set_device_scope(&id, &updated, WorkspaceScope::Selected { ids: Vec::new() })
+            .unwrap()
+    );
+    assert!(
+        !host
+            .set_device_scope(
+                &id,
+                &updated,
+                WorkspaceScope::Selected {
+                    ids: vec!["malformed".into()],
+                }
+            )
+            .unwrap()
+    );
+    host.stop();
+
+    let (restored, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let device = auth(&restored, &cookie_headers(&restored, &token)).unwrap();
+    assert_eq!(device.workspaces, updated);
+    assert_eq!(restored.paired_devices()[0].id, id);
+    restored.revoke().unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn device_scope_save_failure_stops_host_and_clears_saved_grants() {
+    let path = access_path("device-scope-save-failure");
+    let (host, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    let token = pair_directly(&host);
+    let id = host.paired_devices()[0].id.clone();
+    let blocker = path.with_extension("json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(
+        host.set_device_scope(&id, &WorkspaceScope::All {}, selected())
+            .is_err()
+    );
+    assert!(!host.active());
+    assert!(host.paired_devices().is_empty());
+    assert!(!path.exists());
+    std::fs::remove_dir(&blocker).unwrap();
+
+    let (restored, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
+    assert!(auth(&restored, &cookie_headers(&restored, &token)).is_err());
+    restored.revoke().unwrap();
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
 }
 
@@ -105,7 +171,15 @@ fn workspace_scope_sse_checks_target_and_filters_live_messages_and_revocation() 
         assert!(tokio::time::timeout(Duration::from_millis(120),stream.recv()).await.is_err());
         fixture.host.publish_live(HashMap::from([(42,live(format!("w-{}","a".repeat(64)),"allowed"))]));
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5),stream.recv()).await.unwrap().unwrap(),Event::Live {item,..} if item["text_preview"]=="allowed"));
-        fixture.host.revoke_device(&fixture.host.paired_devices()[0].id).unwrap();
+        let device = fixture.host.paired_devices()[0].id.clone();
+        let updated = WorkspaceScope::Selected {
+            ids: vec![format!("w-{}", "b".repeat(64))],
+        };
+        assert!(fixture
+            .host
+            .set_device_scope(&device, &selected(), updated.clone())
+            .unwrap());
+        assert_eq!(fixture.host.device_scope(&device), Some(updated));
         assert!(tokio::time::timeout(Duration::from_secs(5),stream.recv()).await.unwrap().is_err());
     });
 }

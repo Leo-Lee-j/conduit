@@ -166,3 +166,55 @@ fn host_device_permission_clicks_isolate_devices_and_reject_stale_actions(cx: &m
     assert_eq!(host.paired_devices().len(), 2);
     click(cx, "remote-stop");
 }
+
+#[gpui_kit::test]
+fn host_device_workspace_scope_edit_updates_existing_pairing(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-device-scope-edit");
+    let host = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = true;
+            app.remote_start("", cx).unwrap();
+            app.remote_setup_dialog(window, cx);
+            app.remote.server.as_ref().unwrap().host.clone()
+        })
+    });
+    let device = pair(&host, true);
+    let workspace = cx.update(|_, cx| {
+        app.read(cx)
+            .store
+            .workspaces
+            .first()
+            .map(|workspace| workspace_key(&workspace.path))
+            .expect("fixture workspace")
+    });
+    cx.update(|_, cx| app.update(cx, |app, cx| app.poll_remote_devices(cx)));
+    draw(cx);
+
+    let edit: &'static str =
+        Box::leak(format!("remote-device-scope-edit-{device}").into_boxed_str());
+    click(cx, edit);
+    let selected: &'static str =
+        Box::leak(format!("remote-device-scope-selected-{device}").into_boxed_str());
+    click(cx, selected);
+    let workspace_row: &'static str =
+        Box::leak(format!("remote-device-scope-workspace-0-{device}").into_boxed_str());
+    click(cx, workspace_row);
+    let save: &'static str =
+        Box::leak(format!("remote-device-scope-save-{device}").into_boxed_str());
+    click(cx, save);
+
+    assert_eq!(
+        host.device_scope(&device),
+        Some(WorkspaceScope::Selected {
+            ids: vec![workspace],
+        })
+    );
+    assert_eq!(host.paired_devices().len(), 1);
+    assert_eq!(host.paired_devices()[0].id.as_ref(), device);
+    assert!(host.active());
+    assert!(cx.debug_bounds(edit).is_some());
+    assert!(cx.debug_bounds(save).is_none());
+    click(cx, "remote-stop");
+}
