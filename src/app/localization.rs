@@ -12,6 +12,32 @@ impl ConduitApp {
         if !self.writable || self.closing || self.store.ui.language == language {
             return;
         }
+        self.apply_language(language, window, cx);
+        self.persist();
+    }
+
+    pub(super) fn apply_remote_language(
+        &mut self,
+        language: i18n::Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.ui.language != language {
+            self.apply_language(language, window, cx);
+        }
+    }
+
+    pub(super) fn refresh_remote_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self.store.ui.language.clone();
+        self.apply_language(language, window, cx);
+    }
+
+    fn apply_language(
+        &mut self,
+        language: i18n::Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.store.ui.language = language.clone();
         i18n::set_locale(&language);
         self.refresh_localized_inputs(window, cx);
@@ -34,7 +60,6 @@ impl ConduitApp {
         if let Some(view) = &self.notifications.view {
             view.update(cx, |_, cx| cx.notify());
         }
-        self.persist();
         cx.refresh_windows();
         cx.notify();
     }

@@ -8,6 +8,7 @@ pub(crate) mod hosts;
 pub(crate) mod notices;
 pub(crate) mod scope;
 mod server;
+pub(crate) mod settings;
 pub(crate) mod tailscale;
 
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,7 @@ pub(crate) type Reply = Result<Value, Fault>;
 
 pub(crate) enum Read {
     System,
+    Settings,
     Workspaces {
         offset: usize,
     },
@@ -129,6 +131,10 @@ pub(crate) struct MetadataPatch {
 }
 
 pub(crate) enum Write {
+    Settings {
+        version: String,
+        patch: settings::SettingsPatch,
+    },
     Create {
         workspace: String,
         engine: String,
@@ -165,6 +171,21 @@ pub(crate) enum Write {
         ticket: String,
         action: ApprovalAction,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capability {
+    Control,
+    Configure,
+}
+
+impl Write {
+    pub(crate) fn capability(&self) -> Capability {
+        match self {
+            Self::Settings { .. } => Capability::Configure,
+            _ => Capability::Control,
+        }
+    }
 }
 
 pub(crate) enum ApprovalAction {

@@ -139,6 +139,9 @@ struct MetadataBefore {
     restored_at: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SettingsBefore(remote::settings::Settings);
+
 struct RemoteModelChoices {
     channel: ModelChannel,
     label: String,
@@ -157,6 +160,10 @@ impl MetadataBefore {
 }
 
 enum SavedChange {
+    Settings {
+        before: SettingsBefore,
+        applied: SettingsBefore,
+    },
     Created {
         id: u64,
         revision: u64,
@@ -183,12 +190,13 @@ enum SavedChange {
 }
 
 impl SavedChange {
-    fn id(&self) -> u64 {
+    fn id(&self) -> Option<u64> {
         match self {
+            Self::Settings { .. } => None,
             Self::Created { id, .. }
             | Self::Metadata { id, .. }
             | Self::Model { id, .. }
-            | Self::Permission { id, .. } => *id,
+            | Self::Permission { id, .. } => Some(*id),
         }
     }
 }
@@ -199,6 +207,15 @@ fn engine_id(engine: Provider) -> String {
 
 fn version(host: &Host, id: u64, revision: u64) -> String {
     format!("\"{}-{id}-{revision}\"", host.epoch())
+}
+
+fn settings_version(host: &Host, settings: &remote::settings::Settings) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(settings)
+        .expect("remote settings are serializable")
+        .hash(&mut hash);
+    format!("\"{}-settings-{:x}\"", host.epoch(), hash.finish())
 }
 
 fn metadata_version(host: &Host, session: &SessionRecord) -> String {
@@ -385,7 +402,9 @@ impl ConduitApp {
         cx.spawn(async move |this, cx| {
             while let Ok(request) = requests.recv().await {
                 if this
-                    .update(cx, |app, cx| app.remote_request(&host, request, cx))
+                    .update_in(cx, |app, window, cx| {
+                        app.remote_request(&host, request, window, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -396,7 +415,13 @@ impl ConduitApp {
         Ok(())
     }
 
-    fn remote_request(&mut self, host: &Host, request: Request, cx: &mut Context<Self>) {
+    fn remote_request(
+        &mut self,
+        host: &Host,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let active = self
             .remote
             .server
@@ -414,12 +439,31 @@ impl ConduitApp {
                 if !active || !host.authorized(&device) {
                     let _ = reply.send(Err(Fault::unavailable()));
                 } else if let Some(scope) = host.device_scope(&device) {
-                    if let Err(error) = self.remote_scope_read(host, &scope, &query) {
+                    let is_settings = matches!(&query, Read::Settings);
+                    if is_settings && host.device_configure(&device) != Some(true) {
+                        let _ = reply.send(Err(Fault::new(
+                            403,
+                            "configure_denied",
+                            "This device cannot change desktop preferences.",
+                        )));
+                    } else if let Err(error) = self.remote_scope_read(host, &scope, &query) {
                         let _ = reply.send(Err(error));
                     } else if let Read::ToolDiff(target) = query {
                         self.remote_tool_diff(host, device, target, reply, cx);
                     } else {
-                        let _ = reply.send(self.remote_scoped_read(host, &scope, query, cx));
+                        let result = self.remote_scoped_read(host, &scope, query, cx);
+                        let result = if host.device_configure(&device).is_none() {
+                            Err(Fault::unavailable())
+                        } else if is_settings && host.device_configure(&device) != Some(true) {
+                            Err(Fault::new(
+                                403,
+                                "configure_denied",
+                                "This device cannot change desktop preferences.",
+                            ))
+                        } else {
+                            result
+                        };
+                        let _ = reply.send(result);
                     }
                 } else {
                     let _ = reply.send(Err(Fault::unavailable()));
@@ -442,7 +486,13 @@ impl ConduitApp {
                     host.fail_queued(&operation, error);
                     return;
                 }
-                match self.remote_write(host, &operation, command, cx) {
+                let result = match command {
+                    Write::Settings { version, patch } => {
+                        self.remote_set_settings(host, &operation, &version, patch, window, cx)
+                    }
+                    command => self.remote_write(host, &operation, command, cx),
+                };
+                match result {
                     Ok(Some(result)) => host.complete(&operation, Ok(result)),
                     Ok(None) => {}
                     Err(error) => host.complete(&operation, Err(error)),
@@ -475,6 +525,22 @@ impl ConduitApp {
                 "session_permissions": {"version": 1},
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
             ),
+            Read::Settings => {
+                let settings = remote::settings::Settings {
+                    language: self.store.ui.language.as_str().to_owned(),
+                    auto_rename: self.store.ui.auto_rename,
+                    default_session_permission: self.store.ui.default_session_permission,
+                };
+                let version = settings_version(host, &settings);
+                let languages: Vec<_> = conduit::i18n::languages()
+                    .iter()
+                    .map(|language| json!({"id": language.id, "name": language.name}))
+                    .collect();
+                Ok(json!({"version": version, "language": settings.language,
+                    "auto_rename": settings.auto_rename,
+                    "default_session_permission": settings.default_session_permission,
+                    "languages": languages}))
+            }
             Read::Workspaces { offset } => {
                 let workspaces: Vec<_> = self
                     .store
@@ -683,7 +749,7 @@ impl ConduitApp {
             "reasoning_effort": reasoning.constrain(session.reasoning_effort),
             "can_change": self.remote_writable() && !self.session_busy(id) && !self.remote_external_blocked(id)
                 && !self.queued_messages.contains_key(&id) && !self.session_control.queue_saves.contains_key(&id)
-                && !self.remote.pending.iter().any(|pending| pending.change.id() == id),
+                && !self.remote.pending.iter().any(|pending| pending.change.id() == Some(id)),
             "channels": choices.into_iter().map(|choice| json!({"id": choice.channel, "name": choice.label,
                 "reasoning": self.remote_reasoning(session, &choice.channel, None),
                 "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label,
@@ -781,6 +847,71 @@ impl ConduitApp {
             "run_id": active.map(|run| &run.usage_key), "queued": self.queued_messages.contains_key(&id) || self.session_control.queue_saves.contains_key(&id)})
     }
 
+    fn remote_set_settings(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        expected: &str,
+        patch: remote::settings::SettingsPatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        let before = SettingsBefore(remote::settings::Settings {
+            language: self.store.ui.language.as_str().to_owned(),
+            auto_rename: self.store.ui.auto_rename,
+            default_session_permission: self.store.ui.default_session_permission,
+        });
+        if expected != settings_version(host, &before.0) {
+            return Err(stale());
+        }
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        if let Some(language) = patch.language {
+            let language = conduit::i18n::Locale::from(language);
+            self.apply_remote_language(language, window, cx);
+        }
+        if let Some(auto_rename) = patch.auto_rename {
+            self.store.ui.auto_rename = auto_rename;
+        }
+        if let Some(permission) = patch.default_session_permission {
+            self.store.ui.default_session_permission = permission;
+            self.pending_permission = permission;
+        }
+        let applied = SettingsBefore(remote::settings::Settings {
+            language: self.store.ui.language.as_str().to_owned(),
+            auto_rename: self.store.ui.auto_rename,
+            default_session_permission: self.store.ui.default_session_permission,
+        });
+        if before == applied {
+            return Err(Fault::conflict(
+                "These preferences already have those values.",
+            ));
+        }
+        self.dirty = true;
+        let receipt = match self.persist_confirmed() {
+            Ok(receipt) => receipt,
+            Err(_) => {
+                self.rollback_remote_change(
+                    SavedChange::Settings { before, applied },
+                    Some(window),
+                    cx,
+                );
+                return Err(Fault::save_failed());
+            }
+        };
+        host.saving(operation, json!({"settings": true}));
+        self.remote.pending.push(PendingSave {
+            host: host.clone(),
+            operation: operation.into(),
+            receipt,
+            change: SavedChange::Settings { before, applied },
+        });
+        cx.notify();
+        Ok(None)
+    }
+
     fn remote_write(
         &mut self,
         host: &Host,
@@ -789,6 +920,7 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
+            Write::Settings { .. } => return Err(Fault::unavailable()),
             Write::Permission {
                 session,
                 version,
@@ -815,7 +947,7 @@ impl ConduitApp {
                         .remote
                         .pending
                         .iter()
-                        .any(|pending| pending.change.id() == id)
+                        .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict(
                         "Wait for the current turn and pending messages to finish before changing the model.",
@@ -920,7 +1052,7 @@ impl ConduitApp {
                     .remote
                     .pending
                     .iter()
-                    .any(|pending| pending.change.id() == id)
+                    .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict("The desktop is still saving this session."));
                 }
@@ -1081,7 +1213,7 @@ impl ConduitApp {
                         .remote
                         .pending
                         .iter()
-                        .any(|pending| pending.change.id() == id)
+                        .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict("The desktop is still saving this session."));
                 }
@@ -1156,11 +1288,15 @@ impl ConduitApp {
         let receipt = match self.persist_confirmed() {
             Ok(receipt) => receipt,
             Err(_) => {
-                self.rollback_remote_change(change, cx);
+                self.rollback_remote_change(change, None, cx);
                 return Err(Fault::save_failed());
             }
         };
-        host.saving(operation, json!({"session_id": change.id().to_string()}));
+        let result = change.id().map_or_else(
+            || json!({"settings": true}),
+            |id| json!({"session_id": id.to_string()}),
+        );
+        host.saving(operation, result);
         self.remote.pending.push(PendingSave {
             host: host.clone(),
             operation: operation.into(),
@@ -1170,8 +1306,34 @@ impl ConduitApp {
         Ok(())
     }
 
-    fn rollback_remote_change(&mut self, change: SavedChange, cx: &mut Context<Self>) {
+    fn rollback_remote_change(
+        &mut self,
+        change: SavedChange,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         match change {
+            SavedChange::Settings { before, applied } => {
+                if before.0.language != applied.0.language
+                    && self.store.ui.language.as_str() == applied.0.language
+                {
+                    self.store.ui.language = before.0.language.clone().into();
+                    conduit::i18n::set_locale(&self.store.ui.language);
+                    if let Some(window) = window {
+                        self.refresh_remote_language(window, cx);
+                    } else {
+                        cx.refresh_windows();
+                    }
+                }
+                if self.store.ui.auto_rename == applied.0.auto_rename {
+                    self.store.ui.auto_rename = before.0.auto_rename;
+                }
+                if self.store.ui.default_session_permission == applied.0.default_session_permission
+                {
+                    self.store.ui.default_session_permission = before.0.default_session_permission;
+                    self.pending_permission = before.0.default_session_permission;
+                }
+            }
             SavedChange::Permission {
                 id,
                 before,
@@ -1273,7 +1435,7 @@ impl ConduitApp {
         cx.notify();
     }
 
-    pub(super) fn poll_remote(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn poll_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.poll_remote_desktop(cx);
         self.restore_remote(cx);
         self.poll_remote_tailscale(cx);
@@ -1289,8 +1451,10 @@ impl ConduitApp {
             let pending = self.remote.pending.remove(index);
             let reply = match result {
                 Ok(()) => {
-                    let mut value =
-                        json!({"session_id": pending.change.id().to_string(), "saved": true});
+                    let mut value = pending.change.id().map_or_else(
+                        || json!({"settings": true, "saved": true}),
+                        |id| json!({"session_id": id.to_string(), "saved": true}),
+                    );
                     if let SavedChange::Created {
                         workspace, engine, ..
                     } = &pending.change
@@ -1301,7 +1465,7 @@ impl ConduitApp {
                     Ok(value)
                 }
                 Err(_) => {
-                    self.rollback_remote_change(pending.change, cx);
+                    self.rollback_remote_change(pending.change, Some(window), cx);
                     Err(Fault::save_failed())
                 }
             };
@@ -1633,6 +1797,10 @@ mod coverage;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod reasoning_tests;
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "remote/settings_tests.rs"]
+mod settings_tests;
 
 #[cfg(test)]
 mod error_payload_tests {
@@ -2026,7 +2194,7 @@ mod tests {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore");
         let (host, _requests) = Host::start("", None).unwrap();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let (saved, snapshots) = std::sync::mpsc::channel();
                 app.persistence = crate::persistence::Persistence::with_writer(move |store| {
@@ -2067,7 +2235,7 @@ mod tests {
                     )
                     .unwrap();
                     app.persistence.flush();
-                    app.poll_remote(cx);
+                    app.poll_remote(window, cx);
                     let restored = app.store.ui.auto_archive.restored_at.get(&1).copied();
                     assert_eq!(snapshots.recv().unwrap(), restored);
                     assert_eq!(app.session(1).unwrap().archived, archived);
@@ -2098,7 +2266,7 @@ mod tests {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore-failed");
         let (host, _requests) = Host::start("", None).unwrap();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.persistence =
                     crate::persistence::Persistence::with_writer(|_| Err("disk full".into()));
@@ -2143,7 +2311,7 @@ mod tests {
                         later_grace.or(grace)
                     };
                     app.persistence.flush();
-                    app.poll_remote(cx);
+                    app.poll_remote(window, cx);
                     assert!(app.remote.pending.is_empty());
                     assert_eq!(
                         app.session(1).unwrap().archived,
@@ -2215,7 +2383,7 @@ mod tests {
                 )
                 .unwrap();
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 let session = app.session(1).unwrap();
                 assert!(session.archived && session.pinned);
                 assert_eq!(session.title, "Phone edit");

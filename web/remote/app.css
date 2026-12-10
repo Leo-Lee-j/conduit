@@ -178,6 +178,7 @@ body:has(#chat:not([hidden])) .notice { top: calc(env(safe-area-inset-top) + 64p
 .empty-state strong { font-size: 15px; font-weight: 600; }
 .empty-state p { max-width: 300px; color: var(--muted); font-size: 13px; }
 .home-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px -12px 0; padding: 8px 8px 0 16px; border-top: 1px solid var(--border); }
+.home-actions { display: flex; align-items: center; gap: 4px; }
 .instance { min-width: 0; display: grid; gap: 1px; }
 .connection { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .connection::before { content: ""; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }

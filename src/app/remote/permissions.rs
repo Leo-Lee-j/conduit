@@ -27,7 +27,7 @@ impl ConduitApp {
                 .remote
                 .pending
                 .iter()
-                .any(|pending| pending.change.id() == id)
+                .any(|pending| pending.change.id() == Some(id))
     }
 
     pub(in crate::app) fn remote_permission_save_pending(&self, id: u64) -> bool {

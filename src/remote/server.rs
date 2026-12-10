@@ -99,6 +99,7 @@ struct Device {
     name: String,
     expires: u64,
     control: bool,
+    configure: bool,
     workspaces: WorkspaceScope,
 }
 
@@ -124,6 +125,7 @@ struct Operation {
     created: u64,
     updated: u64,
     state: &'static str,
+    configure: bool,
     result: Option<Value>,
     error: Option<Fault>,
 }
@@ -349,13 +351,22 @@ impl Host {
 
     pub(crate) fn can_apply(&self, device: &str, operation: &str) -> bool {
         let identity = self.identity();
+        let Some(op) = identity.operations.get(operation) else {
+            return false;
+        };
         self.active()
             && identity.devices.iter().any(|current| {
-                current.id.as_ref() == device && current.expires > now() && current.control
+                current.id.as_ref() == device
+                    && current.expires > now()
+                    && if op.configure {
+                        current.configure
+                    } else {
+                        current.control
+                    }
             })
-            && identity.operations.get(operation).is_some_and(|op| {
-                op.device.as_ref() == device && op.expires > now() && op.state == "queued"
-            })
+            && op.device.as_ref() == device
+            && op.expires > now()
+            && op.state == "queued"
     }
 
     pub(crate) fn saving(&self, id: &str, result: Value) {
@@ -407,6 +418,7 @@ fn saved_device(device: &Device) -> super::access::SavedDevice {
         name: device.name.clone(),
         last_seen: device.expires.saturating_sub(DEVICE_LIFETIME),
         control: device.control,
+        configure: device.configure,
         workspaces: device.workspaces.clone(),
     }
 }
@@ -439,6 +451,7 @@ fn restore(path: &std::path::Path, origin: &str) -> std::io::Result<Vec<Device>>
                 name: saved.name,
                 expires,
                 control: saved.control,
+                configure: saved.configure,
                 workspaces: saved.workspaces,
             }))
         })
@@ -482,6 +495,7 @@ fn router(host: Host) -> Router {
         .route("/auth/session", get(auth_session))
         .route("/auth/logout", post(logout))
         .route("/system", get(system))
+        .route("/settings", get(settings).patch(patch_settings))
         .route("/workspaces", get(workspaces))
         .route("/workspaces/{workspace}/sessions", get(sessions))
         .route("/sessions", post(create))
@@ -701,7 +715,7 @@ fn check_csrf(device: &Device, headers: &HeaderMap) -> Result<(), Fault> {
 
 fn session_json(device: &Device) -> Value {
     json!({"device_id": device.id.as_ref(), "device_name": device.name, "device_kind": device.kind.as_str(), "csrf_token": device.csrf,
-        "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control}})
+        "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control,"configure":device.configure}})
 }
 
 fn cookie(host: &Host, value: &str, max_age: u64) -> String {
@@ -775,6 +789,7 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
             .as_ref()
             .expect("validated pairing ticket")
             .control,
+        configure: false,
     };
     let previous = identity.devices.len();
     identity.devices.push(device.clone());
@@ -788,7 +803,7 @@ async fn pair(State(host): State<Host>, Json(pair): Json<Pair>) -> Result<Respon
     if kind == DeviceKind::Native {
         Ok(Json(
             json!({"token": token, "device_id": device.id, "device_name": device.name,
-            "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control}}),
+            "server_time": now(), "expires_at": device.expires, "workspace_scope": device.workspaces, "device_permissions":{"read":true,"control":device.control,"configure":device.configure}}),
         )
         .into_response())
     } else {
@@ -832,6 +847,10 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response
 
 async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
+    let settings = matches!(&query, Read::Settings);
+    if settings && host.device_configure(&device.id) != Some(true) {
+        return Err(permissions::configure_denied());
+    }
     let system = matches!(&query, Read::System);
     let (reply, receive) = oneshot::channel();
     host.0
@@ -846,12 +865,17 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
         .await
         .map_err(|_| Fault::unavailable())?
         .map_err(|_| Fault::unavailable())??;
+    if settings && host.device_configure(&device.id) != Some(true) {
+        return Err(permissions::configure_denied());
+    }
     let control = host.device_control(&device.id).ok_or_else(unauthorized)?;
     if system {
+        let configure = host.device_configure(&device.id).ok_or_else(unauthorized)?;
         value["writable"] = json!(control && value["writable"] == true);
         value["scope"] = json!(device.workspaces.label());
         value["workspace_scope"] = json!(device.workspaces);
-        value["device_permissions"] = json!({"read": true, "control": control});
+        value["device_permissions"] =
+            json!({"read": true, "control": control, "configure": configure});
     }
     let etag = value
         .get("version")
@@ -887,6 +911,27 @@ async fn workspaces(
         },
     )
     .await
+}
+
+async fn settings(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
+    read(host, headers, Read::Settings).await
+}
+
+async fn patch_settings(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    let patch: super::settings::SettingsPatch = decode(&headers, &body)?;
+    patch.validate()?;
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        "settings",
+        &body,
+        Write::Settings { version, patch },
+    )
 }
 async fn sessions(
     State(host): State<Host>,
@@ -1042,12 +1087,19 @@ fn submit(
     {
         return Err(unauthorized());
     }
-    if !identity
-        .devices
-        .iter()
-        .any(|current| current.id == device.id && current.control)
-    {
-        return Err(permissions::read_only());
+    let capability = command.capability();
+    let permitted = identity.devices.iter().any(|current| {
+        current.id == device.id
+            && match capability {
+                Capability::Control => current.control,
+                Capability::Configure => current.configure,
+            }
+    });
+    if !permitted {
+        return Err(match capability {
+            Capability::Control => permissions::read_only(),
+            Capability::Configure => permissions::configure_denied(),
+        });
     }
     identity.operations.retain(|_, op| {
         op.expires.saturating_add(REQUEST_LIFETIME) >= current
@@ -1080,6 +1132,7 @@ fn submit(
                 created: current,
                 updated: current,
                 state: "queued",
+                configure: capability == Capability::Configure,
                 result: None,
                 error: None,
             },

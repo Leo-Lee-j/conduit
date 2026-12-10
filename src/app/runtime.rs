@@ -965,7 +965,7 @@ impl ConduitApp {
         }
         self.poll_streams(window, cx);
         #[cfg(feature = "remote")]
-        self.poll_remote(cx);
+        self.poll_remote(window, cx);
         if self.closing
             && !self.updater.preparing()
             && !self.terminals.active()

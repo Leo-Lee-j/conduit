@@ -230,7 +230,7 @@ fn background_diff_read_rechecks_snapshot_and_releases_its_worker_slot(
         .unwrap();
     for changed in [false, true] {
         let (reply, mut receive) = tokio::sync::oneshot::channel();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let item = edit(
                     "Edit",
@@ -254,6 +254,7 @@ fn background_diff_read_rechecks_snapshot_and_releases_its_worker_slot(
                         query: Read::ToolDiff(target),
                         reply,
                     },
+                    window,
                     cx,
                 );
                 assert_eq!(app.remote.diff_jobs, 1);

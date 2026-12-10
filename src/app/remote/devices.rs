@@ -72,6 +72,44 @@ impl ConduitApp {
         cx.notify();
     }
 
+    fn set_remote_device_configure(
+        &mut self,
+        epoch: &str,
+        id: &str,
+        expected: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self
+            .remote
+            .server
+            .as_ref()
+            .map(|server| &server.host)
+            .filter(|host| host.active() && host.epoch() == epoch)
+            .cloned()
+        else {
+            return;
+        };
+        match host.set_device_configure(id, expected, !expected) {
+            Ok(true) => {
+                self.remote.error = Some(self.remote_settings_text(if expected {
+                    "device_configure_revoked"
+                } else {
+                    "device_configure_allowed"
+                }));
+            }
+            Ok(false) => return,
+            Err(error) => {
+                self.remote.stop();
+                self.remote.error = Some(format!(
+                    "{} {error}",
+                    self.remote_settings_text("device_permission_failed")
+                ));
+            }
+        }
+        self.poll_remote_devices(cx);
+        cx.notify();
+    }
+
     pub(super) fn set_remote_device_scope_draft(
         &mut self,
         epoch: &str,
@@ -271,6 +309,11 @@ impl ConduitApp {
                         let permission_view = view.clone();
                         let permission_epoch = epoch.clone();
                         let permission_id = device.id.clone();
+                        let configure_selector = format!("remote-configure-{}", device.id);
+                        let configure_view = view.clone();
+                        let configure_epoch = epoch.clone();
+                        let configure_id = device.id.to_string();
+                        let configure_expected = device.configure;
                         let scope_selector = format!("remote-device-scope-edit-{}", device.id);
                         let scope_view = view.clone();
                         let scope_epoch = epoch.clone();
@@ -285,7 +328,7 @@ impl ConduitApp {
                             .cloned();
                         let editor_view = view.clone();
                         let detail = format!(
-                            "{} · {} · {}",
+                            "{} · {} · {} · {}",
                             self.remote_settings_text(if device.native {
                                 "device_native"
                             } else {
@@ -296,6 +339,11 @@ impl ConduitApp {
                                 "device_control"
                             } else {
                                 "device_read_only"
+                            }),
+                            self.remote_settings_text(if device.configure {
+                                "device_configure"
+                            } else {
+                                "device_no_configure"
                             })
                         );
                         let row = h_flex()
@@ -356,6 +404,26 @@ impl ConduitApp {
                                                 cx,
                                             )
                                         })
+                                    }),
+                            )
+                            .child(
+                                Button::new(SharedString::from(configure_selector.clone()))
+                                    .debug_selector(move || configure_selector.clone())
+                                    .small()
+                                    .label(self.remote_settings_text(if configure_expected {
+                                        "device_revoke_configure"
+                                    } else {
+                                        "device_allow_configure"
+                                    }))
+                                    .on_click(move |_, _, cx| {
+                                        configure_view.update(cx, |app, cx| {
+                                            app.set_remote_device_configure(
+                                                &configure_epoch,
+                                                &configure_id,
+                                                configure_expected,
+                                                cx,
+                                            );
+                                        });
                                     }),
                             )
                             .child(

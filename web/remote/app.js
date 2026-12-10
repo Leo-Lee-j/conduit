@@ -23,6 +23,7 @@ const model = {
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
   permissions: null, permissionsStale: false, permissionSequence: 0,
+  settings: null, settingsVersion: null,
   lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -102,6 +103,8 @@ function controls() {
   const session = model.session;
   const blocked = !model.online || !model.ready || !model.system?.writable;
   $("new-session").disabled = blocked || !model.workspace || !!model.pending;
+  $("open-settings").disabled = !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
   $("manage").disabled = blocked || !session || !!model.pending;
   $("create-save").disabled = $("new-session").disabled;
   $("manage-save").disabled = $("manage").disabled;
@@ -130,6 +133,7 @@ function controls() {
     : session?.state === "external_running" ? "会话在其他实例运行，请在原窗口处理。此处显示已保存内容。"
     : session?.state === "external_unknown" ? "尚无法确认原生会话状态，暂不可发送。请检查电脑上的原窗口。" : "";
   syncApprovalControls();
+  if (model.settings) syncSettingsControls();
 }
 
 function syncApprovalControls() {
@@ -938,7 +942,10 @@ function submit(request) {
 }
 
 async function startRequest(request) {
-  if (model.pending || !model.online || !model.ready || !model.system?.writable) return;
+  const allowed = request.kind === "settings"
+    ? model.system?.device_permissions?.configure === true
+    : model.system?.writable === true;
+  if (model.pending || !model.online || !model.ready || !allowed) return;
   notice();
   remember(request);
   await checkPending(true);
@@ -1010,6 +1017,15 @@ async function checkPending(first = false) {
         if (model.session?.id === request.session) $("permission-dialog").close();
         model.permissionsStale = true;
         notice("执行权限已保存，对下一条消息生效", 3000);
+      }
+      else if (request.kind === "settings") {
+        if (operation.result?.saved !== true || operation.result?.settings !== true
+          || operation.host_epoch !== request.epoch || operation.id !== request.id) {
+          throw new Error("设置保存结果尚未确认");
+        }
+        $("settings-dialog").close();
+        model.settings = null;
+        notice("应用设置已保存", 3000);
       }
       else notice("已保存", 3000);
       remember(null);
@@ -1290,6 +1306,61 @@ $("permission-form").addEventListener("submit", (event) => {
   const state = model.permissions;
   void startRequest(requestInfo(`/sessions/${state.session_id}/permission`, "permission",
     {permission:$("permission-level").value}, state.version, "PATCH"));
+});
+
+function settingsDraft() {
+  return {
+    language: $("app-language").value,
+    auto_rename: $("app-auto-rename").checked,
+    default_session_permission: $("app-default-permission").value,
+  };
+}
+
+function syncSettingsControls() {
+  const disabled = !model.settings || !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
+  const draft = settingsDraft();
+  const original = model.settings;
+  $("settings-save").disabled = disabled || !["read_only", "workspace_write", "full_access"].includes(draft.default_session_permission)
+    || (draft.language === original?.language && draft.auto_rename === original?.auto_rename
+      && draft.default_session_permission === original?.default_session_permission);
+  for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) $(id).disabled = disabled;
+}
+
+$("open-settings").addEventListener("click", async () => {
+  controls();
+  if ($("open-settings").disabled) return;
+  const generation = model.generation, epoch = model.system?.host_epoch;
+  try {
+    const state = await api("/settings");
+    if (generation !== model.generation || epoch !== model.system?.host_epoch
+      || !model.ready || model.system?.device_permissions?.configure !== true) return;
+    if (typeof state.version !== "string" || typeof state.language !== "string"
+      || typeof state.auto_rename !== "boolean"
+      || !["read_only", "workspace_write", "full_access"].includes(state.default_session_permission)
+      || !Array.isArray(state.languages) || !state.languages.some(item => item?.id === state.language)) {
+      throw new Error("桌面返回的设置不完整，请刷新后重试。");
+    }
+    model.settings = {language:state.language, auto_rename:state.auto_rename, default_session_permission:state.default_session_permission};
+    model.settingsVersion = state.version;
+    $("app-language").replaceChildren(...state.languages.map(item => new Option(item.name, item.id)));
+    $("app-language").value = state.language;
+    $("app-auto-rename").checked = state.auto_rename;
+    $("app-default-permission").value = state.default_session_permission;
+    $("settings-hint").textContent = "语言与新会话偏好会同步到被控电脑。";
+    syncSettingsControls();
+    $("settings-dialog").showModal();
+  } catch (error) { notice([404, 405].includes(error.status) ? "此电脑尚不支持远程应用设置。" : error.message); }
+});
+for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) {
+  $(id).addEventListener("change", syncSettingsControls);
+}
+$("settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  syncSettingsControls();
+  if ($("settings-save").disabled || !model.settingsVersion) return;
+  const draft = settingsDraft();
+  void startRequest(requestInfo("/settings", "settings", draft, model.settingsVersion, "PATCH"));
 });
 
 for (const button of document.querySelectorAll("[data-close]")) {

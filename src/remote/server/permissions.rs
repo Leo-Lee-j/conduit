@@ -8,6 +8,14 @@ pub(super) fn read_only() -> Fault {
     )
 }
 
+pub(super) fn configure_denied() -> Fault {
+    Fault::new(
+        403,
+        "configure_denied",
+        "This device cannot change desktop preferences. Ask the host to allow configuration.",
+    )
+}
+
 impl Host {
     pub(crate) fn device_scope(&self, id: &str) -> Option<WorkspaceScope> {
         let identity = self.identity();
@@ -32,6 +40,19 @@ impl Host {
             .iter()
             .find(|device| device.id.as_ref() == id && device.expires > now())
             .map(|device| device.control)
+    }
+
+    pub(crate) fn device_configure(&self, id: &str) -> Option<bool> {
+        let identity = self.identity();
+        self.active()
+            .then(|| {
+                identity
+                    .devices
+                    .iter()
+                    .find(|device| device.id.as_ref() == id && device.expires > now())
+                    .map(|device| device.configure)
+            })
+            .flatten()
     }
 
     /// Host UI only. A stale control must not overwrite a newer permission.
@@ -61,7 +82,7 @@ impl Host {
             for op in identity
                 .operations
                 .values_mut()
-                .filter(|op| op.device.as_ref() == id && op.state == "queued")
+                .filter(|op| op.device.as_ref() == id && !op.configure && op.state == "queued")
             {
                 op.state = "failed";
                 op.error = Some(read_only());

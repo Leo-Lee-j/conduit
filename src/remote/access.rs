@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +23,7 @@ pub(crate) struct SavedDevice {
     pub name: String,
     pub last_seen: u64,
     pub control: bool,
+    pub configure: bool,
     pub workspaces: super::scope::WorkspaceScope,
 }
 
@@ -61,6 +62,15 @@ pub(crate) fn load(path: &Path) -> Option<Access> {
                 .as_object_mut()?
                 .entry("workspaces")
                 .or_insert(serde_json::json!({"kind":"all"}));
+        }
+        value["version"] = 4.into();
+    }
+    if value["version"] == 4 {
+        // Existing devices do not gain permission to change host preferences.
+        for device in value["devices"].as_array_mut()? {
+            device
+                .as_object_mut()?
+                .insert("configure".into(), false.into());
         }
         value["version"] = VERSION.into();
     }
@@ -109,9 +119,20 @@ mod tests {
             super::super::scope::WorkspaceScope::All {}
         );
         assert!(!migrated.devices[0].control);
+        assert!(!migrated.devices[0].configure);
+        let mut previous = serde_json::to_value(&migrated).unwrap();
+        previous["version"] = 4.into();
+        previous["devices"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("configure");
+        std::fs::write(&path, previous.to_string()).unwrap();
+        let upgraded = load(&path).unwrap();
+        assert!(!upgraded.devices[0].configure);
         save(&path, &migrated).unwrap();
         assert_eq!(load(&path), Some(migrated));
         value["version"] = VERSION.into();
+        value["devices"][0]["configure"] = false.into();
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(load(&path).is_none());
         for scope in [
@@ -148,6 +169,7 @@ mod tests {
             name: "phone".into(),
             last_seen: 1,
             control: true,
+            configure: false,
             workspaces: super::super::scope::WorkspaceScope::All {},
         });
         save(&path, &access).unwrap();
@@ -186,6 +208,7 @@ mod tests {
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(load(&path).is_none());
         value["devices"][0]["control"] = false.into();
+        value["devices"][0]["configure"] = false.into();
         value["devices"][0]["workspaces"] = serde_json::json!({"kind":"all"});
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(!load(&path).unwrap().devices[0].control);

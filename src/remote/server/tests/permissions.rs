@@ -75,7 +75,7 @@ fn device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_
         reply.send(Ok(json!({"writable":true, "host_epoch":fixture.host.epoch()}))).unwrap();
         let system = pending.join().unwrap();
         assert_eq!(system["writable"], false);
-        assert_eq!(system["device_permissions"], json!({"read":true,"control":false}));
+        assert_eq!(system["device_permissions"], json!({"read":true,"control":false,"configure":false}));
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5), stream.recv()).await.unwrap().unwrap(), Event::Refresh { .. }));
         fixture.host.publish_live(HashMap::from([(42, LiveMessage { workspace: "unrestricted-fixture".into(), id:"reply".into(), run:"turn".into(), text:"still reading".into(), truncated:false })]));
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5), stream.recv()).await.unwrap().unwrap(), Event::Live { item, .. } if item["text_preview"] == "still reading"));
@@ -227,6 +227,93 @@ fn device_permissions_block_all_writes_preserve_reads_streams_and_cancel_queued_
 }
 
 #[test]
+fn configuration_grant_is_independent_of_control_and_revocation_cancels_queued_preferences() {
+    let fixture = Fixture::new();
+    let (cookie, csrf) = fixture.pair();
+    let device = fixture.host.paired_devices()[0].id.clone();
+    assert!(
+        fixture
+            .host
+            .set_device_control(&device, true, false)
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, false, true)
+            .unwrap()
+    );
+    assert_eq!(fixture.host.device_control(&device), Some(false));
+
+    let agent = fixture.agent.clone();
+    let url = fixture.api("/settings");
+    let cookie_header = cookie.clone();
+    let reader = std::thread::spawn(move || {
+        let mut response = agent
+            .get(&url)
+            .header("Cookie", cookie_header)
+            .call()
+            .unwrap();
+        let value = response.body_mut().read_json::<Value>().unwrap();
+        (response.status(), value)
+    });
+    let Request::Read {
+        query: Read::Settings,
+        reply,
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("settings read expected");
+    };
+    reply
+        .send(Ok(json!({"version":"\"settings-version\"","language":"en",
+        "auto_rename":true,"default_session_permission":"workspace_write",
+        "languages":[{"id":"en","name":"English"}]})))
+        .unwrap();
+    let (status, settings) = reader.join().unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(settings["language"], "en");
+
+    let mut response = fixture
+        .agent
+        .patch(fixture.api("/settings"))
+        .header("Origin", fixture.host.origin())
+        .header("Cookie", &cookie)
+        .header("X-CSRF-Token", &csrf)
+        .header("X-Conduit-Epoch", fixture.host.epoch())
+        .header("Idempotency-Key", "settings-request-0001")
+        .header("X-Conduit-Request-Expires", (now() + 120).to_string())
+        .header("If-Match", "\"settings-version\"")
+        .send_json(json!({"language":"zh-CN", "auto_rename":false}))
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let body = response.body_mut().read_json::<Value>().unwrap();
+    let operation = format!("{}:{}", device, body["operation_id"].as_str().unwrap());
+    let Request::Write {
+        command: Write::Settings { patch, .. },
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("settings write expected");
+    };
+    assert_eq!(patch.language.as_deref(), Some("zh-CN"));
+    assert!(patch.validate().is_ok());
+    assert!(fixture.host.can_apply(&device, &operation));
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, true, false)
+            .unwrap()
+    );
+    assert!(!fixture.host.can_apply(&device, &operation));
+    assert_eq!(
+        fixture.host.identity().operations[&operation].state,
+        "failed"
+    );
+    assert_eq!(fixture.host.device_control(&device), Some(false));
+}
+
+#[test]
 fn device_permissions_persist_and_failed_save_stops_access() {
     let path = access_path("permission-persistence");
     let (host, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
@@ -235,12 +322,15 @@ fn device_permissions_persist_and_failed_save_stops_access() {
     let peer = pair_directly(&host);
     let id = host.paired_devices()[0].id.clone();
     assert!(host.set_device_control(&id, true, false).unwrap());
+    assert!(host.set_device_configure(&id, false, true).unwrap());
     host.stop();
     let (host, _) = Host::bind(TAILNET, 0, Some(path.clone())).unwrap();
     assert!(!auth(&host, &cookie_headers(&host, &token)).unwrap().control);
     assert!(auth(&host, &cookie_headers(&host, &peer)).unwrap().control);
+    assert_eq!(host.device_configure(&id), Some(true));
     assert_eq!(host.device_control("missing"), None);
     assert!(!host.set_device_control("missing", true, false).unwrap());
+    assert!(host.set_device_configure(&id, true, false).unwrap());
     assert!(host.set_device_control(&id, false, true).unwrap());
     let blocker = path.with_extension("json.tmp");
     std::fs::create_dir(&blocker).unwrap();

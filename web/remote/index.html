@@ -42,7 +42,7 @@
       <button id="more-sessions" class="load" hidden>更多会话</button>
       <footer class="home-footer">
         <div class="instance"><span class="connection" id="connection" role="status">正在连接</span><span id="instance" class="muted"></span></div>
-        <button id="logout" class="quiet logout">断开配对</button>
+        <div class="home-actions"><button id="open-settings" class="quiet" disabled>应用设置</button><button id="logout" class="quiet logout">断开配对</button></div>
       </footer>
     </section></div>
     <section id="chat" hidden>
@@ -108,6 +108,18 @@
       <p id="model-reasoning-hint" class="muted" role="status" hidden></p>
       <p id="model-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="model-save" class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" class="sheet">
+    <form id="settings-form">
+      <h2>应用设置</h2>
+      <label for="app-language">界面语言</label><select id="app-language" required></select>
+      <label for="app-default-permission">新会话默认执行权限</label><select id="app-default-permission" required>
+        <option value="read_only">只读</option><option value="workspace_write">工作区写入</option><option value="full_access">完全访问</option>
+      </select>
+      <label class="check" for="app-auto-rename"><span>自动命名会话</span><input type="checkbox" id="app-auto-rename" role="switch"></label>
+      <p id="settings-hint" class="muted" role="status"></p>
+      <div class="dialog-actions"><button type="button" data-close>返回</button><button id="settings-save" class="primary">保存</button></div>
     </form>
   </dialog>
   <dialog id="permission-dialog" class="sheet" aria-labelledby="permission-title">

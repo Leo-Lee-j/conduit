@@ -67,7 +67,7 @@ fn execution_permission_saves_target_and_blocks_turns_until_confirmed(cx: &mut T
                 409
             );
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert!(!app.remote_permission_save_pending(2));
             assert_eq!(
                 app.session(2).unwrap().permission,
@@ -215,7 +215,7 @@ fn execution_permission_failure_rolls_back_and_preserves_newer_desktop_choice(
                     assert_eq!(app.session(2).unwrap().permission, later);
                 }
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert_eq!(
                     app.session(2).unwrap().permission,
                     later.unwrap_or(PermissionLevel::WorkspaceWrite)

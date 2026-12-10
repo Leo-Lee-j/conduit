@@ -108,7 +108,7 @@ fn remote_create_and_chat_target_another_workspace_without_switching_desktop(
             )
             .unwrap();
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert!(
                 app.store.workspaces[1]
                     .sessions
@@ -430,7 +430,7 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
             app.remote_write(&host, "model", change(expected.clone(), "model-b"), cx)
                 .unwrap();
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert_eq!(app.session(2).unwrap().model.as_deref(), Some("model-b"));
             assert_eq!(app.selected_session, Some(1));
             assert_eq!(app.input.read(cx).value().as_ref(), "keep draft");
@@ -452,7 +452,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-model-rollback");
     let (host, _requests) = Host::start("", None).unwrap();
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             add_model_service(app);
             for later in [false, true] {
@@ -477,7 +477,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
                     app.session_mut(2).unwrap().model = Some("model-a".into());
                 }
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert_eq!(
                     app.session(2).unwrap().model,
                     if later {

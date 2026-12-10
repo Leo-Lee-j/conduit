@@ -158,6 +158,55 @@ test("device read-only permission blocks all controls and retains open forms and
   assert.equal(f.calls.length, before);
 });
 
+test("configuration access stays independent of session control and settings wait for the saved receipt", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.system.writable = false; model.system.device_permissions = {read:true,control:false,configure:true}; controls()");
+  assert.equal(f.get("open-settings").disabled, false);
+  f.route(async url => url.endsWith("/settings") ? response({
+    version:'\"settings-v1\"', language:"en", auto_rename:true,
+    default_session_permission:"workspace_write", languages:[{id:"en",name:"English"},{id:"zh-CN",name:"简体中文"}],
+  }) : response({}, 404));
+  await f.get("open-settings").listeners.click();
+  assert.equal(f.get("settings-dialog").open, true);
+  f.get("app-language").value = "zh-CN";
+  f.get("app-auto-rename").checked = false;
+  f.get("app-default-permission").value = "full_access";
+  f.get("app-language").listeners.change();
+  let submitted;
+  f.route(async (url, options = {}) => {
+    if (url.endsWith("/settings")) { submitted = options; return response({operation_id:"settings-op"}, 202); }
+    if (url.includes("/operations/")) return response({
+      id:url.split("/").at(-1),host_epoch:"epoch",state:"succeeded",result:{settings:true,saved:true},
+    });
+    return response({}, 404);
+  });
+  f.get("settings-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(submitted.method, "PATCH");
+  assert.equal(submitted.headers["If-Match"], '"settings-v1"');
+  assert.deepEqual(JSON.parse(submitted.body), {
+    language:"zh-CN",auto_rename:false,default_session_permission:"full_access",
+  });
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("settings-dialog").open, false);
+  f.run("model.system.device_permissions.configure = false; controls()");
+  assert.equal(f.get("open-settings").disabled, true);
+});
+
+test("a delayed settings response cannot open for a different host generation", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.system.device_permissions = {read:true,control:false,configure:true}; controls()");
+  let release;
+  f.route(() => new Promise(resolve => { release = resolve; }));
+  const opening = f.get("open-settings").listeners.click();
+  f.run("model.generation++; model.system.host_epoch = 'new-epoch'");
+  release(response({version:'\"settings-v1\"',language:"en",auto_rename:true,
+    default_session_permission:"workspace_write",languages:[{id:"en",name:"English"}]}));
+  await opening;
+  assert.notEqual(f.get("settings-dialog").open, true);
+  assert.equal(f.run("model.settings"), null);
+});
+
 test("external activity is explicit and blocks duplicate sends and model changes until confirmed idle", async () => {
   const f = await fixture(); f.signedIn();
   f.get("draft").value = "keep this draft";

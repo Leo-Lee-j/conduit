@@ -44,6 +44,13 @@ REQUIRED = {
         "app::remote::desktop::reader::permissions::tests::execution_permission_editor_guards_stale_state_and_preserves_failed_drafts",
         "app::remote::desktop::reader::permissions::tests::execution_permission_controls_click_and_save_at_compact_window_size",
     ],
+    "remote_settings": [
+        "remote::settings::tests::preference_patch_is_nonempty_typed_and_rejects_unknown_fields",
+        "remote::access::tests::legacy_grants_migrate_but_missing_or_invalid_current_permissions_are_rejected",
+        "remote::server::tests::permissions::configuration_grant_is_independent_of_control_and_revocation_cancels_queued_preferences",
+        "app::remote::settings_tests::remote_settings_wait_for_the_desktop_save_receipt",
+        "app::remote::settings_tests::failed_remote_settings_save_rolls_back_without_overwriting_a_later_choice",
+    ],
     "reasoning_settings": [
         "remote::client::models::tests::reasoning_catalog_preserves_defaults_and_rejects_partial_or_invalid_capabilities",
         "remote::client::commands::model_tests::reasoning_commands_use_exact_levels_and_reject_unadvertised_or_read_only_changes",

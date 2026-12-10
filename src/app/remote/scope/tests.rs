@@ -187,7 +187,9 @@ fn workspace_scope_bridge_blocks_cross_workspace_reads_and_writes_for_both_crede
                     .as_u16()
             });
             let request = requests.recv_blocking().unwrap();
-            cx.update(|_, cx| app.update(cx, |app, cx| app.remote_request(&host, request, cx)));
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.remote_request(&host, request, window, cx))
+            });
             assert_eq!(thread.join().unwrap(), expected_status);
         }
         let denied_workspace =
@@ -252,7 +254,9 @@ fn workspace_scope_bridge_blocks_cross_workspace_reads_and_writes_for_both_crede
             );
             assert_eq!(request.send_json(body).unwrap().status(), 202);
             let request = requests.recv_blocking().unwrap();
-            cx.update(|_, cx| app.update(cx, |app, cx| app.remote_request(&host, request, cx)));
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.remote_request(&host, request, window, cx))
+            });
             let receipt: Value = agent
                 .get(format!("{}/api/remote/v1/operations/{key}", host.origin()))
                 .header("Origin", host.origin())
@@ -289,11 +293,11 @@ fn workspace_scope_bridge_blocks_cross_workspace_reads_and_writes_for_both_crede
             202
         );
         let request = requests.recv_blocking().unwrap();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.remote_request(&host, request, cx);
+                app.remote_request(&host, request, window, cx);
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert_eq!(app.session(2).unwrap().title, format!("allowed-{native}"));
             })
         });

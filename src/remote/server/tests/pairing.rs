@@ -96,7 +96,9 @@ fn pairing_permissions_invalidate_old_links_and_cannot_be_escalated_by_clients()
         // Neither a top-level flag nor a permissions object can override the host grant.
         for (key, value) in [
             ("control", json!(true)),
+            ("configure", json!(true)),
             ("device_permissions", json!({"control":true})),
+            ("device_permissions", json!({"configure":true})),
         ] {
             let mut injected = body.clone();
             injected[key] = value;
@@ -132,7 +134,7 @@ fn pairing_permissions_invalidate_old_links_and_cannot_be_escalated_by_clients()
         let data: Value = response.body_mut().read_json().unwrap();
         assert_eq!(
             data["device_permissions"],
-            json!({"read":true,"control":false})
+            json!({"read":true,"control":false,"configure":false})
         );
         let id = data["device_id"].as_str().unwrap();
         assert_eq!(fixture.host.device_control(id), Some(false));

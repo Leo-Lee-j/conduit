@@ -107,7 +107,7 @@ fn reasoning_uses_host_capabilities_and_saves_only_the_target_session(cx: &mut T
                 assert_eq!(app.remote_models(&host, 2).unwrap()["can_change"], false);
                 assert_eq!(app.session(2).unwrap().reasoning_effort, effort);
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert!(app.remote.pending.is_empty());
                 if effort == ReasoningEffort::Ultra {
                     // A later desktop edit to effort alone invalidates an old form.
@@ -128,7 +128,7 @@ fn reasoning_uses_host_capabilities_and_saves_only_the_target_session(cx: &mut T
             let legacy = change(app, &host, None);
             app.remote_write(&host, "legacy", legacy, cx).unwrap();
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert_eq!(
                 app.session(2).unwrap().reasoning_effort,
                 ReasoningEffort::Ultra
@@ -149,7 +149,7 @@ fn reasoning_failure_rolls_back_and_preserves_later_desktop_effort(cx: &mut Test
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-reasoning-rollback");
     let (host, _requests) = Host::start("", None).unwrap();
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             for later in [false, true] {
                 prepare(app);
@@ -161,7 +161,7 @@ fn reasoning_failure_rolls_back_and_preserves_later_desktop_effort(cx: &mut Test
                     app.session_mut(2).unwrap().reasoning_effort = ReasoningEffort::Low;
                 }
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert_eq!(
                     app.session(2).unwrap().reasoning_effort,
                     if later {

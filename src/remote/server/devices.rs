@@ -7,6 +7,7 @@ pub(crate) struct PairedDevice {
     pub name: String,
     pub native: bool,
     pub control: bool,
+    pub configure: bool,
     pub workspaces: WorkspaceScope,
 }
 
@@ -26,9 +27,59 @@ impl Host {
                 name: device.name.clone(),
                 native: device.kind == DeviceKind::Native,
                 control: device.control,
+                configure: device.configure,
                 workspaces: device.workspaces.clone(),
             })
             .collect()
+    }
+
+    pub(crate) fn set_device_configure(
+        &self,
+        id: &str,
+        expected: bool,
+        configure: bool,
+    ) -> std::io::Result<bool> {
+        let mut identity = self.identity();
+        if !self.active() {
+            return Ok(false);
+        }
+        let Some(device) = identity
+            .devices
+            .iter_mut()
+            .find(|device| device.id.as_ref() == id && device.expires > now())
+        else {
+            return Ok(false);
+        };
+        if device.configure != expected || device.configure == configure {
+            return Ok(false);
+        }
+        device.configure = configure;
+        if !configure {
+            for op in identity
+                .operations
+                .values_mut()
+                .filter(|op| op.device.as_ref() == id && op.configure && op.state == "queued")
+            {
+                op.state = "failed";
+                op.error = Some(super::permissions::configure_denied());
+                op.updated = now();
+            }
+        }
+        if let Err(save) = self.persist(&identity) {
+            drop(identity);
+            let cleanup = self.revoke();
+            return Err(std::io::Error::other(match cleanup {
+                Ok(()) => format!(
+                    "Could not save device configuration permission: {save}. All pairings were cleared."
+                ),
+                Err(clear) => format!(
+                    "Could not save device configuration permission: {save}. Could not clear saved pairings: {clear}."
+                ),
+            }));
+        }
+        drop(identity);
+        self.changed();
+        Ok(true)
     }
 
     /// Revoke exactly one pairing. Queued requests and event streams recheck authorization.
