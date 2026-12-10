@@ -3879,6 +3879,8 @@
   "session_data.estimated": "窗口估算",
   "session_data.context_remaining": "剩余 %{count} tokens",
   "session_data.context_high": "上下文占用高",
+  "session_data.compaction_handoff_hint": "压缩前先复核任务目标、验收项和近期结果。",
+  "session_data.review_compaction_handoff": "查看交接草稿",
   "session_data.latest_elapsed": "最近一轮耗时",
   "session_data.api_quality": "API 连接质量",
   "session_data.api_quality_unknown": "暂无请求数据",

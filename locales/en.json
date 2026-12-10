@@ -3879,6 +3879,8 @@
   "session_data.estimated": "Estimated window",
   "session_data.context_remaining": "%{count} tokens remaining",
   "session_data.context_high": "High usage",
+  "session_data.compaction_handoff_hint": "Review the goal, acceptance criteria, and recent results before compacting.",
+  "session_data.review_compaction_handoff": "Review handoff draft",
   "session_data.latest_elapsed": "Latest turn time",
   "session_data.api_quality": "API connection quality",
   "session_data.api_quality_unknown": "No request data",
