@@ -233,6 +233,33 @@ impl GitDiffDialog {
         cx.notify();
     }
 
+    fn toggle_review_experience(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.review_writable(cx) {
+            return;
+        }
+        let target = self.review_target();
+        let Some(host) = self.review_host() else {
+            return;
+        };
+        let result = host.update(cx, |app, cx| {
+            if let Some(experience) = app.store.reviews.experience_id(&target.workspace, id) {
+                app.store
+                    .reviews
+                    .remove_experience(&target.workspace, experience);
+            } else {
+                app.store.reviews.save_experience(&target.workspace, id)?;
+            }
+            app.persist();
+            cx.notify();
+            Ok::<_, String>(())
+        });
+        match result {
+            Ok(()) => self.review.error = None,
+            Err(error) => self.review.error = Some(error),
+        }
+        cx.notify();
+    }
+
     fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
         if !self.review_writable(cx) || self.loading || self.error.is_some() {
             return;
@@ -341,6 +368,14 @@ impl GitDiffDialog {
                 }
             }
         }
+        let lessons = if verify {
+            String::new()
+        } else {
+            host.read(cx)
+                .store
+                .reviews
+                .experience_context(&capture.target.workspace)
+        };
         let mut prompt = conduit::i18n::format(
             "review.ai_prompt",
             &[
@@ -348,6 +383,7 @@ impl GitDiffDialog {
                 ("source", self.review_target().source),
                 ("fingerprint", self.review.fingerprint.clone()),
                 ("notes", self.notes.join("\n")),
+                ("lessons", lessons),
                 (
                     "patch",
                     patch
@@ -742,6 +778,13 @@ impl GitDiffDialog {
         for comment in comments.iter().take(self.review.shown.max(30)) {
             let id = comment.id;
             let current = comment.anchor.fingerprint == self.review.fingerprint;
+            let has_experience = host.as_ref().is_some_and(|host| {
+                host.read(cx)
+                    .store
+                    .reviews
+                    .experience_id(&comment.target.workspace, id)
+                    .is_some()
+            });
             let owner = cx.weak_entity();
             let card = v_flex()
                 .id(("review-comment", id))
@@ -789,6 +832,28 @@ impl GitDiffDialog {
                                     }
                                     menu
                                 }),
+                        )
+                        .child(
+                            Button::new(("review-experience", id))
+                                .small()
+                                .ghost()
+                                .label(label(if has_experience {
+                                    "review.experience_remove"
+                                } else {
+                                    "review.experience_save"
+                                }))
+                                .tooltip(label(if has_experience {
+                                    "review.experience_remove_hint"
+                                } else {
+                                    "review.experience_save_hint"
+                                }))
+                                .disabled(
+                                    !writable
+                                        || (!has_experience && comment.status != Status::Resolved),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_review_experience(id, cx)
+                                })),
                         )
                         .child(
                             div()

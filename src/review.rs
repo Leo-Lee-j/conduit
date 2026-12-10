@@ -1,7 +1,7 @@
 //! Persistent local review notes. Locations refer to a captured diff, never live line numbers.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod ai;
 pub mod evidence;
@@ -14,8 +14,12 @@ pub mod verification;
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
 pub const MAX_SNIPPET_BYTES: usize = 32 * 1024;
 pub const MAX_FEEDBACK_BYTES: usize = 128 * 1024;
+pub const MAX_EXPERIENCE_BYTES: usize = 4 * 1024;
+pub const MAX_EXPERIENCE_CONTEXT_BYTES: usize = 8 * 1024;
 const MAX_COMMENTS: usize = 1000;
 const MAX_VIEWED: usize = 2000;
+const MAX_EXPERIENCES: usize = 100;
+const MAX_EXPERIENCES_PER_WORKSPACE: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side {
@@ -101,6 +105,15 @@ pub struct Viewed {
     pub fingerprint: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Experience {
+    pub id: u64,
+    pub workspace: PathBuf,
+    pub source_comment: u64,
+    pub source_path: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Reviews {
     #[serde(default)]
@@ -113,8 +126,12 @@ pub struct Reviews {
     pub remote: Vec<remote::SavedThread>,
     #[serde(default)]
     pub verifications: verification::Ledger,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub experiences: Vec<Experience>,
     #[serde(default)]
     next_id: u64,
+    #[serde(default)]
+    next_experience_id: u64,
 }
 
 pub fn fingerprint(patch: &str) -> String {
@@ -209,6 +226,101 @@ impl Anchor {
 }
 
 impl Reviews {
+    /// Save only a resolved review note as a workspace-scoped reusable lesson.
+    pub fn save_experience(&mut self, workspace: &Path, comment_id: u64) -> Result<u64, String> {
+        if let Some(existing) = self
+            .experiences
+            .iter()
+            .find(|item| item.workspace.as_path() == workspace && item.source_comment == comment_id)
+        {
+            return Ok(existing.id);
+        }
+        let comment = self
+            .comments
+            .iter()
+            .find(|comment| {
+                comment.id == comment_id && comment.target.workspace.as_path() == workspace
+            })
+            .ok_or_else(|| problem("review.experience_source_missing"))?;
+        if comment.status != Status::Resolved {
+            return Err(problem("review.experience_requires_resolved"));
+        }
+        let text = comment.display_text();
+        if text.trim().is_empty() || text.len() > MAX_EXPERIENCE_BYTES {
+            return Err(problem("review.experience_limit"));
+        }
+        if self.experiences.len() >= MAX_EXPERIENCES
+            || self
+                .experiences
+                .iter()
+                .filter(|item| item.workspace.as_path() == workspace)
+                .count()
+                >= MAX_EXPERIENCES_PER_WORKSPACE
+        {
+            return Err(problem("review.experience_storage_limit"));
+        }
+        let id = self
+            .experiences
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0)
+            .max(self.next_experience_id)
+            .checked_add(1)
+            .ok_or_else(|| problem("review.experience_storage_limit"))?;
+        self.next_experience_id = id;
+        self.experiences.push(Experience {
+            id,
+            workspace: workspace.to_path_buf(),
+            source_comment: comment.id,
+            source_path: comment.target.path.clone(),
+            text,
+        });
+        Ok(id)
+    }
+
+    pub fn experience_id(&self, workspace: &Path, comment_id: u64) -> Option<u64> {
+        self.experiences
+            .iter()
+            .find(|item| item.workspace.as_path() == workspace && item.source_comment == comment_id)
+            .map(|item| item.id)
+    }
+
+    pub fn remove_experience(&mut self, workspace: &Path, id: u64) -> bool {
+        let before = self.experiences.len();
+        self.experiences
+            .retain(|item| item.id != id || item.workspace.as_path() != workspace);
+        before != self.experiences.len()
+    }
+
+    /// Return bounded JSON data for prompts; paths and notes stay within this workspace.
+    pub fn experience_context(&self, workspace: &Path) -> String {
+        let mut selected = Vec::new();
+        for item in self
+            .experiences
+            .iter()
+            .rev()
+            .filter(|item| item.workspace.as_path() == workspace)
+        {
+            let candidate = serde_json::json!({
+                "source_comment": item.source_comment,
+                "path": item.source_path,
+                "lesson": item.text,
+            });
+            selected.push(candidate);
+            let encoded = serde_json::to_string_pretty(&selected).unwrap_or_default();
+            if encoded.len() > MAX_EXPERIENCE_CONTEXT_BYTES {
+                selected.pop();
+                break;
+            }
+        }
+        if selected.is_empty() {
+            return String::new();
+        }
+        selected.reverse();
+        serde_json::to_string_pretty(&selected).unwrap_or_default()
+    }
+
     pub fn add(&mut self, target: Target, anchor: Anchor, text: &str) -> Result<u64, String> {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_COMMENT_BYTES {
@@ -405,5 +517,42 @@ mod tests {
         assert_eq!(reviews.comments.len(), 1);
         reviews.comments.clear();
         assert!(reviews.add(target(), a, "second").unwrap() > first);
+    }
+
+    #[test]
+    fn experiences_require_resolved_notes_are_workspace_scoped_and_survive_reload() {
+        let mut reviews = Reviews::default();
+        let id = reviews
+            .add(
+                target(),
+                Anchor::capture(PATCH, Side::Modified, 11, 12).unwrap(),
+                "验证空输入后再保存经验",
+            )
+            .unwrap();
+        let workspace = target().workspace;
+        assert!(reviews.save_experience(&workspace, id).is_err());
+
+        reviews.comments[0].status = Status::Resolved;
+        let experience = reviews.save_experience(&workspace, id).unwrap();
+        assert_eq!(reviews.save_experience(&workspace, id).unwrap(), experience);
+        let context = reviews.experience_context(&workspace);
+        assert!(context.contains("验证空输入后再保存经验"));
+        assert!(context.contains("a.rs"));
+
+        let other = PathBuf::from("C:/other");
+        assert!(reviews.experience_context(&other).is_empty());
+        assert_eq!(reviews.experience_id(&other, id), None);
+
+        let encoded = serde_json::to_string(&reviews).unwrap();
+        let mut restored: Reviews = serde_json::from_str(&encoded).unwrap();
+        assert!(
+            restored
+                .experience_context(&workspace)
+                .contains("验证空输入后再保存经验")
+        );
+        assert!(restored.remove_experience(&workspace, experience));
+        assert!(restored.experience_context(&workspace).is_empty());
+        let next = restored.save_experience(&workspace, id).unwrap();
+        assert!(next > experience);
     }
 }
