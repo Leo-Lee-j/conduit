@@ -323,3 +323,113 @@ fn combobox_keyboard_and_catalog_replacement_keep_host_selection(cx: &mut TestAp
     assert!(cx.debug_bounds("test-option-alpha").is_none());
     cx.update(|_, cx| assert_eq!(app.read(cx).commits.len(), 1));
 }
+
+struct LayoutHarness {
+    custom: bool,
+}
+
+impl Render for LayoutHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let custom = self.custom;
+        div().p_4().child(
+            ChoicePicker::new("layout-picker")
+                .debug_selector(|| "layout-picker".into())
+                .label("Provider default")
+                .menu_width(px(240.))
+                .choices(move |mut list, _, _| {
+                    for index in 0..24 {
+                        let title = format!("Model {index}");
+                        let description = if index == 0 {
+                            String::new()
+                        } else {
+                            "上下文 272K · A long description that must stay on one line".into()
+                        };
+                        let mut item = ChoiceItem::new(title.clone())
+                            .checked(index == 0)
+                            .description(description.clone())
+                            .selector(format!("layout-option-{index}"));
+                        if custom {
+                            item = item.render(move |_, _| {
+                                gpui_kit::component::h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(div().flex_shrink_0().child("◎"))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(div().truncate().child(title.clone()))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(super::ui_text_size(11.))
+                                                    .child(description.clone()),
+                                            ),
+                                    )
+                                    .into_any_element()
+                            });
+                        }
+                        list = list.item(item);
+                    }
+                    list
+                }),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn combobox_mixed_rows_keep_equal_heights_through_search_scroll_and_font_scaling(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{ScrollDelta, ScrollWheelEvent, point, size};
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|_| LayoutHarness { custom: false });
+        Root::new(host, window, cx)
+    });
+    cx.simulate_resize(size(px(600.), px(500.)));
+    for font_size in [14., 20.] {
+        cx.update(|window, cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(font_size));
+            window.set_rem_size(px(font_size));
+        });
+        draw(cx);
+        click(cx, "layout-picker");
+        let first = cx.debug_bounds("layout-option-0").unwrap();
+        let second = cx.debug_bounds("layout-option-1").unwrap();
+        let third = cx.debug_bounds("layout-option-2").unwrap();
+        assert_eq!(first.size.height, second.size.height);
+        assert!(first.bottom() <= second.top());
+        assert!(second.bottom() <= third.top());
+        assert!(second.size.height >= px(36. * font_size / super::DEFAULT_UI_FONT_SIZE));
+        cx.simulate_event(ScrollWheelEvent {
+            position: second.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-1500.))),
+            ..Default::default()
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("layout-option-23").is_some());
+        cx.simulate_input("Model 1");
+        draw(cx);
+        assert!(cx.debug_bounds("layout-option-0").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn combobox_custom_model_rows_reserve_space_after_single_line_default(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|_| LayoutHarness { custom: true });
+        Root::new(host, window, cx)
+    });
+    draw(cx);
+    click(cx, "layout-picker");
+    let first = cx.debug_bounds("layout-option-0").unwrap();
+    let second = cx.debug_bounds("layout-option-1").unwrap();
+    let third = cx.debug_bounds("layout-option-2").unwrap();
+    assert_eq!(first.size.height, second.size.height);
+    assert!(first.bottom() <= second.top());
+    assert!(second.bottom() <= third.top());
+}

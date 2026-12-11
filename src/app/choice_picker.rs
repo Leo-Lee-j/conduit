@@ -15,6 +15,7 @@ pub(super) struct ChoiceItem {
     description: SharedString,
     checked: bool,
     disabled: bool,
+    two_line: bool,
     selector: Option<SharedString>,
     render: Option<ItemRenderer>,
     on_select: Option<SelectHandler>,
@@ -29,6 +30,7 @@ impl ChoiceItem {
             description: "".into(),
             checked: false,
             disabled: false,
+            two_line: false,
             selector: None,
             render: None,
             on_select: None,
@@ -73,6 +75,7 @@ impl ChoiceItem {
             && self.label == other.label
             && self.description == other.description
             && self.disabled == other.disabled
+            && self.two_line == other.two_line
             && self.selector == other.selector
     }
 }
@@ -104,7 +107,7 @@ impl SearchableListItem for ChoiceItem {
                 .when(!self.description.is_empty(), |row| {
                     row.child(
                         div()
-                            .whitespace_normal()
+                            .truncate()
                             .text_size(ui_text_size(11.))
                             .text_color(rgb(palette().muted))
                             .child(self.description.clone()),
@@ -113,8 +116,20 @@ impl SearchableListItem for ChoiceItem {
                 .into_any_element()
         };
         div()
+            .id(SharedString::from(format!("choice-content-{}", self.key)))
+            .flex()
+            .items_center()
             .w_full()
             .min_w_0()
+            // The virtual list measures its first row. Every option, including
+            // a one-line default, must reserve the same content height.
+            .h(ui_text_size(if self.two_line { 36. } else { 20. }))
+            .line_height(relative(1.25))
+            .overflow_hidden()
+            .when(!self.description.is_empty(), |row| {
+                let text: SharedString = format!("{}\n{}", self.label, self.description).into();
+                row.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
             .when_some(self.selector.clone(), |row, selector| {
                 row.debug_selector(move || selector.to_string())
             })
@@ -292,7 +307,11 @@ impl RenderOnce for ChoicePicker {
             Length::Auto => width.max(pixels(200.)).into(),
             width => width,
         };
-        let items = (self.choices)(ChoiceList::default(), window, cx).0;
+        let mut items = (self.choices)(ChoiceList::default(), window, cx).0;
+        let two_line = items.iter().any(|item| !item.description.is_empty());
+        for item in &mut items {
+            item.two_line = two_line;
+        }
         let selected = items
             .iter()
             .find(|item| item.checked)

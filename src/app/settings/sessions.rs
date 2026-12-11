@@ -174,6 +174,7 @@ impl ConduitApp {
             let view = permission_view.clone();
             settings_choice("default-session-permission")
                 .w(ui_text_size(224.))
+                .menu_width(ui_text_size(280.))
                 .label(permission.label())
                 .disabled(disabled)
                 .choices(move |mut menu, _, _| {
@@ -189,7 +190,6 @@ impl ConduitApp {
                                 .description(option.description())
                                 .render(move |_, _| {
                                     Self::permission_option_content(option, false)
-                                        .w(px(220.))
                                         .into_any_element()
                                 })
                                 .on_select(move |_, cx| {

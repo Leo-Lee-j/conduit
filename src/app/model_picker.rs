@@ -975,6 +975,7 @@ impl ConduitApp {
                     )
                     .child(
                         div()
+                            .truncate()
                             .text_size(ui_text_size(11.))
                             .text_color(rgb(palette().muted))
                             .child(description),
@@ -1540,12 +1541,14 @@ impl ConduitApp {
                             .description(note)
                             .render(move |_, _| {
                                 h_flex()
+                                    .w_full()
                                     .gap_2()
                                     .items_center()
                                     .min_w_0()
                                     .child(model_mark(provider, mark_id.as_deref()))
                                     .child(
                                         v_flex()
+                                            .flex_1()
                                             .min_w_0()
                                             .child(div().truncate().child(row_title.clone()))
                                             .when(!row_note.is_empty(), |row| {
