@@ -633,6 +633,7 @@ impl ConduitApp {
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label(),
                     "model_services": engine.descriptor().capabilities.model_services}))}),
             ),
+            Read::Catalog => self.remote_catalog(host),
             Read::Settings => {
                 let settings = remote::settings::Settings {
                     language: self.store.ui.language.as_str().to_owned(),
@@ -1033,6 +1034,58 @@ impl ConduitApp {
                     .then(|| provider.api_key_env.clone()),
             },
         })
+    }
+
+    fn remote_catalog(&self, host: &Host) -> Reply {
+        use std::collections::HashSet;
+        use std::hash::{Hash, Hasher};
+        let engines = Provider::ALL
+            .into_iter()
+            .map(|engine| {
+                let descriptor = engine.descriptor();
+                let mut models = Vec::new();
+                let mut ids = HashSet::new();
+                for model in self.managed_native_models(engine, false) {
+                    if ids.insert(model.id.clone()) {
+                        models.push(json!({"id": model.id, "label": model.label, "efforts": []}));
+                    }
+                }
+                let provider_ids = self
+                    .store
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.engine == engine)
+                    .map(|provider| provider.id.clone())
+                    .collect::<Vec<_>>();
+                if descriptor.capabilities.model_services {
+                    for provider in self
+                        .store
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.engine == engine)
+                    {
+                        for model in provider.catalog() {
+                            if ids.insert(model.id.clone()) {
+                                models.push(
+                                    json!({"id": model.id, "label": model.label, "efforts": []}),
+                                );
+                            }
+                        }
+                    }
+                }
+                json!({"id": descriptor.id, "label": descriptor.label, "enabled": true,
+                    "model_services": descriptor.capabilities.model_services,
+                    "permissions": ["read_only", "workspace_write", "full_access"],
+                    "models": models, "provider_ids": provider_ids, "question_kinds": []})
+            })
+            .collect::<Vec<_>>();
+        let mut hash = std::hash::DefaultHasher::new();
+        serde_json::to_string(&engines)
+            .map_err(|_| Fault::unavailable())?
+            .hash(&mut hash);
+        Ok(
+            json!({"version": format!("\"{}-catalog-{:x}\"", host.epoch(), hash.finish()), "engines": engines}),
+        )
     }
 
     fn remote_set_session_defaults(

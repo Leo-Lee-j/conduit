@@ -31,6 +31,34 @@ fn provider_routes_require_configure_even_when_device_has_control() {
 }
 
 #[test]
+fn catalog_is_readable_without_configuration_permission() {
+    let fixture = Fixture::new();
+    let (cookie, _) = fixture.pair();
+    let agent = fixture.agent.clone();
+    let url = fixture.api("/catalog");
+    let reader = std::thread::spawn(move || {
+        let mut response = agent.get(&url).header("Cookie", cookie).call().unwrap();
+        let status = response.status();
+        let body = response.body_mut().read_json::<Value>().unwrap();
+        (status, body)
+    });
+    let Request::Read {
+        query: Read::Catalog,
+        reply,
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("catalog read expected");
+    };
+    reply
+        .send(Ok(json!({"version":"\"catalog\"","engines":[]})))
+        .unwrap();
+    let (status, body) = reader.join().unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body["version"], "\"catalog\"");
+}
+
+#[test]
 fn provider_list_uses_bounded_desktop_projection() {
     let fixture = Fixture::new();
     let (cookie, _, _) = configure(&fixture);

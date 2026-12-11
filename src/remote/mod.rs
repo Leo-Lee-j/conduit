@@ -101,6 +101,7 @@ pub(crate) type Reply = Result<Value, Fault>;
 
 pub(crate) enum Read {
     System,
+    Catalog,
     Settings,
     SessionDefaults(crate::domain::Provider),
     Providers {

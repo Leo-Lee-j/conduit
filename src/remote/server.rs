@@ -531,6 +531,7 @@ fn router(host: Host) -> Router {
         .route("/auth/session", get(auth_session))
         .route("/auth/logout", post(logout))
         .route("/system", get(system))
+        .route("/catalog", get(catalog))
         .route("/settings", get(settings).patch(patch_settings))
         .route(
             "/settings/defaults/{engine}",
@@ -946,6 +947,9 @@ struct Page {
 
 async fn system(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
     read(host, headers, Read::System).await
+}
+async fn catalog(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
+    read(host, headers, Read::Catalog).await
 }
 async fn workspaces(
     State(host): State<Host>,
