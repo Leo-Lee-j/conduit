@@ -133,7 +133,7 @@ fn assert_layout(cx: &mut VisualTestContext, compact: bool) {
         "the actual category control must match the current layout"
     );
     assert_eq!(cx.debug_bounds("settings-nav-3").is_some(), !compact);
-    assert!(cx.debug_bounds("settings-nav-8").is_none());
+    assert_eq!(cx.debug_bounds("settings-nav-8").is_some(), !compact);
 }
 
 fn resize(cx: &mut VisualTestContext, compact: bool) {

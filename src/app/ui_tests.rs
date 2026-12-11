@@ -445,27 +445,8 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
             ("settings-engine-3", Provider::Qoder),
             ("settings-engine-4", Provider::Gemini),
             ("settings-engine-2", Provider::OpenCode),
-            ("connection-manage-services", Provider::OpenCode),
-            ("settings-engine-0", Provider::Claude),
         ] {
             super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
-            let bounds = cx.debug_bounds(selector).expect(selector);
-            if selector == "connection-manage-services" {
-                let viewport = cx.debug_bounds("settings-workspace-body").unwrap();
-                if bounds.top() < viewport.top() || bounds.bottom() > viewport.bottom() {
-                    cx.simulate_event(ScrollWheelEvent {
-                        position: viewport.center(),
-                        delta: ScrollDelta::Pixels(point(
-                            px(0.),
-                            viewport.center().y - bounds.center().y,
-                        )),
-                        ..Default::default()
-                    });
-                    cx.update(|window, cx| {
-                        let _ = window.draw(cx);
-                    });
-                }
-            }
             let bounds = cx.debug_bounds(selector).expect(selector);
             cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
@@ -474,8 +455,38 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
                 let _ = window.draw(cx);
             });
             cx.update(|_, cx| assert_eq!(app.read(cx).connection_settings.engine, provider));
-            if selector == "connection-manage-services" {
-                cx.update(|_, cx| assert_eq!(app.read(cx).settings_ui.page, 8));
+        }
+        if cx.debug_bounds("settings-category-selector").is_some() {
+            super::settings::redesign_tests::keyboard_category(cx, 8);
+        } else {
+            let services = cx
+                .debug_bounds("settings-nav-8")
+                .expect("services navigation");
+            cx.simulate_mouse_down(services.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(services.center(), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        for (selector, provider) in [
+            ("settings-engine-2", Provider::OpenCode),
+            ("settings-engine-0", Provider::Claude),
+        ] {
+            super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(app.connection_settings.engine, provider);
+                assert_eq!(app.settings_ui.page, 8);
+            });
+            if provider == Provider::OpenCode {
                 assert!(cx.debug_bounds("settings-add-service").is_none());
             }
         }

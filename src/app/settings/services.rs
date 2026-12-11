@@ -252,7 +252,7 @@ impl ConduitApp {
         ))
     }
 
-    fn service_default_summary(&self, engine: Provider, view: Entity<Self>) -> AnyElement {
+    fn service_default_summary(&self, engine: Provider) -> AnyElement {
         let selection = self.default_selection(engine);
         let channel = selection.channel.clone();
         let label = if channel == ModelChannel::Cli {
@@ -293,22 +293,7 @@ impl ConduitApp {
                             "settings.services.default_for_engine",
                             &[("engine", engine.label().into())],
                         ),
-                    ))
-                    .child(
-                        Button::new("services-default-catalog")
-                            .debug_selector(|| "services-default-catalog".into())
-                            .settings_control()
-                            .ghost()
-                            .label(service_text("settings.services.change_default"))
-                            .icon(FullIconName::ChevronRight)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |app, cx| {
-                                    app.select_settings_page(3, window, cx);
-                                    app.settings_ui.focus.focus(window, cx);
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    )),
             )
             .child(
                 h_flex()
@@ -394,7 +379,7 @@ impl ConduitApp {
                 v_flex()
                     .gap_3()
                     .w_full()
-                    .child(app.service_default_summary(engine, view.clone()))
+                    .child(app.service_default_summary(engine))
                     .child(app.service_table(engine, width, view.clone()))
             })
             .keywords(keywords),

@@ -62,7 +62,8 @@ fn settings_workspace_native_snapshots() {
                 (3, "engines"), (8, "services"), (10, "sessions"),
                 (6, "git"), (4, "skills"), (9, "mcp"), (11, "plugins"), (7, "maintenance"),
                 (3, "engines-detail"), (8, "services-detail"), (1, "appearance-preview"), (1, "appearance-no-preview"),
-                (3, "engines-advanced"), (10, "sessions-naming"), (6, "git-generation"),
+                (3, "engines-advanced"), (3, "engines-maintenance"), (11, "plugins-run-configs"), (11, "plugins-pet"),
+                (10, "sessions-naming"), (6, "git-generation"),
                 (8, "service-editor"), (8, "service-new"), (9, "mcp-editor"), (4, "skill-editor")];
             let pages = pages.into_iter().filter(|(_, label)| {
                 requested_pages.as_ref().is_none_or(|requested| {
@@ -98,6 +99,9 @@ fn settings_workspace_native_snapshots() {
                             app.connection_settings.service_selection = Some((crate::domain::Provider::Claude, crate::providers::ModelChannel::Provider("visual-local".into())));
                             app.settings_ui.page = page;
                             if label == "engines-detail" || label == "engines-advanced" { app.settings_ui.group = Some(0); }
+                            if label == "engines-maintenance" { app.settings_ui.group = Some(2); }
+                            if label == "plugins-run-configs" { app.settings_ui.group = Some(0); }
+                            if label == "plugins-pet" { app.settings_ui.group = Some(1); }
                             app.settings_ui.naming_expanded = label == "sessions-naming";
                             app.settings_ui.git_expanded = label == "git-generation";
                             if label == "sessions-naming" { app.settings_ui.group = Some(3); }
@@ -1441,7 +1445,10 @@ fn settings_service_actions_keep_history_and_revalidate_routes(cx: &mut TestAppC
         })
     });
     draw(cx);
-    let control = cx.debug_bounds("connections-back").unwrap().center();
+    let control = cx
+        .debug_bounds("settings-breadcrumb-parent")
+        .unwrap()
+        .center();
     cx.simulate_mouse_down(control, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(control, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -1865,7 +1872,10 @@ fn settings_change_defaults_opens_new_session_controls(cx: &mut TestAppContext) 
     let (app, cx) = fixture(cx);
     cx.update(|window, cx| app.update(cx, |app, cx| app.select_settings_page(8, window, cx)));
     draw(cx);
-    let button = cx.debug_bounds("connections-back").unwrap().center();
+    let button = cx
+        .debug_bounds("settings-breadcrumb-parent")
+        .unwrap()
+        .center();
     cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
     draw(cx);

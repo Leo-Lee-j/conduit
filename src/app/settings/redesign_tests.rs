@@ -148,8 +148,8 @@ fn business_state(app: &Entity<ConduitApp>, cx: &mut VisualTestContext) -> Value
     })
 }
 
-/// Exercise real tab traversal, Button activation and the native popup's arrow
-/// navigation. No SelectState entity or menu-item ordering is assumed.
+/// Exercise real tab traversal, Button activation and native popup search.
+/// Search highlights the first match, which is the matching parent category.
 pub(in crate::app) fn keyboard_category(cx: &mut VisualTestContext, page: usize) {
     assert!(cx.debug_bounds("settings-category-selector").is_some());
     let mut focused = false;
@@ -185,12 +185,49 @@ pub(in crate::app) fn keyboard_category(cx: &mut VisualTestContext, page: usize)
     let title = conduit::i18n::source(navigation::PAGES[page].1);
     cx.simulate_input(title);
     draw(cx);
-    cx.simulate_keystrokes("down enter");
+    cx.simulate_keystrokes("enter");
     draw(cx);
     assert_eq!(
         control(cx, "settings-category-selector").expanded(),
         Some(false)
     );
+}
+
+#[gpui_kit::test]
+fn settings_tree_children_and_breadcrumbs_preserve_business_state(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    select_page(&app, cx, 3);
+    let before = business_state(&app, cx);
+    assert!(cx.debug_bounds("settings-nav-8").is_some());
+    click(cx, "settings-nav-expand-3");
+    assert!(cx.debug_bounds("settings-nav-8").is_none());
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.page), 3);
+    click(cx, "settings-nav-expand-3");
+    click(cx, "settings-nav-3-2");
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), Some(2));
+    assert!(cx.debug_bounds("engine-detail-heading").is_some());
+    assert!(cx.debug_bounds("settings-breadcrumbs").is_some());
+    assert!(cx.debug_bounds("settings-show-full-page").is_none());
+    click(cx, "settings-breadcrumb-parent");
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), None);
+    assert!(cx.debug_bounds("engine-detail-heading").is_none());
+    assert_eq!(business_state(&app, cx), before);
+
+    // Start this branch with the CLI subtree folded so the child is visible.
+    click(cx, "settings-nav-expand-3");
+    select_page(&app, cx, 11);
+    click(cx, "settings-nav-11-0");
+    assert!(cx.debug_bounds("run-configs-settings-card").is_some());
+    assert!(cx.debug_bounds("programmer-encourager-settings").is_none());
+    assert!(control(cx, "run-configs-plugin-toggle").visible());
+    assert_eq!(
+        control(cx, "run-configs-plugin-toggle").disabled(),
+        Some(true)
+    );
+    click(cx, "settings-breadcrumb-parent");
+    assert!(cx.debug_bounds("run-configs-settings-card").is_none());
+    assert_eq!(business_state(&app, cx), before);
 }
 
 fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
@@ -326,7 +363,7 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
     click(cx, "settings-nav-3");
     let engine = app.read_with(cx, |app, _| app.connection_settings.engine);
     assert!(control(cx, ("default-channel", engine as usize)).visible());
-    assert!(cx.debug_bounds("settings-nav-8").is_none());
+    assert!(cx.debug_bounds("settings-nav-8").is_some());
     assert!(!app.read_with(cx, |app, _| app.connection_settings.advanced));
 
     assert!(cx.debug_bounds("engine-detail-heading").is_none());
@@ -337,7 +374,7 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
     cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 1));
     assert!(control(cx, ("default-channel", engine as usize)).visible());
 
-    click(cx, "connection-manage-services");
+    click(cx, "settings-nav-8");
     app.read_with(cx, |app, _| {
         assert_eq!((app.settings_ui.page, app.settings_ui.group), (8, None));
         assert_eq!(
@@ -350,7 +387,7 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
     });
     assert!(cx.debug_bounds("service-default-summary").is_none());
     assert!(cx.debug_bounds("service-workbench").is_some());
-    click(cx, "connections-back");
+    click(cx, "settings-breadcrumb-parent");
     app.read_with(cx, |app, _| {
         assert_eq!((app.settings_ui.page, app.settings_ui.group), (3, None));
         assert_eq!(app.connection_settings.engine, engine);
@@ -383,7 +420,7 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
     let before = business_state(&app, cx);
     // Numeric identities and visible-category mapping are separate contracts.
     // Button selection styling is not a pixel/snapshot expectation.
-    for index in 0..12 {
+    for index in 0..=12 {
         let route = navigation::SettingsRoute::from_index(index).unwrap();
         assert_eq!(route.index(), index);
         assert_eq!(
@@ -395,7 +432,7 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
             }
         );
     }
-    assert!(navigation::SettingsRoute::from_index(12).is_none());
+    assert!(navigation::SettingsRoute::from_index(13).is_none());
     select_page(&app, cx, 5);
     assert!(
         cx.debug_bounds("settings-nav-5").is_none(),
@@ -766,14 +803,14 @@ fn settings_usage_preferences_reveal_secondary_tasks_and_save_visible_switches(
     }));
 
     let before = business_state(&app, cx);
-    click(cx, "preferences-naming-heading");
-    assert!(app.read_with(cx, |app, _| app.settings_ui.preferences_expanded[0]));
+    click(cx, "settings-nav-10-3");
     assert!(control(cx, "preferences-auto-rename").visible());
     assert_eq!(
         control(cx, "preferences-auto-rename").disabled(),
         Some(true)
     );
     assert_eq!(business_state(&app, cx), before);
+    click(cx, "settings-breadcrumb-parent");
 
     let was_visible = app.read_with(cx, |app, _| app.store.ui.show_tool_calls);
     cx.update(|_, cx| {

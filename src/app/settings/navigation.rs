@@ -24,7 +24,8 @@ pub(in crate::app) struct SettingsUi {
     pub review_experience_edit: Option<(u64, Entity<TextareaState>)>,
     pub review_experience_error: Option<String>,
     pub naming_expanded: bool,
-    pub preferences_expanded: [bool; 3],
+    pub navigation_expanded: std::collections::HashMap<usize, bool>,
+    pub navigation_glyphs: [crate::app::glyph_swap::GlyphSwap<bool>; 13],
     pub git_expanded: bool,
     pub prompt_expanded: bool,
 }
@@ -83,23 +84,6 @@ impl SettingsRoute {
 
     fn extensions(self) -> bool {
         matches!(self, Self::Skills | Self::Mcp)
-    }
-
-    pub(super) fn description(self) -> &'static str {
-        conduit::i18n::text_static(match self {
-            Self::General => "settings.workspace.general_description",
-            Self::Appearance => "settings.workspace.appearance_description",
-            Self::Shortcuts => "settings.workspace.shortcuts_description",
-            Self::Engines => "settings.workspace.engines_description",
-            Self::Services => "settings.workspace.services_description",
-            Self::Sessions | Self::AutomaticNaming => "settings.workspace.sessions_description",
-            Self::Git => "settings.workspace.git_description",
-            Self::Skills => "settings.workspace.skills_description",
-            Self::Mcp => "settings.workspace.mcp_description",
-            Self::Plugins => "settings.workspace.plugins_description",
-            Self::ReviewExperiences => "settings.workspace.review_experiences_description",
-            Self::Maintenance => "settings.workspace.maintenance_description",
-        })
     }
 }
 
@@ -161,6 +145,36 @@ pub(super) const PAGES: [(&str, &str, &str); 13] = [
 
 const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 10, 6, 12, 4, 9, 11, 7];
 
+// Parent, retained page identity, focused group, translated label. Sidebar,
+// compact selector and breadcrumbs share these destinations.
+const CHILDREN: &[(usize, usize, Option<usize>, &str)] = &[
+    (0, 0, Some(0), "settings.general.workbench_layout"),
+    (0, 0, Some(1), "language.section"),
+    (0, 0, Some(2), "settings.general.workspace_behavior"),
+    #[cfg(feature = "remote")]
+    (0, 0, Some(3), "settings.general.remote_control"),
+    (1, 1, Some(0), "settings.appearance.theme"),
+    (1, 1, Some(1), "settings.appearance.typography"),
+    (1, 1, Some(2), "wallpaper.title"),
+    (3, 8, None, "settings.connections.manage_title"),
+    (3, 3, Some(1), "settings.defaults.new_session_defaults"),
+    (3, 3, Some(2), "settings.connections.engine_maintenance"),
+    (10, 10, Some(1), "settings.preferences.permissions"),
+    (10, 10, Some(2), "settings.preferences.display"),
+    (10, 10, Some(3), "settings.preferences.naming"),
+    (10, 10, Some(4), "settings.sessions.empty_cleanup"),
+    (10, 10, Some(5), "settings.sessions.auto_archive"),
+    (11, 11, Some(0), "run_configs.title"),
+    (11, 11, Some(1), "encourager.title"),
+    (6, 6, Some(0), "settings.general.tag_generation"),
+    (6, 6, Some(1), "settings.general.generation_model"),
+    (6, 6, Some(2), "settings.general.commit_message_prompt"),
+    (6, 6, Some(3), "settings.general.branch_updates"),
+    (7, 7, Some(0), "settings.general.local_data"),
+    (7, 7, Some(1), "settings.general.application_updates"),
+    (7, 7, Some(2), "settings.general.diagnostics"),
+];
+
 const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
 const SETTINGS_NAV_SECTION_BOTTOM: f32 = 4.;
 const SETTINGS_NAV_ITEM_GAP: f32 = 2.;
@@ -189,15 +203,32 @@ pub(super) fn matches_search(text: &str, query: &str) -> bool {
 }
 
 impl ConduitApp {
+    fn settings_child_title(&self) -> Option<&'static str> {
+        let (page, group) = if self.settings_ui.page == 5 {
+            (10, Some(3))
+        } else {
+            (self.settings_ui.page, self.settings_ui.group)
+        };
+        CHILDREN
+            .iter()
+            .find_map(|&(_, child_page, child_group, key)| {
+                (page == child_page && (group == child_group || page == 8))
+                    .then(|| conduit::i18n::text_static(key))
+            })
+    }
+
     pub(super) fn settings_category_selector(&self, view: Entity<Self>) -> AnyElement {
         let route =
             SettingsRoute::from_index(self.settings_ui.page).unwrap_or(SettingsRoute::General);
         let (section, title, _) = PAGES[route.navigation_index()];
-        let label = format!(
+        let mut label = format!(
             "{} / {}",
             conduit::i18n::source(section),
             conduit::i18n::source(title)
         );
+        if let Some(child) = self.settings_child_title() {
+            label.push_str(&format!(" / {child}"));
+        }
         settings_choice("settings-category-selector")
             .debug_selector(|| "settings-category-selector".into())
             .accessibility_label(conduit::i18n::text_static(
@@ -210,18 +241,103 @@ impl ConduitApp {
                 for index in PAGE_ORDER {
                     let select = view.clone();
                     let (section, title, _) = PAGES[index];
-                    let label = format!(
+                    let path = format!(
                         "{} / {}",
                         conduit::i18n::source(section),
                         conduit::i18n::source(title)
                     );
-                    menu = menu.item(ChoiceItem::new(label).on_select(move |window, cx| {
+                    menu = menu.item(ChoiceItem::new(path.clone()).on_select(move |window, cx| {
                         select.update(cx, |app, cx| app.select_settings_page(index, window, cx));
                     }));
+                    for &(_, page, group, key) in CHILDREN.iter().filter(|child| child.0 == index) {
+                        let select = view.clone();
+                        menu = menu.item(
+                            ChoiceItem::new(format!(
+                                "{path} / {}",
+                                conduit::i18n::text_static(key)
+                            ))
+                            .on_select(move |window, cx| {
+                                select.update(cx, |app, cx| {
+                                    app.select_settings_page(page, window, cx);
+                                    app.settings_ui.group = group;
+                                });
+                            }),
+                        );
+                    }
                 }
                 menu
             })
             .into_any_element()
+    }
+
+    fn settings_navigation_item(
+        &self,
+        page: usize,
+        group: Option<usize>,
+        title: &'static str,
+        icon: Option<FullIconName>,
+        selected: bool,
+        view: Entity<Self>,
+    ) -> impl IntoElement {
+        let selector = group.map_or_else(
+            || format!("settings-nav-{page}"),
+            |group| format!("settings-nav-{page}-{group}"),
+        );
+        let id = if group.is_none() {
+            ElementId::from(("settings-navigation", page))
+        } else {
+            ElementId::from(SharedString::from(selector.clone()))
+        };
+        Button::new(id)
+            .debug_selector(move || selector.clone())
+            .accessibility_label(title)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(ui_text_size(SETTINGS_NAV_CONTENT_GAP))
+                    .when_some(icon, |row, icon| {
+                        row.child(
+                            Icon::new(icon)
+                                .size(ui_text_size(16.))
+                                .flex_shrink_0()
+                                .text_color(rgb(if selected {
+                                    palette().activity_running
+                                } else {
+                                    palette().muted
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .line_height(ui_text_size(18.))
+                            .child(title),
+                    ),
+            )
+            .ghost()
+            .h_auto()
+            .min_h(ui_text_size(SETTINGS_NAV_ITEM_HEIGHT))
+            .py(ui_text_size(SETTINGS_NAV_ITEM_PADDING_Y))
+            .w_full()
+            .rounded(px(6.))
+            .justify_start()
+            .text_size(ui_text_size(14.))
+            .selected(selected)
+            .when(selected, |button| {
+                button
+                    .font_semibold()
+                    .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x18))
+                    .text_color(rgb(palette().text))
+            })
+            .on_click(move |_, window, cx| {
+                view.update(cx, |app, cx| {
+                    app.select_settings_page(page, window, cx);
+                    app.settings_ui.group = group;
+                });
+            })
     }
 
     fn settings_navigation(
@@ -229,23 +345,21 @@ impl ConduitApp {
         route: SettingsRoute,
         searching: bool,
         view: Entity<Self>,
+        cx: &App,
     ) -> impl IntoElement {
-        let font_scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-        let mut navigation = v_flex()
-            .gap(px(SETTINGS_NAV_ITEM_GAP * font_scale))
-            .w_full();
-        let mut group = "";
+        let mut navigation = v_flex().gap(ui_text_size(SETTINGS_NAV_ITEM_GAP)).w_full();
+        let mut section_label = "";
         for index in PAGE_ORDER {
             let (section, title, _) = PAGES[index];
             let section = conduit::i18n::source(section);
             let title = conduit::i18n::source(title);
-            if group != section {
-                group = section;
+            if section_label != section {
+                section_label = section;
                 navigation = navigation.child(
                     div()
-                        .pt(px(SETTINGS_NAV_SECTION_TOP * font_scale))
-                        .pb(px(SETTINGS_NAV_SECTION_BOTTOM * font_scale))
-                        .px(px(12. * font_scale))
+                        .pt(ui_text_size(SETTINGS_NAV_SECTION_TOP))
+                        .pb(ui_text_size(SETTINGS_NAV_SECTION_BOTTOM))
+                        .px_3()
                         .text_size(ui_text_size(12.))
                         .line_height(ui_text_size(16.))
                         .font_medium()
@@ -253,7 +367,6 @@ impl ConduitApp {
                         .child(section),
                 );
             }
-            let select = view.clone();
             let icon = match index {
                 1 => FullIconName::Palette,
                 2 => FullIconName::Keyboard,
@@ -261,61 +374,158 @@ impl ConduitApp {
                 4 | 9 | 11 => FullIconName::Blocks,
                 6 => FullIconName::GitFork,
                 7 => FullIconName::Database,
-                8 => FullIconName::Server,
                 10 => FullIconName::MessageSquare,
                 12 => FullIconName::BookOpen,
                 _ => FullIconName::Settings,
             };
-            let selected = !searching && route.navigation_index() == index;
+            let has_children = CHILDREN.iter().any(|child| child.0 == index);
+            let active = route.navigation_index() == index;
+            let expanded = self
+                .settings_ui
+                .navigation_expanded
+                .get(&index)
+                .copied()
+                .unwrap_or(active);
+            let selected = !searching && route.index() == index && self.settings_ui.group.is_none();
+            let toggle = view.clone();
             navigation = navigation.child(
-                Button::new(("settings-navigation", index))
-                    .debug_selector(move || format!("settings-nav-{index}"))
-                    .accessibility_label(title)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(SETTINGS_NAV_CONTENT_GAP * font_scale))
-                            .child(
-                                Icon::new(icon)
-                                    .size(px(16. * font_scale))
-                                    .flex_shrink_0()
-                                    .text_color(rgb(if selected {
-                                        palette().activity_running
-                                    } else {
-                                        palette().muted
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .line_height(ui_text_size(18.))
-                                    .child(title),
-                            ),
-                    )
-                    .ghost()
-                    .h_auto()
-                    .min_h(px(SETTINGS_NAV_ITEM_HEIGHT * font_scale))
-                    .py(px(SETTINGS_NAV_ITEM_PADDING_Y * font_scale))
+                h_flex()
                     .w_full()
-                    .rounded(px(6.))
-                    .justify_start()
-                    .text_size(ui_text_size(14.))
-                    .selected(selected)
-                    .when(selected, |button| {
-                        button
-                            .font_semibold()
-                            .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x18))
-                            .text_color(rgb(palette().text))
-                    })
-                    .on_click(move |_, window, cx| {
-                        select.update(cx, |app, cx| app.select_settings_page(index, window, cx));
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.settings_navigation_item(
+                                index,
+                                None,
+                                title,
+                                Some(icon),
+                                selected,
+                                view.clone(),
+                            )),
+                    )
+                    .when(has_children, |row| {
+                        row.child(
+                            Button::new(("settings-nav-expand", index))
+                                .debug_selector(move || format!("settings-nav-expand-{index}"))
+                                .small()
+                                .ghost()
+                                .compact()
+                                .child(self.settings_ui.navigation_glyphs[index].render(
+                                    "settings-navigation-chevron",
+                                    expanded,
+                                    14. * self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE,
+                                    cx,
+                                    |expanded, scale, offset, opacity| {
+                                        div()
+                                            .absolute()
+                                            .size_full()
+                                            .left_0()
+                                            .top(px(offset))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .opacity(opacity)
+                                            .child(
+                                                Icon::new(if expanded {
+                                                    FullIconName::ChevronDown
+                                                } else {
+                                                    FullIconName::ChevronRight
+                                                })
+                                                .size(ui_text_size(14. * scale)),
+                                            )
+                                            .into_any_element()
+                                    },
+                                ))
+                                .accessibility_label(title)
+                                .tooltip(title)
+                                .on_click(move |_, _, cx| {
+                                    toggle.update(cx, |app, cx| {
+                                        app.settings_ui
+                                            .navigation_expanded
+                                            .insert(index, !expanded);
+                                        cx.notify();
+                                    })
+                                }),
+                        )
                     }),
             );
+            if expanded {
+                for &(_, page, group, key) in CHILDREN.iter().filter(|child| child.0 == index) {
+                    let selected = !searching
+                        && ((route.index() == page
+                            && (self.settings_ui.group == group || page == 8))
+                            || (route == SettingsRoute::AutomaticNaming
+                                && page == 10
+                                && group == Some(3)));
+                    navigation = navigation.child(div().w_full().pl(ui_text_size(26.)).child(
+                        self.settings_navigation_item(
+                            page,
+                            group,
+                            conduit::i18n::text_static(key),
+                            None,
+                            selected,
+                            view.clone(),
+                        ),
+                    ));
+                }
+            }
         }
         navigation
+    }
+
+    pub(super) fn settings_breadcrumbs(&self, searching: bool, view: Entity<Self>) -> AnyElement {
+        let route =
+            SettingsRoute::from_index(self.settings_ui.page).unwrap_or(SettingsRoute::General);
+        let parent = route.navigation_index();
+        let (section, title, _) = PAGES[parent];
+        let child = self.settings_child_title();
+        let focused = child.is_some();
+        h_flex()
+            .id("settings-breadcrumbs")
+            .debug_selector(|| "settings-breadcrumbs".into())
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1()
+            .text_size(ui_text_size(14.))
+            .child(
+                div()
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::source(section)),
+            )
+            .child(
+                Icon::new(FullIconName::ChevronRight)
+                    .small()
+                    .text_color(rgb(palette().muted)),
+            )
+            .child(
+                Button::new("settings-breadcrumb-parent")
+                    .debug_selector(|| "settings-breadcrumb-parent".into())
+                    .small()
+                    .compact()
+                    .ghost()
+                    .label(conduit::i18n::source(title))
+                    .on_click(move |_, window, cx| {
+                        view.update(cx, |app, cx| {
+                            app.select_settings_page(parent, window, cx);
+                        })
+                    }),
+            )
+            .when(focused || searching, |row| {
+                row.child(
+                    Icon::new(FullIconName::ChevronRight)
+                        .small()
+                        .text_color(rgb(palette().muted)),
+                )
+                .child(div().font_medium().child(if searching {
+                    conduit::i18n::text_static("settings.workspace.search_results")
+                } else {
+                    child.unwrap_or(conduit::i18n::source(title))
+                }))
+            })
+            .into_any_element()
     }
 
     pub(super) fn settings_body(
@@ -329,8 +539,7 @@ impl ConduitApp {
         let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
         let disabled = !self.writable || self.closing;
         let compact = navigation_width == 0.;
-        let content_width =
-            (available_width - navigation_width).clamp(0., SETTINGS_CONTENT_MAX_WIDTH);
+        let content_width = (available_width - navigation_width).max(0.);
         let route =
             SettingsRoute::from_index(self.settings_ui.page).unwrap_or(SettingsRoute::General);
         let query = self.settings_ui.search.read(cx).value();
@@ -377,24 +586,6 @@ impl ConduitApp {
                         ),
                         page.into_page(self.settings_ui.group, view.clone()),
                     );
-                    let controls = if matches!(
-                        route,
-                        SettingsRoute::General
-                            | SettingsRoute::Git
-                            | SettingsRoute::Maintenance
-                            | SettingsRoute::AutomaticNaming
-                            | SettingsRoute::Sessions
-                    ) {
-                        div()
-                            .w_full()
-                            .h_full()
-                            .min_h_0()
-                            .max_w(ui_text_size(760.))
-                            .child(controls)
-                            .into_any_element()
-                    } else {
-                        controls.into_any_element()
-                    };
                     let content = SettingsContent::new(controls);
                     if route == SettingsRoute::Sessions && self.settings_ui.group == Some(0) {
                         content.with_toolbar(management_toolbar(
@@ -438,7 +629,12 @@ impl ConduitApp {
                                 .px(px(8. * scale))
                                 .pb(px(12. * scale))
                                 .overflow_y_scroll()
-                                .child(self.settings_navigation(route, searching, view.clone())),
+                                .child(self.settings_navigation(
+                                    route,
+                                    searching,
+                                    view.clone(),
+                                    cx,
+                                )),
                         )
                         .child(
                             div()
@@ -465,6 +661,9 @@ impl ConduitApp {
         if self.settings_ui.page != index {
             self.extensions_ui.cancel_mcp_detection();
         }
+        self.settings_ui
+            .navigation_expanded
+            .insert(route.navigation_index(), true);
         self.settings_ui.page = route.index();
         self.settings_ui.group = None;
         self.settings_ui.appearance_group = None;

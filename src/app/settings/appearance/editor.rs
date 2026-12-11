@@ -404,7 +404,6 @@ impl ConduitApp {
     ) {
         self.settings_ui.appearance_modified_only = false;
         self.settings_ui.appearance_group = None;
-        self.settings_ui.group = None;
         self.settings_ui
             .appearance_filter
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -413,7 +412,6 @@ impl ConduitApp {
 
     fn appearance_toolbar(&self, filtered: bool, view: Entity<Self>) -> AnyElement {
         let modified = view.clone();
-        let groups = view.clone();
         let preview = view.clone();
         let clear = view;
         h_flex()
@@ -424,35 +422,6 @@ impl ConduitApp {
             .px(settings_content_inset())
             .py_2()
             .gap_2()
-            .child(
-                settings_choice("appearance-group-filter")
-                    .ghost()
-                    .label(self.settings_ui.appearance_group.map_or(
-                        conduit::i18n::text_static("settings.appearance.all_groups"),
-                        AppearanceGroup::label,
-                    ))
-                    .choices(move |mut menu, _, _| {
-                        for group in
-                            std::iter::once(None).chain(AppearanceGroup::ALL.into_iter().map(Some))
-                        {
-                            let view = groups.clone();
-                            menu = menu.item(
-                                ChoiceItem::new(group.map_or(
-                                    conduit::i18n::text_static("settings.appearance.all_groups"),
-                                    AppearanceGroup::label,
-                                ))
-                                .on_select(move |_, cx| {
-                                    view.update(cx, |app, cx| {
-                                        app.settings_ui.appearance_group = group;
-                                        app.settings_ui.group = None;
-                                        cx.notify();
-                                    })
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            )
             .child(
                 Button::new("appearance-modified-only")
                     .debug_selector(|| "appearance-modified-only".into())
@@ -474,20 +443,23 @@ impl ConduitApp {
                         })
                     }),
             )
-            .when(self.settings_ui.group.is_some() || filtered, |bar| {
-                bar.child(
-                    Button::new("settings-show-full-page")
-                        .debug_selector(|| "settings-show-full-page".into())
-                        .settings_control()
-                        .ghost()
-                        .label(conduit::i18n::text_static(
-                            "settings.connections.view_full_page",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            clear.update(cx, |app, cx| app.clear_appearance_filters(window, cx))
-                        }),
-                )
-            })
+            .when(
+                self.settings_ui.appearance_modified_only || filtered,
+                |bar| {
+                    bar.child(
+                        Button::new("appearance-clear-filter")
+                            .debug_selector(|| "appearance-clear-filter".into())
+                            .settings_control()
+                            .ghost()
+                            .label(conduit::i18n::text_static(
+                                "settings.appearance.clear_filters",
+                            ))
+                            .on_click(move |_, window, cx| {
+                                clear.update(cx, |app, cx| app.clear_appearance_filters(window, cx))
+                            }),
+                    )
+                },
+            )
             .child(div().flex_1())
             .child(
                 Button::new("appearance-toggle-preview")

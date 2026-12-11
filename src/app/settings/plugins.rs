@@ -380,22 +380,23 @@ impl ConduitApp {
                     .children(state.errors.iter().map(|error| caption(error.clone()))),
             );
         }
-        content
-            .child(self.settings_run_configs(view.clone()))
-            .child(self.settings_encourager_content(view))
-            .into_any_element()
+        content.into_any_element()
     }
 
     fn settings_run_configs(&self, view: Entity<Self>) -> AnyElement {
         let title = conduit::i18n::text_static("run_configs.title");
         h_flex()
+            .id("run-configs-settings-card")
+            .debug_selector(|| "run-configs-settings-card".into())
+            .w_full()
+            .refine_style(&settings_group_style())
             .gap_2()
-            .py_2()
             .items_center()
             .child(Icon::new(FullIconName::Play).small())
             .child(div().flex_1().font_medium().child(title))
             .child(
                 Switch::new("run-configs-plugin-toggle")
+                    .small()
                     .checked(self.store.ui.run_configs_enabled)
                     .accessibility_label(title)
                     .disabled(!self.writable || self.closing)
@@ -564,9 +565,14 @@ impl ConduitApp {
             .id("programmer-encourager-settings")
             .debug_selector(|| "programmer-encourager-settings".into())
             .w_full()
+            .refine_style(&settings_group_style())
             .gap_2()
             .child(
                 h_flex()
+                    .w_full()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(settings_group_border())
                     .gap_2()
                     .child(Icon::new(FullIconName::Cat).small())
                     .child(
@@ -579,7 +585,6 @@ impl ConduitApp {
             .child(
                 v_flex()
                     .w_full()
-                    .refine_style(&settings_group_style())
                     .px_0()
                     .py_2()
                     .gap_1()

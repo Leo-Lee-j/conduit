@@ -56,36 +56,7 @@ impl ConduitApp {
         let scale = self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
         let narrow = available_width < 540. * scale;
         let mut actions = h_flex().gap_2().flex_wrap();
-        if self.settings_ui.group.is_some() {
-            let full = view.clone();
-            actions = actions.child(
-                Button::new("connections-show-full-page")
-                    .debug_selector(|| "settings-show-full-page".into())
-                    .settings_control()
-                    .ghost()
-                    .label(conduit::i18n::text_static(
-                        "settings.connections.view_full_page",
-                    ))
-                    .on_click(move |_, window, cx| {
-                        full.update(cx, |app, cx| {
-                            app.select_settings_page(app.settings_ui.page, window, cx)
-                        })
-                    }),
-            );
-        }
         if services {
-            let back = view.clone();
-            actions = actions.child(
-                Button::new("connections-back")
-                    .debug_selector(|| "connections-back".into())
-                    .settings_control()
-                    .ghost()
-                    .icon(FullIconName::ArrowLeft)
-                    .label(conduit::i18n::text_static("settings.connections.back"))
-                    .on_click(move |_, window, cx| {
-                        back.update(cx, |app, cx| app.select_settings_page(3, window, cx));
-                    }),
-            );
             let refresh = view.clone();
             actions = actions.child(
                 Button::new("settings-models-refresh")
@@ -148,6 +119,36 @@ impl ConduitApp {
         if !services && self.settings_ui.group.is_none() {
             return self.settings_connection_overview(available_width, disabled, view);
         }
+        if !services && matches!(self.settings_ui.group, Some(1 | 2)) {
+            let group = if self.settings_ui.group == Some(1) {
+                self.settings_new_session_defaults_group(disabled, view.clone())
+            } else {
+                let detail_view = view.clone();
+                settings_section(conduit::i18n::text_static(
+                    "settings.connections.engine_maintenance",
+                ))
+                .item(SettingItem::render(move |_, _, cx| {
+                    detail_view.read(cx).settings_provider_detail(
+                        engine,
+                        disabled,
+                        detail_view.clone(),
+                    )
+                }))
+            };
+            let page = settings_page("", FullIconName::Settings).group(group);
+            return SettingsContent::new(settings_controls(
+                "cli-subpage",
+                page.into_page(None, view.clone()),
+            ))
+            .with_toolbar(management_toolbar(
+                available_width,
+                engine,
+                false,
+                None,
+                None,
+                view,
+            ));
+        }
         let mut groups = vec![];
         if services {
             if engine.descriptor().capabilities.model_services {
@@ -159,47 +160,6 @@ impl ConduitApp {
             }
         } else {
             groups.push(self.settings_provider_group(engine, disabled, view.clone()));
-            let links = view.clone();
-            groups.push(SettingGroup::new().variant(GroupBoxVariant::Normal).item(
-                SettingItem::render(move |_, _, _| {
-                    let skills = links.clone();
-                    let mcp = links.clone();
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            Button::new("settings-view-extensions")
-                                .settings_control()
-                                .ghost()
-                                .icon(FullIconName::Blocks)
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.manage_skills",
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    skills.update(cx, |app, cx| {
-                                        app.select_settings_engine(engine, window, cx);
-                                        app.select_settings_page(4, window, cx);
-                                    })
-                                }),
-                        )
-                        .child(
-                            Button::new("settings-view-mcp")
-                                .settings_control()
-                                .ghost()
-                                .icon(FullIconName::Server)
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.manage_mcp",
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    mcp.update(cx, |app, cx| {
-                                        app.select_settings_engine(engine, window, cx);
-                                        app.select_settings_page(9, window, cx);
-                                    })
-                                }),
-                        )
-                }),
-            ));
         }
         let page = SettingPage {
             page: gpui_kit::component::setting::SettingPage::new("")
@@ -220,7 +180,7 @@ impl ConduitApp {
             engine,
             false,
             None,
-            (services || self.settings_ui.group.is_some()).then(|| actions.into_any_element()),
+            services.then(|| actions.into_any_element()),
             view,
         ))
     }
@@ -245,27 +205,6 @@ impl ConduitApp {
                 .read(cx)
                 .settings_connection_actions(disabled, actions_view.clone())
         });
-        let advanced = self.connection_settings.advanced;
-        let advanced_view = view.clone();
-        let advanced_item = SettingItem::render(move |_, _, cx| {
-            let toggle = advanced_view.clone();
-            settings_accordion(
-                "connection-advanced",
-                conduit::i18n::text_static("settings.connections.engine_maintenance"),
-                advanced,
-                advanced_view.read(cx).settings_provider_detail(
-                    engine,
-                    disabled,
-                    advanced_view.clone(),
-                ),
-                move |open, _, cx| {
-                    toggle.update(cx, |app, cx| {
-                        app.connection_settings.advanced = open;
-                        cx.notify();
-                    });
-                },
-            )
-        });
         let saving = self.connection_settings.saving;
         let page = settings_page("", FullIconName::Settings)
             .group(
@@ -288,22 +227,11 @@ impl ConduitApp {
                             "settings.services.new_sessions_only"
                         }))
                     }),
-            )
-            .group(
-                SettingGroup::new()
-                    .variant(GroupBoxVariant::Normal)
-                    .content_style(&settings_group_style().p_0().border_0())
-                    .item(advanced_item),
             );
-        SettingsContent::new(
-            div()
-                .size_full()
-                .max_w(ui_text_size(760.))
-                .child(settings_controls(
-                    "connection-overview",
-                    page.into_page(None, view.clone()),
-                )),
-        )
+        SettingsContent::new(div().size_full().child(settings_controls(
+            "connection-overview",
+            page.into_page(None, view.clone()),
+        )))
         .with_toolbar(management_toolbar(
             available_width,
             engine,
@@ -425,7 +353,6 @@ impl ConduitApp {
         };
         let add = view.clone();
         let edit = view.clone();
-        let manage = view;
         h_flex()
             .w_full()
             .gap_2()
@@ -474,17 +401,5 @@ impl ConduitApp {
                         }),
                 )
             })
-            .child(
-                Button::new("connection-manage-services")
-                    .debug_selector(|| "connection-manage-services".into())
-                    .settings_control()
-                    .ghost()
-                    .label(conduit::i18n::text_static(
-                        "settings.connections.manage_services",
-                    ))
-                    .on_click(move |_, window, cx| {
-                        manage.update(cx, |app, cx| app.select_settings_page(8, window, cx))
-                    }),
-            )
     }
 }

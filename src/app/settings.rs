@@ -25,28 +25,10 @@ impl SettingPage {
     fn into_page(
         self,
         group: Option<usize>,
-        view: Entity<ConduitApp>,
+        _view: Entity<ConduitApp>,
     ) -> gpui_kit::component::setting::SettingPage {
         if let Some(group) = group.and_then(|index| self.groups.get(index)).cloned() {
-            self.page
-                .group(group)
-                .title("")
-                .header_style(&settings_actions_style())
-                .title_suffix(move |_, _| {
-                    let view = view.clone();
-                    Button::new("settings-show-full-page")
-                        .debug_selector(|| "settings-show-full-page".into())
-                        .small()
-                        .ghost()
-                        .label(conduit::i18n::text_static(
-                            "settings.connections.view_full_page",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |app, cx| {
-                                app.select_settings_page(app.settings_ui.page, window, cx);
-                            })
-                        })
-                })
+            self.page.group(group)
         } else {
             self.page.groups(self.groups)
         }
@@ -69,18 +51,6 @@ fn settings_page(title: &'static str, icon: FullIconName) -> SettingPage {
 /// Scales with the UI font, matching the shared `SettingPage` component.
 pub(super) fn settings_content_inset() -> Rems {
     ui_text_size(16.)
-}
-
-/// Wider windows add breathing room, not larger forms or controls.
-pub(super) const SETTINGS_CONTENT_MAX_WIDTH: f32 = 1120.;
-
-fn settings_actions_style() -> StyleRefinement {
-    StyleRefinement::default()
-        .px(settings_content_inset())
-        .py_2()
-        .border_0()
-        .flex_shrink_0()
-        .bg(chrome_background(palette().canvas))
 }
 
 /// A route supplies its body and any persistent controls. The workspace owns

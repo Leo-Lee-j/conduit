@@ -237,7 +237,7 @@ impl ConduitApp {
         references
     }
 
-    pub(super) fn provider_references(&self, id: &str) -> Vec<String> {
+    pub(crate) fn provider_references(&self, id: &str) -> Vec<String> {
         let channel = ModelChannel::Provider(id.into());
         let mut references = self.provider_configuration_references(id);
         for workspace in &self.store.workspaces {

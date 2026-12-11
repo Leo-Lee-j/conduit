@@ -58,7 +58,7 @@ impl ConduitApp {
             .page
             .title(conduit::i18n::text_static("settings.sessions.title"))
             .icon(FullIconName::MessageSquare);
-        let naming = self
+        let naming: Vec<_> = self
             .settings_automatic_naming_items(disabled, view.clone())
             .into_iter()
             .chain(self.settings_naming_model_items(disabled, view.clone()))
@@ -70,36 +70,6 @@ impl ConduitApp {
             return page.groups([
                 self.settings_conversation_display_group(disabled, view.clone()),
                 self.settings_conversation_permission_group(disabled, view.clone()),
-                SettingGroup::new()
-                    .variant(GroupBoxVariant::Normal)
-                    .w_full()
-                    .content_style(&settings_group_style().p_3().gap_0().font_normal())
-                    .items([
-                        self.settings_preferences_disclosure(
-                            0,
-                            "preferences-naming",
-                            "settings.preferences.naming",
-                            self.store.ui.auto_rename,
-                            naming,
-                            view.clone(),
-                        ),
-                        self.settings_preferences_disclosure(
-                            2,
-                            "preferences-cleanup",
-                            "settings.sessions.empty_cleanup",
-                            self.store.ui.auto_cleanup_empty_sessions,
-                            cleanup,
-                            view.clone(),
-                        ),
-                        self.settings_preferences_disclosure(
-                            1,
-                            "preferences-archive",
-                            "settings.sessions.auto_archive",
-                            self.store.ui.auto_archive.enabled,
-                            archive,
-                            view,
-                        ),
-                    ]),
             ]);
         }
         page.groups([
@@ -109,54 +79,6 @@ impl ConduitApp {
             preference_section("settings.sessions.empty_cleanup").items(cleanup),
             preference_section("settings.sessions.auto_archive").items(archive),
         ])
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn settings_preferences_disclosure(
-        &self,
-        index: usize,
-        id: &'static str,
-        title: &'static str,
-        enabled: bool,
-        fields: Vec<SettingItem>,
-        view: Entity<Self>,
-    ) -> SettingItem {
-        let expanded = self.settings_ui.preferences_expanded[index];
-        SettingItem::render(move |options, window, cx| {
-            let view = view.clone();
-            div()
-                .w_full()
-                .when(index != 0, |row| {
-                    row.border_t_1().border_color(settings_group_border())
-                })
-                .child(settings_accordion(
-                    id,
-                    h_flex()
-                        .debug_selector(move || format!("{id}-heading"))
-                        .w_full()
-                        .min_w_0()
-                        .gap_3()
-                        .child(div().flex_1().child(conduit::i18n::text_static(title)))
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().muted))
-                                .child(conduit::i18n::text_static(if enabled {
-                                    "settings.preferences.on"
-                                } else {
-                                    "settings.preferences.off"
-                                })),
-                        ),
-                    expanded,
-                    accordion_fields(&fields, options, window, cx),
-                    move |open, _, cx| {
-                        view.update(cx, |app, cx| {
-                            app.settings_ui.preferences_expanded[index] = open;
-                            cx.notify();
-                        });
-                    },
-                ))
-        })
     }
 
     fn settings_auto_archive_items(&self, disabled: bool, view: Entity<Self>) -> Vec<SettingItem> {

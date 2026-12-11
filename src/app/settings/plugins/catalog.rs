@@ -6,6 +6,14 @@ impl ConduitApp {
         &self,
         view: Entity<Self>,
     ) -> SettingsContent {
+        if let Some(group @ (0 | 1)) = self.settings_ui.group {
+            let body = management_body("settings-plugin-preferences").child(if group == 0 {
+                self.settings_run_configs(view)
+            } else {
+                self.settings_encourager_content(view)
+            });
+            return SettingsContent::new(body);
+        }
         let discover = self.plugins.packages.catalog.discover;
         let installed_view = view.clone();
         let discovery_view = view.clone();
