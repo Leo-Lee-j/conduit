@@ -895,7 +895,11 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
     let device = auth(&host, &headers)?;
     let settings = matches!(
         &query,
-        Read::Settings | Read::SessionDefaults(_) | Read::Providers { .. } | Read::Provider(_)
+        Read::Catalog { full: true }
+            | Read::Settings
+            | Read::SessionDefaults(_)
+            | Read::Providers { .. }
+            | Read::Provider(_)
     );
     if settings && host.device_configure(&device.id) != Some(true) {
         return Err(permissions::configure_denied());
@@ -949,7 +953,9 @@ async fn system(State(host): State<Host>, headers: HeaderMap) -> Result<Response
     read(host, headers, Read::System).await
 }
 async fn catalog(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
-    read(host, headers, Read::Catalog).await
+    let device = auth(&host, &headers)?;
+    let full = host.device_configure(&device.id).ok_or_else(unauthorized)?;
+    read(host, headers, Read::Catalog { full }).await
 }
 async fn workspaces(
     State(host): State<Host>,

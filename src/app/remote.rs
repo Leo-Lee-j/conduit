@@ -527,7 +527,8 @@ impl ConduitApp {
                 } else if let Some(scope) = host.device_scope(&device) {
                     let is_settings = matches!(
                         &query,
-                        Read::Settings
+                        Read::Catalog { full: true }
+                            | Read::Settings
                             | Read::SessionDefaults(_)
                             | Read::Providers { .. }
                             | Read::Provider(_)
@@ -633,7 +634,7 @@ impl ConduitApp {
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label(),
                     "model_services": engine.descriptor().capabilities.model_services}))}),
             ),
-            Read::Catalog => self.remote_catalog(host),
+            Read::Catalog { full } => self.remote_catalog(host, scope, full),
             Read::Settings => {
                 let settings = remote::settings::Settings {
                     language: self.store.ui.language.as_str().to_owned(),
@@ -1036,25 +1037,60 @@ impl ConduitApp {
         })
     }
 
-    fn remote_catalog(&self, host: &Host) -> Reply {
-        use std::collections::HashSet;
+    fn remote_catalog(&self, host: &Host, scope: &WorkspaceScope, full: bool) -> Reply {
+        use std::collections::{HashMap, HashSet};
         use std::hash::{Hash, Hasher};
+        let scoped_engines = self
+            .store
+            .workspaces
+            .iter()
+            .filter(|workspace| scope.allows(&workspace_id(host, &workspace.path)))
+            .flat_map(Workspace::visible_sessions)
+            .map(|session| session.provider)
+            .collect::<HashSet<_>>();
         let engines = Provider::ALL
             .into_iter()
+            .filter(|engine| full || scoped_engines.contains(engine))
             .map(|engine| {
                 let descriptor = engine.descriptor();
-                let mut models = Vec::new();
-                let mut ids = HashSet::new();
+                let mut models: Vec<Value> = Vec::new();
+                let mut model_indexes: HashMap<String, usize> = HashMap::new();
+                let mut append_model =
+                    |channel: ModelChannel, model: crate::models::ModelOption| {
+                        let mut selection = ComposerSelection::new(engine);
+                        selection.channel = channel;
+                        selection.set_model(Some(model.id.clone()));
+                        let capabilities = self.reasoning_capabilities(&selection);
+                        let supported = capabilities
+                            .levels
+                            .into_iter()
+                            .filter_map(ReasoningEffort::wire)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(index) = model_indexes.get(&model.id).copied() {
+                            let efforts = models[index]["efforts"].as_array_mut().unwrap();
+                            for effort in supported {
+                                if !efforts.iter().any(|current| current == &effort) {
+                                    efforts.push(json!(effort));
+                                }
+                            }
+                        } else {
+                            model_indexes.insert(model.id.clone(), models.len());
+                            models.push(
+                                json!({"id":model.id, "label":model.label, "efforts":supported}),
+                            );
+                        }
+                    };
                 for model in self.managed_native_models(engine, false) {
-                    if ids.insert(model.id.clone()) {
-                        models.push(json!({"id": model.id, "label": model.label, "efforts": []}));
-                    }
+                    append_model(ModelChannel::Cli, model);
                 }
                 let provider_ids = self
                     .store
                     .providers
                     .iter()
-                    .filter(|provider| provider.engine == engine)
+                    .filter(|provider| {
+                        descriptor.capabilities.model_services && provider.engine == engine
+                    })
                     .map(|provider| provider.id.clone())
                     .collect::<Vec<_>>();
                 if descriptor.capabilities.model_services {
@@ -1065,18 +1101,15 @@ impl ConduitApp {
                         .filter(|provider| provider.engine == engine)
                     {
                         for model in provider.catalog() {
-                            if ids.insert(model.id.clone()) {
-                                models.push(
-                                    json!({"id": model.id, "label": model.label, "efforts": []}),
-                                );
-                            }
+                            append_model(ModelChannel::Provider(provider.id.clone()), model);
                         }
                     }
                 }
                 json!({"id": descriptor.id, "label": descriptor.label, "enabled": true,
                     "model_services": descriptor.capabilities.model_services,
                     "permissions": ["read_only", "workspace_write", "full_access"],
-                    "models": models, "provider_ids": provider_ids, "question_kinds": []})
+                    "models": models, "provider_ids": provider_ids,
+                    "question_kinds": descriptor.capabilities.question_kinds})
             })
             .collect::<Vec<_>>();
         let mut hash = std::hash::DefaultHasher::new();

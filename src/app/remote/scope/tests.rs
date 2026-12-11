@@ -12,11 +12,25 @@ fn workspace_scope_filters_pagination_notifications_and_every_session_projection
     let (host, _) = Host::start("", None).unwrap();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
+            app.session_mut(1).unwrap().provider = crate::domain::Provider::Codex;
+            app.session_mut(2).unwrap().provider = crate::domain::Provider::Claude;
             let allowed = workspace_id(&host, &app.store.workspaces[1].path);
             let denied = workspace_id(&host, &app.store.workspaces[0].path);
             let scope = WorkspaceScope::Selected {
                 ids: vec![allowed.clone()],
             };
+            let catalog = app
+                .remote_scoped_read(&host, &scope, Read::Catalog { full: false }, cx)
+                .unwrap();
+            assert_eq!(catalog["engines"].as_array().unwrap().len(), 1);
+            assert_eq!(catalog["engines"][0]["id"], "claude");
+            let full_catalog = app
+                .remote_scoped_read(&host, &scope, Read::Catalog { full: true }, cx)
+                .unwrap();
+            assert_eq!(
+                full_catalog["engines"].as_array().unwrap().len(),
+                crate::domain::Provider::ALL.len()
+            );
             app.remote
                 .completions
                 .record(1, 1, "secret-run", false, false);

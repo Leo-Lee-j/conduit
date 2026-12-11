@@ -29,7 +29,7 @@ impl ConduitApp {
     ) -> Result<(), Fault> {
         match query {
             Read::System
-            | Read::Catalog
+            | Read::Catalog { .. }
             | Read::Settings
             | Read::SessionDefaults(_)
             | Read::Providers { .. }

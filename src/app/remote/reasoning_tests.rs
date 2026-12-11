@@ -206,3 +206,59 @@ fn reasoning_resolves_service_defaults_aliases_and_unknown_models(cx: &mut TestA
     }));
     host.stop();
 }
+
+#[gpui_kit::test]
+fn remote_catalog_reports_registered_questions_and_model_efforts(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-catalog-capabilities");
+    let (host, _requests) = Host::start("", None).unwrap();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            prepare(app);
+            app.catalogs
+                .get_mut(&Provider::Codex)
+                .unwrap()
+                .models
+                .push(models::ModelOption {
+                    id: "gpt-5".into(),
+                    label: "GPT-5".into(),
+                    note: String::new(),
+                    context_window: None,
+                });
+            let catalog = app
+                .remote_catalog(&host, &WorkspaceScope::All {}, true)
+                .unwrap();
+            let engines = catalog["engines"].as_array().unwrap();
+            let codex = engines
+                .iter()
+                .find(|engine| engine["id"] == "codex")
+                .unwrap();
+            let gpt5 = codex["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|model| model["id"] == "gpt-5")
+                .unwrap();
+            assert_eq!(gpt5["efforts"], json!(["none", "low", "ultra"]));
+            assert_eq!(codex["question_kinds"], json!(["user_input"]));
+            assert_eq!(
+                engines
+                    .iter()
+                    .find(|engine| engine["id"] == "gemini")
+                    .unwrap()["question_kinds"],
+                json!([])
+            );
+            for provider in Provider::ALL {
+                let engine = engines
+                    .iter()
+                    .find(|engine| engine["id"] == engine_id(provider))
+                    .unwrap();
+                let capabilities = &provider.descriptor().capabilities;
+                assert_eq!(engine["enabled"], true);
+                assert_eq!(engine["model_services"], capabilities.model_services);
+                assert_eq!(engine["question_kinds"], json!(capabilities.question_kinds));
+            }
+        });
+    });
+    host.stop();
+}

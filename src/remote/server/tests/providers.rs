@@ -43,13 +43,14 @@ fn catalog_is_readable_without_configuration_permission() {
         (status, body)
     });
     let Request::Read {
-        query: Read::Catalog,
+        query: Read::Catalog { full },
         reply,
         ..
     } = fixture.requests.recv_blocking().unwrap()
     else {
         panic!("catalog read expected");
     };
+    assert!(!full);
     reply
         .send(Ok(json!({"version":"\"catalog\"","engines":[]})))
         .unwrap();

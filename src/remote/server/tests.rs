@@ -66,6 +66,187 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn bundled_mobile_shell_assets_are_complete_and_fit_the_budget() {
+    use std::io::Read;
+
+    const MAX_BUNDLED_BYTES: usize = 160 * 1024;
+    let assets: [(&str, &str, &[u8]); 5] = [
+        (
+            "/",
+            "text/html; charset=utf-8",
+            include_str!("../../../web/remote/index.html").as_bytes(),
+        ),
+        (
+            "/app.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../../web/remote/app.js").as_bytes(),
+        ),
+        (
+            "/app.css",
+            "text/css; charset=utf-8",
+            include_str!("../../../web/remote/app.css").as_bytes(),
+        ),
+        (
+            "/manifest.webmanifest",
+            "application/manifest+json",
+            include_str!("../../../web/remote/manifest.webmanifest").as_bytes(),
+        ),
+        (
+            "/icon.png",
+            "image/png",
+            include_bytes!("../../../assets/app-icons/Square150x150Logo.png"),
+        ),
+    ];
+    let bundled_bytes = assets.iter().map(|(_, _, body)| body.len()).sum::<usize>();
+    assert!(
+        bundled_bytes <= MAX_BUNDLED_BYTES,
+        "remote shell assets use {bundled_bytes} bytes; budget is {MAX_BUNDLED_BYTES}"
+    );
+    let html = include_str!("../../../web/remote/index.html");
+    assert!(html.contains("href=\"/manifest.webmanifest\""));
+    assert!(html.contains("href=\"/icon.png\""));
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../../web/remote/manifest.webmanifest")).unwrap();
+    assert_eq!(manifest["start_url"], "/");
+    assert_eq!(manifest["scope"], "/");
+    assert_eq!(manifest["icons"][0]["src"], "/icon.png");
+    assert_eq!(manifest["icons"][0]["sizes"], "150x150");
+    let icon = include_bytes!("../../../assets/app-icons/Square150x150Logo.png");
+    assert_eq!(&icon[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(u32::from_be_bytes(icon[16..20].try_into().unwrap()), 150);
+    assert_eq!(u32::from_be_bytes(icon[20..24].try_into().unwrap()), 150);
+
+    let fixture = Fixture::new();
+    for (path, content_type, expected) in assets {
+        let response = fixture
+            .agent
+            .get(format!("{}{path}", fixture.host.origin()))
+            .call()
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE].to_str().unwrap(),
+            content_type,
+            "{path}"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            HeaderValue::from_static("no-store"),
+            "{path}"
+        );
+        assert!(
+            response.headers().contains_key("content-security-policy"),
+            "{path}"
+        );
+
+        let mut body = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .read_to_end(&mut body)
+            .unwrap();
+        assert_eq!(body, expected, "{path}");
+    }
+}
+
+#[test]
+fn catalog_scope_comes_from_device_permission_and_is_rechecked_after_read() {
+    let fixture = Fixture::new();
+    let (cookie, _) = fixture.pair();
+    let device = fixture.host.paired_devices()[0].id.clone();
+    let get_catalog = || {
+        let agent = fixture.agent.clone();
+        let cookie = cookie.clone();
+        let url = format!("{}/api/remote/v1/catalog", fixture.host.origin());
+        std::thread::spawn(move || agent.get(url).header("Cookie", cookie).call().unwrap())
+    };
+
+    let limited_request = get_catalog();
+    let Request::Read {
+        query: Read::Catalog { full },
+        reply,
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("expected a limited catalog read")
+    };
+    assert!(!full);
+    reply
+        .send(Ok(json!({"version":"limited", "engines":[]})))
+        .unwrap();
+    let limited = limited_request.join().unwrap();
+    assert_eq!(limited.status(), 200);
+    assert_eq!(
+        limited.into_body().read_json::<Value>().unwrap()["version"],
+        "limited"
+    );
+
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, false, true)
+            .unwrap()
+    );
+    let full_request = get_catalog();
+    let Request::Read {
+        query: Read::Catalog { full },
+        reply,
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("expected a full catalog read")
+    };
+    assert!(full);
+    reply
+        .send(Ok(json!({"version":"full", "engines":[]})))
+        .unwrap();
+    let full = full_request.join().unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(
+        full.into_body().read_json::<Value>().unwrap()["version"],
+        "full"
+    );
+
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, true, false)
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, false, true)
+            .unwrap()
+    );
+    let revoked_request = get_catalog();
+    let Request::Read {
+        query: Read::Catalog { full },
+        reply,
+        ..
+    } = fixture.requests.recv_blocking().unwrap()
+    else {
+        panic!("expected a full catalog read before revocation")
+    };
+    assert!(full);
+    assert!(
+        fixture
+            .host
+            .set_device_configure(&device, true, false)
+            .unwrap()
+    );
+    reply
+        .send(Ok(json!({"version":"must-not-leak", "engines":[]})))
+        .unwrap();
+    let mut revoked = revoked_request.join().unwrap();
+    assert_eq!(revoked.status(), 403);
+    assert_eq!(
+        revoked.body_mut().read_json::<Value>().unwrap()["code"],
+        "configure_denied"
+    );
+}
+
+#[test]
 fn browser_scope_and_revocation() {
     let fixture = Fixture::new();
     let (cookie, csrf) = fixture.pair();

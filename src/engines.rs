@@ -21,6 +21,7 @@ pub struct EngineDescriptor {
 pub struct EngineCapabilities {
     pub model_services: bool,
     pub mcp_toggle: bool,
+    pub question_kinds: &'static [&'static str],
     pub protocol: &'static str,
 }
 
@@ -40,6 +41,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         capabilities: EngineCapabilities {
             model_services: true,
             mcp_toggle: false,
+            question_kinds: &["user_input"],
             protocol: "Stream JSON",
         },
         adapter: crate::cli_adapter::claude,
@@ -60,6 +62,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         capabilities: EngineCapabilities {
             model_services: true,
             mcp_toggle: true,
+            question_kinds: &["user_input"],
             protocol: "App Server",
         },
         adapter: crate::cli_adapter::codex,
@@ -80,6 +83,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         capabilities: EngineCapabilities {
             model_services: false,
             mcp_toggle: true,
+            question_kinds: &["user_input"],
             protocol: "ACP",
         },
         adapter: crate::cli_adapter::opencode,
@@ -100,6 +104,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         capabilities: EngineCapabilities {
             model_services: false,
             mcp_toggle: false,
+            question_kinds: &["user_input"],
             protocol: "ACP",
         },
         adapter: crate::cli_adapter::qoder,
@@ -120,6 +125,7 @@ pub const REGISTRY: &[EngineDescriptor] = &[
         capabilities: EngineCapabilities {
             model_services: true,
             mcp_toggle: false,
+            question_kinds: &[],
             protocol: "ACP",
         },
         adapter: crate::cli_adapter::gemini,
