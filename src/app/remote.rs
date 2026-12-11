@@ -993,6 +993,9 @@ impl ConduitApp {
         {
             return Err(Fault::unavailable());
         }
+        if crate::providers::discovery::endpoint(&provider.base_url).is_err() {
+            return Err(Fault::unavailable());
+        }
         let source = match &provider.source {
             ProviderSource::Local => "local",
             ProviderSource::LocalImport { .. } => "local_import",
