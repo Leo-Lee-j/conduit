@@ -225,6 +225,19 @@ impl Anchor {
     }
 }
 
+fn patch_contains_path(patch: &str, path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    let old = format!("a/{path}");
+    let new = format!("b/{path}");
+    let diff_header = format!("diff --git {old} {new}");
+    let old_header = format!("--- {old}");
+    let new_header = format!("+++ {new}");
+    patch.lines().any(|line| {
+        let line = line.trim_end_matches('\r');
+        line == diff_header || line == old_header || line == new_header
+    })
+}
+
 impl Reviews {
     /// Save only a resolved review note as a workspace-scoped reusable lesson.
     pub fn save_experience(&mut self, workspace: &Path, comment_id: u64) -> Result<u64, String> {
@@ -293,14 +306,51 @@ impl Reviews {
         before != self.experiences.len()
     }
 
+    pub fn update_experience(
+        &mut self,
+        workspace: &Path,
+        id: u64,
+        text: &str,
+    ) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(problem("review.experience_empty"));
+        }
+        if text.len() > MAX_EXPERIENCE_BYTES {
+            return Err(problem("review.experience_limit"));
+        }
+        let experience = self
+            .experiences
+            .iter_mut()
+            .find(|item| item.id == id && item.workspace.as_path() == workspace)
+            .ok_or_else(|| problem("review.experience_source_missing"))?;
+        experience.text = text.to_owned();
+        Ok(())
+    }
+
     /// Return bounded JSON data for prompts; paths and notes stay within this workspace.
     pub fn experience_context(&self, workspace: &Path) -> String {
+        self.experience_context_matching(workspace, |_| true)
+    }
+
+    /// Only include lessons whose source file appears in the reviewed patch.
+    pub fn experience_context_for_patch(&self, workspace: &Path, patch: &str) -> String {
+        self.experience_context_matching(workspace, |item| {
+            patch_contains_path(patch, &item.source_path)
+        })
+    }
+
+    fn experience_context_matching(
+        &self,
+        workspace: &Path,
+        mut matches: impl FnMut(&Experience) -> bool,
+    ) -> String {
         let mut selected = Vec::new();
         for item in self
             .experiences
             .iter()
             .rev()
-            .filter(|item| item.workspace.as_path() == workspace)
+            .filter(|item| item.workspace.as_path() == workspace && matches(item))
         {
             let candidate = serde_json::json!({
                 "source_comment": item.source_comment,
@@ -554,5 +604,63 @@ mod tests {
         assert!(restored.experience_context(&workspace).is_empty());
         let next = restored.save_experience(&workspace, id).unwrap();
         assert!(next > experience);
+    }
+
+    #[test]
+    fn experience_edits_are_validated_and_patch_context_skips_unrelated_files() {
+        let mut reviews = Reviews::default();
+        let first = reviews
+            .add(
+                target(),
+                Anchor::capture(PATCH, Side::Modified, 11, 12).unwrap(),
+                "旧经验",
+            )
+            .unwrap();
+        reviews.comments[0].status = Status::Resolved;
+        let workspace = reviews.comments[0].target.workspace.clone();
+        let experience = reviews.save_experience(&workspace, first).unwrap();
+
+        let mut other_target = target();
+        other_target.path = "b.rs".into();
+        let second = reviews
+            .add(
+                other_target,
+                Anchor::capture(PATCH, Side::Modified, 11, 12).unwrap(),
+                "其他文件的经验",
+            )
+            .unwrap();
+        reviews
+            .comments
+            .iter_mut()
+            .find(|comment| comment.id == second)
+            .unwrap()
+            .status = Status::Resolved;
+        reviews.save_experience(&workspace, second).unwrap();
+
+        assert!(
+            reviews
+                .update_experience(&workspace, experience, "  新经验  ")
+                .is_ok()
+        );
+        assert!(
+            reviews
+                .update_experience(&workspace, experience, "  ")
+                .is_err()
+        );
+        assert!(
+            reviews
+                .update_experience(&PathBuf::from("C:/other"), experience, "不可跨工作区")
+                .is_err()
+        );
+
+        let patch = "diff --git a/a.rs b/a.rs";
+        let context = reviews.experience_context_for_patch(&workspace, patch);
+        assert!(context.contains("新经验"));
+        assert!(!context.contains("其他文件的经验"));
+        assert!(
+            reviews
+                .experience_context_for_patch(&workspace, "")
+                .is_empty()
+        );
     }
 }

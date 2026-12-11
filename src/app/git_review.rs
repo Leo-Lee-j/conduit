@@ -374,7 +374,7 @@ impl GitDiffDialog {
             host.read(cx)
                 .store
                 .reviews
-                .experience_context(&capture.target.workspace)
+                .experience_context_for_patch(&capture.target.workspace, patch)
         };
         let mut prompt = conduit::i18n::format(
             "review.ai_prompt",

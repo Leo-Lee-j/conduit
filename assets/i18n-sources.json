@@ -2080,6 +2080,7 @@
   "根据近期请求的首响应时间和结果估算端到端体验。": "session_data.api_quality_note",
   "最近请求失败": "session_data.api_quality_failed",
   "外观与字体": "settings.navigation.appearance_typography",
+  "评审经验": "settings.review_experiences.title",
   "AI 与工作流": "settings.navigation.ai_workflows",
   "Git 工作流": "settings.navigation.git_workflow",
   "应用维护": "settings.navigation.application_maintenance",

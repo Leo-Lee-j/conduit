@@ -580,6 +580,7 @@ mod services;
 use management::{management_badge, management_body, management_toolbar};
 #[path = "settings/models.rs"]
 mod model_sync;
+mod review_experiences;
 pub(super) use connections::ConnectionsUi;
 #[path = "settings/extensions.rs"]
 mod extensions_view;

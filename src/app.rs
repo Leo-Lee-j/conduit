@@ -766,6 +766,17 @@ impl ConduitApp {
             cx.subscribe(&appearance_filter, |_, _, _: &InputEvent, cx| {
                 cx.notify();
             });
+        let review_experience_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(conduit::i18n::text_static(
+                "settings.review_experiences.filter_placeholder",
+            ))
+        });
+        let review_experience_filter_subscription =
+            cx.subscribe(&review_experience_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let auto_collapse_days_subscription = cx.subscribe_in(
             &auto_collapse_inactive_days,
             window,
@@ -929,6 +940,10 @@ impl ConduitApp {
                 appearance_group: None,
                 appearance_preview_open: true,
                 auto_collapse_inactive_days,
+                review_experience_filter,
+                review_experience_workspace: None,
+                review_experience_edit: None,
+                review_experience_error: None,
                 naming_expanded: false,
                 preferences_expanded: [false; 3],
                 git_expanded: false,
@@ -1002,6 +1017,7 @@ impl ConduitApp {
             _subscriptions: vec![
                 settings_search_subscription,
                 appearance_filter_subscription,
+                review_experience_filter_subscription,
                 auto_collapse_days_subscription,
                 skill_search_subscription,
                 model_search_subscription,

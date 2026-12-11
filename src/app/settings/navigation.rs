@@ -19,6 +19,10 @@ pub(in crate::app) struct SettingsUi {
     pub appearance_group: Option<super::appearance::editor::AppearanceGroup>,
     pub appearance_preview_open: bool,
     pub auto_collapse_inactive_days: Entity<InputState>,
+    pub review_experience_filter: Entity<InputState>,
+    pub review_experience_workspace: Option<std::path::PathBuf>,
+    pub review_experience_edit: Option<(u64, Entity<TextareaState>)>,
+    pub review_experience_error: Option<String>,
     pub naming_expanded: bool,
     pub preferences_expanded: [bool; 3],
     pub git_expanded: bool,
@@ -40,10 +44,11 @@ pub(in crate::app) enum SettingsRoute {
     Mcp = 9,
     Sessions = 10,
     Plugins = 11,
+    ReviewExperiences = 12,
 }
 
 impl SettingsRoute {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::General,
         Self::Appearance,
         Self::Shortcuts,
@@ -56,6 +61,7 @@ impl SettingsRoute {
         Self::Mcp,
         Self::Sessions,
         Self::Plugins,
+        Self::ReviewExperiences,
     ];
 
     pub(super) fn from_index(index: usize) -> Option<Self> {
@@ -91,12 +97,13 @@ impl SettingsRoute {
             Self::Skills => "settings.workspace.skills_description",
             Self::Mcp => "settings.workspace.mcp_description",
             Self::Plugins => "settings.workspace.plugins_description",
+            Self::ReviewExperiences => "settings.workspace.review_experiences_description",
             Self::Maintenance => "settings.workspace.maintenance_description",
         })
     }
 }
 
-pub(super) const PAGES: [(&str, &str, &str); 12] = [
+pub(super) const PAGES: [(&str, &str, &str); 13] = [
     ("工作台", "通用", "布局 内容 会话数量 标签"),
     (
         "工作台",
@@ -145,9 +152,14 @@ pub(super) const PAGES: [(&str, &str, &str); 12] = [
         "插件",
         "plugin icons theme install enable disable uninstall 文件图标 主题 安装 启用 停用 卸载",
     ),
+    (
+        "AI 与工作流",
+        "评审经验",
+        "代码审查 经验 lessons review comments path",
+    ),
 ];
 
-const PAGE_ORDER: [usize; 10] = [0, 1, 2, 3, 10, 6, 4, 9, 11, 7];
+const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 10, 6, 12, 4, 9, 11, 7];
 
 const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
 const SETTINGS_NAV_SECTION_BOTTOM: f32 = 4.;
@@ -251,6 +263,7 @@ impl ConduitApp {
                 7 => FullIconName::Database,
                 8 => FullIconName::Server,
                 10 => FullIconName::MessageSquare,
+                12 => FullIconName::BookOpen,
                 _ => FullIconName::Settings,
             };
             let selected = !searching && route.navigation_index() == index;
@@ -333,6 +346,9 @@ impl ConduitApp {
                     self.settings_shortcuts_page(content_width, view.clone())
                 }
                 SettingsRoute::Plugins => self.settings_plugins_content(view.clone()),
+                SettingsRoute::ReviewExperiences => {
+                    self.review_experiences_content(view.clone(), cx)
+                }
                 SettingsRoute::Engines | SettingsRoute::Services => {
                     self.settings_connections_content(content_width, view.clone())
                 }
