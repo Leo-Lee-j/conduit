@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 const PAIR_LIFETIME: u64 = 300;
 /// Idle lifetime; each use renews the browser cookie and the saved authorization.
@@ -31,6 +31,8 @@ const DEVICE_LIFETIME: u64 = 30 * 24 * 3600;
 const RENEW_INTERVAL: u64 = 24 * 3600;
 const REQUEST_LIFETIME: u64 = 600;
 const MAX_OPERATIONS: usize = 256;
+const MAX_EVENT_STREAMS_PER_DEVICE: usize = 4;
+const MAX_EVENT_STREAMS_GLOBAL: usize = 16;
 // Test hosts must not compete with running desktop instances for their port.
 const LISTEN_PORT: u16 = if cfg!(test) { 0 } else { PORT };
 
@@ -63,7 +65,8 @@ struct Shared {
     shutdown: watch::Sender<bool>,
     discovery: Option<super::discovery::Responder>,
     api_slots: Arc<Semaphore>,
-    event_slots: Arc<Semaphore>,
+    event_global_slots: Arc<Semaphore>,
+    event_device_slots: Mutex<HashMap<Arc<str>, Arc<Semaphore>>>,
 }
 
 /// The assistant reply a running session is currently generating.
@@ -268,7 +271,8 @@ impl Host {
             live_version: std::sync::atomic::AtomicU64::new(0),
             shutdown,
             api_slots: Arc::new(Semaphore::new(32)),
-            event_slots: Arc::new(Semaphore::new(4)),
+            event_global_slots: Arc::new(Semaphore::new(MAX_EVENT_STREAMS_GLOBAL)),
+            event_device_slots: Mutex::new(HashMap::new()),
             discovery,
         }));
         let service = host.clone();
@@ -310,6 +314,30 @@ impl Host {
     }
     pub(crate) fn active(&self) -> bool {
         !*self.0.shutdown.borrow()
+    }
+
+    fn event_permits(
+        &self,
+        device: &Arc<str>,
+    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), Fault> {
+        let global = self
+            .0
+            .event_global_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| limit())?;
+        let mut slots = self
+            .0
+            .event_device_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let device_slots = slots
+            .entry(device.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_EVENT_STREAMS_PER_DEVICE)))
+            .clone();
+        drop(slots);
+        let device_permit = device_slots.try_acquire_owned().map_err(|_| limit())?;
+        Ok((global, device_permit))
     }
 
     pub(crate) fn stop(&self) {
@@ -1583,7 +1611,7 @@ struct EventState {
     session: Option<u64>,
     sent_revision: Option<u64>,
     sent_live: u64,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
 }
 
 impl EventState {
@@ -1647,12 +1675,7 @@ async fn events(
         .filter(|id| !id.is_empty())
         .map(|id| id.parse::<u64>().map_err(|_| invalid()))
         .transpose()?;
-    let permit = host
-        .0
-        .event_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| limit())?;
+    let (global_permit, device_permit) = host.event_permits(&device.id)?;
     // Reserve a bounded stream slot before waiting for the desktop-owned scope check.
     if !matches!(device.workspaces, WorkspaceScope::All {})
         && let Some(id) = session
@@ -1668,7 +1691,7 @@ async fn events(
         device: device.id,
         workspaces: device.workspaces,
         host,
-        _permit: permit,
+        _permits: (global_permit, device_permit),
     };
     let stream = futures_util::stream::unfold(state, EventState::next);
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
