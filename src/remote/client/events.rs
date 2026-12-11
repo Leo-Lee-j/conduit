@@ -154,7 +154,81 @@ fn read_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
+
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct HeartbeatServer {
+        stopping: Arc<AtomicBool>,
+        accepted: Arc<AtomicUsize>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for HeartbeatServer {
+        fn drop(&mut self) {
+            self.stopping.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                worker.join().unwrap();
+            }
+        }
+    }
+
+    fn heartbeat_server() -> (String, HeartbeatServer) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let stopping = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let thread_stopping = stopping.clone();
+        let thread_accepted = accepted.clone();
+        let worker = std::thread::spawn(move || {
+            let mut streams = Vec::new();
+            while !thread_stopping.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request = Vec::new();
+                        while !request.ends_with(b"\r\n\r\n") && request.len() < 16384 {
+                            let mut byte = [0];
+                            match stream.read(&mut byte) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => request.push(byte[0]),
+                            }
+                        }
+                        if request.ends_with(b"\r\n\r\n") {
+                            stream
+                                .write_all("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n".as_bytes())
+                                .unwrap();
+                            thread_accepted.fetch_add(1, Ordering::Release);
+                            streams.push(stream);
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+                streams.retain_mut(|stream| stream.write_all(b": pulse\n\n").is_ok());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        (
+            origin,
+            HeartbeatServer {
+                stopping,
+                accepted,
+                worker: Some(worker),
+            },
+        )
+    }
 
     #[test]
     fn subscription_drop_unblocks_a_full_queue() {
@@ -188,6 +262,7 @@ mod tests {
 
     #[test]
     fn stream_checks_http_status_and_content_type_and_never_follows_redirects() {
+        let _guard = TEST_LOCK.lock().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -242,5 +317,53 @@ mod tests {
             redirect.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn dropped_stream_workers_release_the_bounded_budget() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let (origin, server) = heartbeat_server();
+        let client = Client::new(HostConfig {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            origin,
+            transport: Transport::Manual,
+            credential_id: "fixture".into(),
+        })
+        .unwrap();
+
+        for cycle in 0..8 {
+            let before = server.accepted.load(Ordering::Acquire);
+            let mut subscriptions = Vec::new();
+            for _ in 0..4 {
+                subscriptions.push(client.events("fixture-token".into(), "42".into()).unwrap());
+            }
+            assert!(matches!(
+                client.events("fixture-token".into(), "42".into()),
+                Err(Error::Http(429))
+            ));
+
+            let opened_by = Instant::now() + Duration::from_secs(3);
+            while server.accepted.load(Ordering::Acquire) < before + 4 && Instant::now() < opened_by
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                server.accepted.load(Ordering::Acquire),
+                before + 4,
+                "cycle {cycle}: all bounded workers should open a live stream"
+            );
+
+            drop(subscriptions);
+            let released_by = Instant::now() + Duration::from_secs(3);
+            while WORKERS.load(Ordering::Acquire) != 0 && Instant::now() < released_by {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                WORKERS.load(Ordering::Acquire),
+                0,
+                "cycle {cycle}: dropping streams should release every worker permit"
+            );
+        }
     }
 }
