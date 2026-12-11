@@ -462,13 +462,14 @@ impl ConduitApp {
                 .enumerate()
                 .map(|(index, reference)| {
                     let path = reference.path.clone();
+                    let remove_path = path.clone();
                     let full_path = display_path(&path);
                     let name = path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    h_flex()
+                    let chip = h_flex()
                         .id(("composer-file", index))
                         .debug_selector(|| format!("composer-file-{index}"))
                         .max_w(px(220.))
@@ -519,10 +520,15 @@ impl ConduitApp {
                                     cx,
                                     move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.remove_file(&path, window, cx);
+                                        this.remove_file(&remove_path, window, cx);
                                     },
                                 )),
-                        )
+                        );
+                    chat::image_attachment_hover_card(
+                        SharedString::from(format!("composer-file-preview-{index}")),
+                        path,
+                        chip,
+                    )
                 });
             tray = tray.child(
                 h_flex()

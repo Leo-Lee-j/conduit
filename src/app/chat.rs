@@ -3,6 +3,104 @@
 use super::*;
 use std::borrow::Cow;
 
+pub(super) fn image_attachment_hover_card<E>(
+    id: impl Into<ElementId>,
+    path: PathBuf,
+    trigger: E,
+) -> AnyElement
+where
+    E: IntoElement + 'static,
+{
+    if !crate::workspace_files::is_image(&path) {
+        return trigger.into_any_element();
+    }
+
+    gpui_kit::component::hover_card::HoverCard::new(id)
+        .trigger(trigger)
+        .content(move |_, _, cx| cx.new(|cx| ImageAttachmentPreview::new(path.clone(), cx)))
+        .into_any_element()
+}
+
+struct ImageAttachmentPreview {
+    path: PathBuf,
+    image: Option<Arc<RenderImage>>,
+    loading: bool,
+    _task: Task<()>,
+}
+
+impl ImageAttachmentPreview {
+    fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut preview = Self {
+            path: path.clone(),
+            image: None,
+            loading: true,
+            _task: Task::ready(()),
+        };
+        preview._task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (workspace, filename) = path
+                        .parent()
+                        .zip(path.file_name())
+                        .ok_or_else(|| "invalid image path".to_owned())?;
+                    let file =
+                        crate::workspace_files::read_image(&crate::workspace_files::FileKey {
+                            workspace: workspace.to_path_buf(),
+                            relative: PathBuf::from(filename),
+                        })?;
+                    let mut pixels = image::imageops::thumbnail(&file.pixels, 640, 480);
+                    for pixel in pixels.pixels_mut() {
+                        // GPUI's RenderImage consumes BGRA pixel data.
+                        pixel.0.swap(0, 2);
+                    }
+                    Ok::<_, String>(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.image = result.ok();
+                this.loading = false;
+                cx.notify();
+            });
+        });
+        preview
+    }
+}
+
+impl Render for ImageAttachmentPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut card = v_flex().items_center().gap_2();
+        if let Some(image) = self.image.clone() {
+            card = card.child(img(image).max_w(px(420.)).max_h(px(320.)));
+            card = card.child(
+                div()
+                    .max_w(px(420.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(palette().muted))
+                    .child(crate::workspace_files::display_path(&self.path)),
+            );
+        } else if self.loading {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::text_static("catalog.loading")),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::text_static(
+                        "workspace_files.invalid_or_unsupported_image",
+                    )),
+            );
+        }
+        card
+    }
+}
+
 pub(super) fn activates_link(event: &ClickEvent) -> bool {
     match event {
         ClickEvent::Mouse(click) => {
@@ -1440,6 +1538,13 @@ impl ConduitApp {
                     .children(references.iter().enumerate().map(|(file_index, mention)| {
                         let path = Path::new(mention);
                         let link = mention.to_string();
+                        let preview_path = if path.is_absolute() {
+                            path.to_path_buf()
+                        } else {
+                            workspace
+                                .map(|workspace| workspace.path.join(path))
+                                .unwrap_or_else(|| path.to_path_buf())
+                        };
                         let name = path
                             .file_name()
                             .unwrap_or_default()
@@ -1452,7 +1557,7 @@ impl ConduitApp {
                                 .map(|workspace| display_path(&workspace.path.join(path)))
                                 .unwrap_or_else(|| mention.to_string())
                         };
-                        Button::new(SharedString::from(format!(
+                        let chip = Button::new(SharedString::from(format!(
                             "user-file-{index}-{file_index}"
                         )))
                         .ghost()
@@ -1488,6 +1593,11 @@ impl ConduitApp {
                                 .text_size(px(11.))
                                 .text_color(rgb(palette().muted))
                                 .child(name),
+                        );
+                        image_attachment_hover_card(
+                            SharedString::from(format!("user-file-preview-{index}-{file_index}")),
+                            preview_path,
+                            chip,
                         )
                     }));
                 let copy_id = SharedString::from(format!("user-copy-{}-{}", session_id, item.key));
