@@ -6,6 +6,7 @@ mod native_commands;
 mod native_models;
 mod pairing;
 mod permissions;
+mod providers;
 mod session_management;
 mod workspace_scope;
 

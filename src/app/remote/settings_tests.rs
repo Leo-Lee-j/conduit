@@ -148,6 +148,7 @@ fn remote_session_defaults_validate_choices_and_wait_for_the_save_receipt(cx: &m
     let (host, _) = Host::start("", None).unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            app.store.providers.clear();
             app.store.providers.push(remote_model_service());
             let before = app.remote_session_defaults(&host, Provider::Codex).unwrap();
             let json = serde_json::to_string(&before).unwrap();
@@ -244,6 +245,7 @@ fn failed_remote_session_defaults_save_preserves_a_later_desktop_choice(cx: &mut
     let (host, _) = Host::start("", None).unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            app.store.providers.clear();
             app.store.providers.push(remote_model_service());
             app.persistence =
                 crate::persistence::Persistence::with_writer(|_| Err("disk full".into()));
@@ -275,6 +277,129 @@ fn failed_remote_session_defaults_save_preserves_a_later_desktop_choice(cx: &mut
             let current = app.store.session_defaults.get(&Provider::Codex).unwrap();
             assert_eq!(current.channel, ModelChannel::Cli);
             assert!(current.model.is_none());
+        });
+    });
+    host.stop();
+}
+
+#[gpui_kit::test]
+fn remote_model_service_projection_hides_credentials_and_waits_for_save(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-model-service-save");
+    let (host, _) = Host::start("", None).unwrap();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.store.providers.clear();
+            app.store.providers.push(remote_model_service());
+            let projected = app
+                .remote_scoped_read(
+                    &host,
+                    &WorkspaceScope::All {},
+                    Read::Provider("remote-default-test".into()),
+                    cx,
+                )
+                .unwrap();
+            let projected = serde_json::to_string(&projected).unwrap();
+            assert!(projected.contains("Test proxy"));
+            assert!(projected.contains("proxy.invalid"));
+            assert!(projected.contains("stored"));
+            assert!(!projected.contains("protected-test-secret"));
+            assert!(!projected.contains("protected_api_key"));
+
+            let before = app.store.providers[0].clone();
+            let expected_version = model_service_version(&host, &before);
+            let (saved, persisted) = std::sync::mpsc::channel();
+            app.persistence = crate::persistence::Persistence::with_writer(move |store| {
+                saved
+                    .send((
+                        store.providers[0].name.clone(),
+                        store.providers[0].protected_api_key.clone(),
+                    ))
+                    .map_err(|_| "test receiver exited".to_owned())
+            });
+            assert!(
+                app.remote_patch_model_service(
+                    &host,
+                    "provider-update",
+                    &before.id,
+                    &expected_version,
+                    remote::settings::ProviderPatch {
+                        name: Some("Updated proxy".into()),
+                        base_url: None,
+                        models: None,
+                        credential: Some(remote::settings::CredentialWrite::Keep {}),
+                    },
+                    cx,
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(app.remote.pending.len(), 1);
+            app.persistence.flush();
+            assert_eq!(
+                persisted.recv().unwrap(),
+                ("Updated proxy".into(), before.protected_api_key.clone())
+            );
+            app.poll_remote(window, cx);
+            assert!(app.remote.pending.is_empty());
+            let after = app.store.providers[0].clone();
+            assert_ne!(model_service_version(&host, &after), expected_version);
+            assert_eq!(after.protected_api_key, before.protected_api_key);
+            assert_eq!(
+                app.remote_patch_model_service(
+                    &host,
+                    "provider-stale",
+                    &before.id,
+                    &expected_version,
+                    remote::settings::ProviderPatch {
+                        name: Some("Stale proxy".into()),
+                        base_url: None,
+                        models: None,
+                        credential: None,
+                    },
+                    cx,
+                )
+                .unwrap_err()
+                .http_status,
+                412
+            );
+        });
+    });
+    host.stop();
+}
+
+#[gpui_kit::test]
+fn failed_remote_model_service_save_preserves_a_later_desktop_edit(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = fixture(cx, "remote-model-service-rollback");
+    let (host, _) = Host::start("", None).unwrap();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.store.providers.clear();
+            app.store.providers.push(remote_model_service());
+            app.persistence =
+                crate::persistence::Persistence::with_writer(|_| Err("disk full".into()));
+            let before = app.store.providers[0].clone();
+            let version = model_service_version(&host, &before);
+            app.remote_patch_model_service(
+                &host,
+                "provider-failure",
+                &before.id,
+                &version,
+                remote::settings::ProviderPatch {
+                    name: Some("Remote edit".into()),
+                    base_url: None,
+                    models: None,
+                    credential: None,
+                },
+                cx,
+            )
+            .unwrap();
+            app.store.providers[0].name = "Later desktop edit".into();
+            app.persistence.flush();
+            app.poll_remote(window, cx);
+            assert!(app.remote.pending.is_empty());
+            assert_eq!(app.store.providers[0].name, "Later desktop edit");
         });
     });
     host.stop();

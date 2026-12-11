@@ -128,6 +128,22 @@
         <p id="default-model-hint" class="muted" role="status"></p>
         <button id="default-model-save" class="primary" type="button">保存模型默认</button>
       </fieldset>
+      <fieldset id="provider-settings" hidden>
+        <legend>模型服务</legend>
+        <label for="provider-select">已配置服务</label><select id="provider-select"></select>
+        <div class="service-actions"><button id="provider-new" type="button">添加服务</button><button id="provider-delete" class="danger-quiet" type="button">删除服务</button></div>
+        <label for="provider-engine">引擎</label><select id="provider-engine"></select>
+        <label for="provider-name">服务名称</label><input id="provider-name" maxlength="256" autocomplete="off" required>
+        <label for="provider-url">服务地址</label><input id="provider-url" type="url" maxlength="2048" inputmode="url" autocomplete="url" required>
+        <label for="provider-models">模型 ID（每行一个）</label><textarea id="provider-models" rows="4" maxlength="130000" spellcheck="false" required></textarea>
+        <label for="provider-credential-mode">API Key</label><select id="provider-credential-mode">
+          <option value="keep">保留当前凭据</option><option value="set">设置新凭据</option><option value="use_env">使用环境变量</option><option value="clear">清除凭据</option>
+        </select>
+        <input id="provider-key" type="password" maxlength="16384" autocomplete="new-password" placeholder="输入新的 API Key" hidden>
+        <input id="provider-env" maxlength="256" autocomplete="off" spellcheck="false" placeholder="环境变量名称" hidden>
+        <p id="provider-hint" class="muted" role="status"></p>
+        <div class="dialog-actions service-actions-bottom"><button id="provider-refresh" type="button">重新载入</button><button id="provider-save" class="primary" type="button">保存服务</button></div>
+      </fieldset>
     </form>
   </dialog>
   <dialog id="permission-dialog" class="sheet" aria-labelledby="permission-title">

@@ -1380,7 +1380,7 @@
       "post": {
         "operationId": "createProvider",
         "summary": "Create a local model service.",
-        "description": " Required scope: configure.",
+        "description": "Credential action must be set, use_env or clear when creating. Required scope: configure.",
         "security": [
           {
             "RemoteCookie": []
@@ -1484,7 +1484,7 @@
       "patch": {
         "operationId": "patchProvider",
         "summary": "Commit local model service changes.",
-        "description": "CCS/native sources are read-only. Credential action is explicit; never echo submitted values. Required scope: configure.",
+        "description": "CCS sources are read-only and the engine cannot be changed. Credential action is explicit; never echo submitted values. Required scope: configure.",
         "security": [
           {
             "RemoteCookie": []
@@ -3311,6 +3311,7 @@
             "type": "string",
             "enum": [
               "local",
+              "local_import",
               "ccs",
               "native"
             ]

@@ -103,6 +103,11 @@ pub(crate) enum Read {
     System,
     Settings,
     SessionDefaults(crate::domain::Provider),
+    Providers {
+        offset: usize,
+        limit: usize,
+    },
+    Provider(String),
     Workspaces {
         offset: usize,
     },
@@ -141,6 +146,16 @@ pub(crate) enum Write {
         engine: crate::domain::Provider,
         version: String,
         patch: settings::DefaultsPatch,
+    },
+    CreateProvider(settings::CreateProvider),
+    PatchProvider {
+        id: String,
+        version: String,
+        patch: settings::ProviderPatch,
+    },
+    DeleteProvider {
+        id: String,
+        version: String,
     },
     Create {
         workspace: String,
@@ -189,7 +204,11 @@ pub(crate) enum Capability {
 impl Write {
     pub(crate) fn capability(&self) -> Capability {
         match self {
-            Self::Settings { .. } | Self::SessionDefaults { .. } => Capability::Configure,
+            Self::Settings { .. }
+            | Self::SessionDefaults { .. }
+            | Self::CreateProvider(_)
+            | Self::PatchProvider { .. }
+            | Self::DeleteProvider { .. } => Capability::Configure,
             _ => Capability::Control,
         }
     }

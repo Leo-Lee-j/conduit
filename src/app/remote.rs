@@ -169,6 +169,12 @@ enum SavedChange {
         before: Option<crate::store::SessionDefaults>,
         applied: crate::store::SessionDefaults,
     },
+    ModelService {
+        id: String,
+        index: usize,
+        before: Option<crate::providers::ModelProvider>,
+        applied: Option<crate::providers::ModelProvider>,
+    },
     Created {
         id: u64,
         revision: u64,
@@ -197,7 +203,9 @@ enum SavedChange {
 impl SavedChange {
     fn id(&self) -> Option<u64> {
         match self {
-            Self::Settings { .. } | Self::SessionDefaults { .. } => None,
+            Self::Settings { .. } | Self::SessionDefaults { .. } | Self::ModelService { .. } => {
+                None
+            }
             Self::Created { id, .. }
             | Self::Metadata { id, .. }
             | Self::Model { id, .. }
@@ -236,6 +244,64 @@ fn session_defaults_version(
         .expect("remote session defaults are serializable")
         .hash(&mut hash);
     format!("\"{}-defaults-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn model_service_version(host: &Host, provider: &crate::providers::ModelProvider) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(provider)
+        .expect("model service is serializable")
+        .hash(&mut hash);
+    format!("\"{}-provider-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn same_model_service(
+    left: Option<&crate::providers::ModelProvider>,
+    right: Option<&crate::providers::ModelProvider>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            serde_json::to_vec(left).ok() == serde_json::to_vec(right).ok()
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn apply_remote_credential(
+    provider: &mut crate::providers::ModelProvider,
+    credential: remote::settings::CredentialWrite,
+    creating: bool,
+) -> Result<(), Fault> {
+    use remote::settings::CredentialWrite;
+    match credential {
+        CredentialWrite::Keep {} if !creating => {}
+        CredentialWrite::Keep {} => return Err(invalid_model_service()),
+        CredentialWrite::Set { value } => {
+            provider.protected_api_key = Some(
+                crate::providers::credentials::protect(&value)
+                    .map_err(|_| invalid_model_service())?,
+            );
+            provider.api_key_env.clear();
+        }
+        CredentialWrite::UseEnv { name } => {
+            provider.protected_api_key = None;
+            provider.api_key_env = name;
+        }
+        CredentialWrite::Clear {} => {
+            provider.protected_api_key = None;
+            provider.api_key_env.clear();
+        }
+    }
+    Ok(())
+}
+
+fn invalid_model_service() -> Fault {
+    Fault::new(
+        422,
+        "validation_failed",
+        "Check the model service fields and credential settings.",
+    )
 }
 
 fn metadata_version(host: &Host, session: &SessionRecord) -> String {
@@ -459,7 +525,13 @@ impl ConduitApp {
                 if !active || !host.authorized(&device) {
                     let _ = reply.send(Err(Fault::unavailable()));
                 } else if let Some(scope) = host.device_scope(&device) {
-                    let is_settings = matches!(&query, Read::Settings | Read::SessionDefaults(_));
+                    let is_settings = matches!(
+                        &query,
+                        Read::Settings
+                            | Read::SessionDefaults(_)
+                            | Read::Providers { .. }
+                            | Read::Provider(_)
+                    );
                     if is_settings && host.device_configure(&device) != Some(true) {
                         let _ = reply.send(Err(Fault::new(
                             403,
@@ -516,6 +588,15 @@ impl ConduitApp {
                         patch,
                     } => self
                         .remote_set_session_defaults(host, &operation, engine, &version, patch, cx),
+                    Write::CreateProvider(patch) => {
+                        self.remote_create_model_service(host, &operation, patch, cx)
+                    }
+                    Write::PatchProvider { id, version, patch } => {
+                        self.remote_patch_model_service(host, &operation, &id, &version, patch, cx)
+                    }
+                    Write::DeleteProvider { id, version } => {
+                        self.remote_delete_model_service(host, &operation, &id, &version, cx)
+                    }
                     command => self.remote_write(host, &operation, command, cx),
                 };
                 match result {
@@ -549,7 +630,8 @@ impl ConduitApp {
                 "notifications": self.remote_scope_notifications(host, scope),
                 "session_management": {"version": 1},
                 "session_permissions": {"version": 1},
-                "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
+                "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label(),
+                    "model_services": engine.descriptor().capabilities.model_services}))}),
             ),
             Read::Settings => {
                 let settings = remote::settings::Settings {
@@ -570,6 +652,37 @@ impl ConduitApp {
             Read::SessionDefaults(engine) => {
                 let defaults = self.remote_session_defaults(host, engine)?;
                 serde_json::to_value(defaults).map_err(|_| Fault::unavailable())
+            }
+            Read::Providers { offset, limit } => {
+                let total = self.store.providers.len();
+                let start = offset.min(total);
+                let end = start.saturating_add(limit.min(100)).min(total);
+                let mut model_count = 0usize;
+                let items = self.store.providers[start..end]
+                    .iter()
+                    .map(|provider| {
+                        model_count = model_count.saturating_add(provider.models.len());
+                        if model_count > 4096 || provider.models.len() > 1000 {
+                            return Err(Fault::unavailable());
+                        }
+                        self.remote_model_service(host, provider)
+                    })
+                    .collect::<Result<Vec<_>, Fault>>()?;
+                Ok(serde_json::to_value(remote::settings::ProviderPage {
+                    items,
+                    next_cursor: (end < total).then(|| end.to_string()),
+                })
+                .map_err(|_| Fault::unavailable())?)
+            }
+            Read::Provider(id) => {
+                let provider = self
+                    .store
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == id)
+                    .ok_or_else(Fault::missing)?;
+                serde_json::to_value(self.remote_model_service(host, provider)?)
+                    .map_err(|_| Fault::unavailable())
             }
             Read::Workspaces { offset } => {
                 let workspaces: Vec<_> = self
@@ -859,6 +972,66 @@ impl ConduitApp {
         })
     }
 
+    fn remote_model_service(
+        &self,
+        host: &Host,
+        provider: &crate::providers::ModelProvider,
+    ) -> Result<remote::settings::Provider, Fault> {
+        use crate::providers::ProviderSource;
+        if provider.id.is_empty()
+            || provider.id.len() > 128
+            || provider.name.is_empty()
+            || provider.name.len() > 256
+            || provider.name.chars().any(char::is_control)
+            || provider.base_url.len() > 2048
+            || provider.base_url.chars().any(char::is_control)
+            || provider.models.len() > 1000
+            || provider.models.iter().any(|model| {
+                model.is_empty() || model.len() > 128 || model.chars().any(char::is_control)
+            })
+            || provider.api_key_env.len() > 256
+        {
+            return Err(Fault::unavailable());
+        }
+        let source = match &provider.source {
+            ProviderSource::Local => "local",
+            ProviderSource::LocalImport { .. } => "local_import",
+            ProviderSource::Ccs { .. } => "ccs",
+        };
+        let mode = if provider.protected_api_key.is_some() {
+            remote::settings::CredentialMode::Stored
+        } else if !provider.api_key_env.is_empty() {
+            remote::settings::CredentialMode::Environment
+        } else {
+            remote::settings::CredentialMode::None
+        };
+        let configured = match mode {
+            remote::settings::CredentialMode::None => false,
+            remote::settings::CredentialMode::Stored => true,
+            remote::settings::CredentialMode::Environment => std::env::var(&provider.api_key_env)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty()),
+        };
+        Ok(remote::settings::Provider {
+            id: provider.id.clone(),
+            version: model_service_version(host, provider),
+            engine: engine_id(provider.engine),
+            name: provider.name.clone(),
+            source: source.into(),
+            read_only: !provider.source.is_local(),
+            read_only_reason: (!provider.source.is_local())
+                .then(|| "This service is managed by its original source.".into()),
+            base_url: provider.base_url.clone(),
+            models: provider.models.clone(),
+            credential: remote::settings::CredentialState {
+                mode,
+                configured,
+                environment_name: (mode == remote::settings::CredentialMode::Environment)
+                    .then(|| provider.api_key_env.clone()),
+            },
+        })
+    }
+
     fn remote_set_session_defaults(
         &mut self,
         host: &Host,
@@ -1078,6 +1251,187 @@ impl ConduitApp {
             "run_id": active.map(|run| &run.usage_key), "queued": self.queued_messages.contains_key(&id) || self.session_control.queue_saves.contains_key(&id)})
     }
 
+    fn remote_create_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        patch: remote::settings::CreateProvider,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        if !self.remote_writable() || self.store.providers.len() >= 256 {
+            return Err(Fault::unavailable());
+        }
+        let engine = Provider::ALL
+            .into_iter()
+            .find(|engine| engine_id(*engine) == patch.engine)
+            .filter(|engine| engine.descriptor().capabilities.model_services)
+            .ok_or_else(invalid_model_service)?;
+        let id = format!(
+            "remote-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let mut provider = crate::providers::ModelProvider {
+            id: id.clone(),
+            name: patch.name,
+            engine,
+            base_url: patch.base_url,
+            api_key_env: String::new(),
+            protected_api_key: None,
+            models: patch.models,
+            source: crate::providers::ProviderSource::Local,
+            model_metadata: Vec::new(),
+            claude_models: None,
+        };
+        apply_remote_credential(&mut provider, patch.credential, true)?;
+        provider.validate().map_err(|_| invalid_model_service())?;
+        if self.store.providers.iter().any(|item| item.id == id) {
+            return Err(Fault::conflict(
+                "A service with this identifier already exists.",
+            ));
+        }
+        let index = self.store.providers.len();
+        self.store.providers.push(provider.clone());
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id,
+                index,
+                before: None,
+                applied: Some(provider),
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_patch_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        id: &str,
+        expected: &str,
+        patch: remote::settings::ProviderPatch,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let index = self
+            .store
+            .providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .ok_or_else(Fault::missing)?;
+        let before = self.store.providers[index].clone();
+        if !before.source.is_local() {
+            return Err(Fault::new(
+                403,
+                "source_read_only",
+                "This service is managed by its original source.",
+            ));
+        }
+        if expected != model_service_version(host, &before) {
+            return Err(stale());
+        }
+        let mut applied = before.clone();
+        if let Some(name) = patch.name {
+            applied.name = name;
+        }
+        if let Some(base_url) = patch.base_url {
+            applied.base_url = base_url;
+        }
+        if let Some(models) = patch.models {
+            applied.models = models;
+            applied
+                .model_metadata
+                .retain(|metadata| applied.models.iter().any(|id| id == &metadata.id));
+        }
+        if let Some(credential) = patch.credential {
+            apply_remote_credential(&mut applied, credential, false)?;
+        }
+        applied.validate().map_err(|_| invalid_model_service())?;
+        if same_model_service(Some(&before), Some(&applied)) {
+            return Err(Fault::conflict("This service already has those values."));
+        }
+        self.store.providers[index] = applied.clone();
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id: id.to_owned(),
+                index,
+                before: Some(before),
+                applied: Some(applied),
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_delete_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        id: &str,
+        expected: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let index = self
+            .store
+            .providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .ok_or_else(Fault::missing)?;
+        let before = self.store.providers[index].clone();
+        if !before.source.is_local() {
+            return Err(Fault::new(
+                403,
+                "source_read_only",
+                "This service is managed by its original source.",
+            ));
+        }
+        if expected != model_service_version(host, &before) {
+            return Err(stale());
+        }
+        if !self.provider_references(id).is_empty() {
+            return Err(Fault::conflict(
+                "This service is still used by a default or existing session.",
+            ));
+        }
+        self.store.providers.remove(index);
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id: id.to_owned(),
+                index,
+                before: Some(before),
+                applied: None,
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
     fn remote_set_settings(
         &mut self,
         host: &Host,
@@ -1151,7 +1505,11 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
-            Write::Settings { .. } | Write::SessionDefaults { .. } => {
+            Write::Settings { .. }
+            | Write::SessionDefaults { .. }
+            | Write::CreateProvider(_)
+            | Write::PatchProvider { .. }
+            | Write::DeleteProvider { .. } => {
                 return Err(Fault::unavailable());
             }
             Write::Permission {
@@ -1530,6 +1888,10 @@ impl ConduitApp {
             SavedChange::SessionDefaults { engine, .. } => {
                 json!({"defaults": true, "engine": engine_id(*engine)})
             }
+            SavedChange::ModelService { id, applied, .. } => json!({
+                "provider_id": id,
+                "deleted": applied.is_none()
+            }),
             _ => json!({"session_id": change.id().expect("session change").to_string()}),
         };
         host.saving(operation, result);
@@ -1581,6 +1943,30 @@ impl ConduitApp {
                     } else {
                         self.store.session_defaults.remove(&engine);
                     }
+                }
+            }
+            SavedChange::ModelService {
+                id,
+                index,
+                before,
+                applied,
+            } => {
+                let current_index = self
+                    .store
+                    .providers
+                    .iter()
+                    .position(|provider| provider.id == id);
+                let current = current_index.map(|index| &self.store.providers[index]);
+                if same_model_service(current, applied.as_ref()) {
+                    if let Some(current_index) = current_index {
+                        self.store.providers.remove(current_index);
+                    }
+                    if let Some(before) = before {
+                        self.store
+                            .providers
+                            .insert(index.min(self.store.providers.len()), before);
+                    }
+                    cx.emit(crate::providers::ProviderCatalogChanged);
                 }
             }
             SavedChange::Permission {
@@ -1705,6 +2091,11 @@ impl ConduitApp {
                         SavedChange::SessionDefaults { engine, .. } => {
                             json!({"defaults": true, "engine": engine_id(*engine), "saved": true})
                         }
+                        SavedChange::ModelService { id, applied, .. } => json!({
+                            "provider_id": id,
+                            "deleted": applied.is_none(),
+                            "saved": true
+                        }),
                         _ => json!({
                             "session_id": pending.change.id().expect("session change").to_string(),
                             "saved": true

@@ -28,9 +28,12 @@ impl ConduitApp {
         query: &Read,
     ) -> Result<(), Fault> {
         match query {
-            Read::System | Read::Settings | Read::SessionDefaults(_) | Read::Workspaces { .. } => {
-                Ok(())
-            }
+            Read::System
+            | Read::Settings
+            | Read::SessionDefaults(_)
+            | Read::Providers { .. }
+            | Read::Provider(_)
+            | Read::Workspaces { .. } => Ok(()),
             Read::Sessions { workspace, .. } => {
                 if scope.allows(workspace) {
                     Ok(())
@@ -55,7 +58,11 @@ impl ConduitApp {
         command: &Write,
     ) -> Result<(), Fault> {
         match command {
-            Write::Settings { .. } | Write::SessionDefaults { .. } => Ok(()),
+            Write::Settings { .. }
+            | Write::SessionDefaults { .. }
+            | Write::CreateProvider(_)
+            | Write::PatchProvider { .. }
+            | Write::DeleteProvider { .. } => Ok(()),
             Write::Create { workspace, .. } => {
                 if scope.allows(workspace) {
                     Ok(())

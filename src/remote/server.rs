@@ -536,6 +536,11 @@ fn router(host: Host) -> Router {
             "/settings/defaults/{engine}",
             get(session_defaults).patch(patch_session_defaults),
         )
+        .route("/providers", get(providers).post(create_provider))
+        .route(
+            "/providers/{provider_id}",
+            get(provider).patch(patch_provider).delete(delete_provider),
+        )
         .route("/workspaces", get(workspaces))
         .route("/workspaces/{workspace}/sessions", get(sessions))
         .route("/sessions", post(create))
@@ -887,7 +892,10 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response
 
 async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
-    let settings = matches!(&query, Read::Settings | Read::SessionDefaults(_));
+    let settings = matches!(
+        &query,
+        Read::Settings | Read::SessionDefaults(_) | Read::Providers { .. } | Read::Provider(_)
+    );
     if settings && host.device_configure(&device.id) != Some(true) {
         return Err(permissions::configure_denied());
     }
@@ -931,6 +939,7 @@ async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, F
 #[derive(Default, Deserialize)]
 struct Page {
     cursor: Option<usize>,
+    limit: Option<usize>,
     archived: Option<bool>,
     tools: Option<bool>,
 }
@@ -955,6 +964,30 @@ async fn workspaces(
 
 async fn settings(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
     read(host, headers, Read::Settings).await
+}
+
+async fn providers(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Query(page): Query<Page>,
+) -> Result<Response, Fault> {
+    read(
+        host,
+        headers,
+        Read::Providers {
+            offset: page.cursor.unwrap_or(0),
+            limit: page.limit.unwrap_or(50).clamp(1, 100),
+        },
+    )
+    .await
+}
+
+async fn provider(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+) -> Result<Response, Fault> {
+    read(host, headers, Read::Provider(provider_id)).await
 }
 
 fn provider_from_id(id: &str) -> Option<crate::domain::Provider> {
@@ -1009,6 +1042,68 @@ async fn patch_settings(
         "settings",
         &body,
         Write::Settings { version, patch },
+    )
+}
+
+async fn create_provider(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    let patch: super::settings::CreateProvider = decode(&headers, &body)?;
+    patch.validate()?;
+    submit(
+        host,
+        headers,
+        "providers:create",
+        &body,
+        Write::CreateProvider(patch),
+    )
+}
+
+async fn patch_provider(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    if provider_id.is_empty() || provider_id.len() > 128 {
+        return Err(invalid());
+    }
+    let patch: super::settings::ProviderPatch = decode(&headers, &body)?;
+    patch.validate()?;
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        &format!("providers:{provider_id}"),
+        &body,
+        Write::PatchProvider {
+            id: provider_id,
+            version,
+            patch,
+        },
+    )
+}
+
+async fn delete_provider(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+) -> Result<impl IntoResponse, Fault> {
+    if provider_id.is_empty() || provider_id.len() > 128 {
+        return Err(invalid());
+    }
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        &format!("providers:{provider_id}"),
+        &[],
+        Write::DeleteProvider {
+            id: provider_id,
+            version,
+        },
     )
 }
 async fn sessions(

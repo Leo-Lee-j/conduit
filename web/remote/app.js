@@ -24,6 +24,7 @@ const model = {
   sessionFresh: false, models: null, statusRequest: null,
   permissions: null, permissionsStale: false, permissionSequence: 0,
   settings: null, settingsVersion: null, defaultModels: null, defaultSequence: 0,
+  providers: [], providerDraft: null, providerSequence: 0,
   lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -134,6 +135,7 @@ function controls() {
     : session?.state === "external_unknown" ? "尚无法确认原生会话状态，暂不可发送。请检查电脑上的原窗口。" : "";
   syncApprovalControls();
   if (model.settings) syncSettingsControls();
+  if (model.providerDraft) syncProviderControls();
 }
 
 function syncApprovalControls() {
@@ -942,7 +944,7 @@ function submit(request) {
 }
 
 async function startRequest(request) {
-  const allowed = ["settings", "defaults"].includes(request.kind)
+  const allowed = ["settings", "defaults", "provider-create", "provider-save", "provider-delete"].includes(request.kind)
     ? model.system?.device_permissions?.configure === true
     : model.system?.writable === true;
   if (model.pending || !model.online || !model.ready || !allowed) return;
@@ -1046,6 +1048,18 @@ async function checkPending(first = false) {
           }
         }
         notice("新会话默认模型已保存", 3000);
+      }
+      else if (["provider-create", "provider-save", "provider-delete"].includes(request.kind)) {
+        if (operation.result?.saved !== true || operation.host_epoch !== request.epoch || operation.id !== request.id) throw new Error("模型服务保存结果尚未确认");
+        $("provider-key").value = "";
+        model.providerDraft = null;
+        try {
+          await loadProviders(model.generation);
+          if (model.defaultModels?.engine) await loadDefaultModels(model.defaultModels.engine, model.generation);
+        } catch (error) {
+          $("provider-hint").textContent = error.message;
+        }
+        notice(request.kind === "provider-delete" ? "模型服务已删除" : "模型服务已保存", 3000);
       }
       else notice("已保存", 3000);
       remember(null);
@@ -1357,6 +1371,119 @@ function syncSettingsControls() {
   $("default-model-save").disabled = defaultsDisabled || !sessionDefaultsChanged();
 }
 
+function providerDraftValues() {
+  return {
+    name: $("provider-name").value.trim(),
+    base_url: $("provider-url").value.trim(),
+    models: $("provider-models").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
+  };
+}
+
+function providerCredential() {
+  const action = $("provider-credential-mode").value;
+  if (action === "set") return {action, value: $("provider-key").value};
+  if (action === "use_env") return {action, name: $("provider-env").value.trim()};
+  return {action};
+}
+
+function selectedProvider() {
+  const id = $("provider-select").value;
+  return model.providers.find(provider => provider.id === id) || null;
+}
+
+function providerEngineOptions() {
+  return (model.system?.engines || []).filter(engine => engine.model_services === true);
+}
+
+function syncProviderControls() {
+  const draft = model.providerDraft;
+  const configure = model.online && model.ready && model.system?.device_permissions?.configure === true && !model.pending;
+  const readOnly = !!draft?.provider?.read_only;
+  const creating = !!draft?.creating;
+  const fields = ["provider-name", "provider-url", "provider-models", "provider-credential-mode", "provider-key", "provider-env"];
+  for (const id of fields) $(id).disabled = !configure || (!creating && readOnly) || !!model.pending;
+  $("provider-engine").disabled = !configure || !creating || !!model.pending;
+  $("provider-select").disabled = !configure || !!model.pending;
+  $("provider-new").disabled = !configure || !!model.pending;
+  $("provider-refresh").disabled = !configure || !!model.pending;
+  $("provider-delete").disabled = !configure || creating || readOnly || !!model.pending;
+  const values = providerDraftValues();
+  const mode = $("provider-credential-mode").value;
+  $("provider-key").hidden = mode !== "set";
+  $("provider-env").hidden = mode !== "use_env";
+  const changed = creating || !draft?.provider || values.name !== draft.provider.name
+    || values.base_url !== draft.provider.base_url
+    || JSON.stringify(values.models) !== JSON.stringify(draft.provider.models)
+    || mode !== "keep";
+  $("provider-save").disabled = !configure || readOnly || !draft || !values.name || !values.base_url
+    || values.models.length === 0 || (creating && mode === "keep")
+    || (mode === "set" && !$("provider-key").value.trim())
+    || (mode === "use_env" && !$("provider-env").value.trim()) || !changed;
+  const credential = draft?.provider?.credential;
+  $("provider-hint").textContent = readOnly
+    ? (draft.provider.read_only_reason || "此服务由原来源管理，只能查看。")
+    : credential?.configured
+      ? (credential.mode === "environment" ? "凭据已配置（环境变量 " + credential.environment_name + "），不会显示原值。" : "凭据已配置，不会显示原值。")
+      : "API Key 只会发送到被控电脑，并不会保存到浏览器。";
+}
+
+function renderProviders() {
+  const list = model.providers;
+  const select = $("provider-select");
+  const previous = select.value;
+  select.replaceChildren(...list.map(provider => new Option(provider.name + " · " + provider.engine, provider.id)));
+  const selected = list.some(provider => provider.id === previous) ? previous : list[0]?.id || "";
+  select.value = selected;
+  if (selected) {
+    const provider = list.find(item => item.id === selected);
+    model.providerDraft = {provider, creating: false};
+    $("provider-engine").value = provider.engine;
+    $("provider-name").value = provider.name;
+    $("provider-url").value = provider.base_url;
+    $("provider-models").value = provider.models.join("\n");
+    $("provider-credential-mode").value = "keep";
+    $("provider-key").value = "";
+    $("provider-env").value = provider.credential.environment_name || "";
+  } else {
+    providerNewDraft();
+  }
+  syncProviderControls();
+}
+
+function providerNewDraft() {
+  const engine = providerEngineOptions()[0]?.id || "";
+  model.providerDraft = {creating: true, provider: null};
+  $("provider-engine").value = engine;
+  $("provider-name").value = "";
+  $("provider-url").value = "";
+  $("provider-models").value = "";
+  $("provider-credential-mode").value = "set";
+  $("provider-key").value = "";
+  $("provider-env").value = "";
+  syncProviderControls();
+}
+
+async function loadProviders(generation) {
+  const sequence = ++model.providerSequence;
+  const items = [];
+  let cursor;
+  do {
+    const path = "/providers?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+    const page = await api(path);
+    if (generation !== model.generation || sequence !== model.providerSequence) return;
+    if (!Array.isArray(page?.items) || page.items.length > 100) throw new Error("桌面返回的模型服务目录不完整，请刷新后重试。");
+    items.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  if (items.length > 256 || items.some(item => !item || typeof item.id !== "string" || typeof item.version !== "string"
+    || typeof item.engine !== "string" || typeof item.name !== "string" || typeof item.base_url !== "string"
+    || !Array.isArray(item.models) || !item.credential || typeof item.credential.mode !== "string")) {
+    throw new Error("桌面返回的模型服务目录不完整，请刷新后重试。");
+  }
+  model.providers = items;
+  renderProviders();
+}
+
 function selectedDefaultModel() {
   const catalog = model.defaultModels;
   if (!catalog) return null;
@@ -1466,6 +1593,9 @@ $("open-settings").addEventListener("click", async () => {
     const engines = model.system?.engines || [];
     $("app-default-engine").replaceChildren(...engines.map(engine => new Option(engine.name, engine.id)));
     $("default-model-settings").hidden = engines.length === 0;
+    const serviceEngines = providerEngineOptions();
+    $("provider-engine").replaceChildren(...serviceEngines.map(engine => new Option(engine.name, engine.id)));
+    $("provider-settings").hidden = serviceEngines.length === 0;
     model.defaultModels = null;
     if (engines.length) {
       $("app-default-engine").value = engines[0].id;
@@ -1476,6 +1606,15 @@ $("open-settings").addEventListener("click", async () => {
         $("default-model-settings").hidden = [404, 405].includes(error.status);
         $("default-model-hint").textContent = [404, 405].includes(error.status)
           ? "此电脑暂不支持远程修改新会话默认模型。" : error.message;
+      }
+    }
+    model.providers = [];
+    model.providerDraft = null;
+    if (serviceEngines.length) {
+      try {
+        await loadProviders(generation);
+      } catch (error) {
+        $("provider-hint").textContent = error.message;
       }
     }
     syncSettingsControls();
@@ -1502,6 +1641,46 @@ $("default-model-save").addEventListener("click", () => {
   void startRequest(requestInfo(
     "/settings/defaults/" + encodeURIComponent(catalog.engine),
     "defaults", selection, catalog.version, "PATCH"));
+});
+$("provider-select").addEventListener("change", () => renderProviders());
+$("provider-new").addEventListener("click", providerNewDraft);
+$("provider-refresh").addEventListener("click", () => {
+  void loadProviders(model.generation).catch(error => { $("provider-hint").textContent = error.message; });
+});
+for (const id of ["provider-engine", "provider-name", "provider-url", "provider-models", "provider-credential-mode", "provider-key", "provider-env"]) {
+  $(id).addEventListener("input", syncProviderControls);
+  $(id).addEventListener("change", syncProviderControls);
+}
+$("provider-save").addEventListener("click", () => {
+  syncProviderControls();
+  const draft = model.providerDraft;
+  if (!draft || $("provider-save").disabled) return;
+  const values = providerDraftValues();
+  const credential = providerCredential();
+  if (draft.creating) {
+    const body = {engine:$("provider-engine").value, ...values, credential};
+    const request = requestInfo("/providers", "provider-create", body, undefined, "POST");
+    if (credential.action === "set") request.sensitive = true;
+    void startRequest(request);
+    return;
+  }
+  const before = draft.provider;
+  const patch = {};
+  if (values.name !== before.name) patch.name = values.name;
+  if (values.base_url !== before.base_url) patch.base_url = values.base_url;
+  if (JSON.stringify(values.models) !== JSON.stringify(before.models)) patch.models = values.models;
+  if (credential.action !== "keep") patch.credential = credential;
+  if (!Object.keys(patch).length) return;
+  const request = requestInfo("/providers/" + encodeURIComponent(before.id), "provider-save", patch, before.version, "PATCH");
+  if (credential.action === "set") request.sensitive = true;
+  void startRequest(request);
+});
+$("provider-delete").addEventListener("click", () => {
+  const provider = selectedProvider();
+  if (!provider || $("provider-delete").disabled) return;
+  if (!window.confirm("删除模型服务“" + provider.name + "”？")) return;
+  const request = requestInfo("/providers/" + encodeURIComponent(provider.id), "provider-delete", undefined, provider.version, "DELETE");
+  void startRequest(request);
 });
 $("settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
