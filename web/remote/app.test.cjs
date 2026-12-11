@@ -9,6 +9,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const serviceWorkerSource = fs.readFileSync(path.join(__dirname, "service-worker.js"), "utf8");
+const documentSource = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const styleSource = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
 
 class Element {
   constructor(tag = "div") {
@@ -1015,4 +1017,11 @@ test("service worker serves the offline shell and leaves API and SSE on the netw
   assert.equal((await dispatched("/app.js?version=2")).intercepted, false);
   assert.equal((await dispatched("/app.css", "POST")).intercepted, false);
   assert.equal(networkCalls, 2);
+});
+
+test("keyboard users can skip navigation and dialog scrolling stays contained", () => {
+  assert.match(documentSource, /<a class="skip-link" href="#main-content">/);
+  assert.match(documentSource, /<main id="main-content" tabindex="-1">/);
+  assert.match(styleSource, /\.skip-link:focus-visible\s*\{[^}]*transform:\s*translateY\(0\)/);
+  assert.match(styleSource, /dialog\s*\{[^}]*overscroll-behavior:\s*contain/);
 });
