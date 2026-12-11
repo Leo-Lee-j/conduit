@@ -211,6 +211,9 @@ dialog form { display: grid; gap: 8px; }
 dialog p { font-size: 13px; }
 dialog label:not(.check) { margin-top: 4px; }
 .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+#default-model-settings { display: grid; gap: 7px; min-width: 0; margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+#default-model-settings legend { padding: 0 5px; font-size: 14px; font-weight: 600; }
+#default-model-settings p { margin: 2px 0 4px; }
 .switch-group { display: grid; margin-top: 6px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .check { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 6px 14px; color: var(--text); font-size: 15px; }
 .check + .check { border-top: 1px solid var(--border); }

@@ -1,6 +1,7 @@
 //! The complete allowlist for remote application preferences. No credentials or paths.
 use super::Fault;
 use crate::domain::PermissionLevel;
+use crate::providers::ModelChannel;
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -21,8 +22,101 @@ pub(crate) struct SettingsPatch {
     pub default_session_permission: Option<PermissionLevel>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Defaults {
+    pub version: String,
+    pub engine: String,
+    pub channel: DefaultChannelId,
+    pub model: Option<String>,
+    pub channels: Vec<DefaultChannel>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct DefaultChannel {
+    pub id: DefaultChannelId,
+    pub name: String,
+    pub models: Vec<DefaultModel>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct DefaultModel {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DefaultChannelId {
+    Cli {},
+    Provider { provider_id: String },
+}
+
+impl DefaultChannelId {
+    pub(crate) fn from_model(channel: &ModelChannel, engine: crate::domain::Provider) -> Self {
+        match channel {
+            ModelChannel::Cli => Self::Cli {},
+            ModelChannel::Provider(provider_id) => Self::Provider {
+                provider_id: provider_id.clone(),
+            },
+            ModelChannel::Ccs(id) => Self::Provider {
+                provider_id: crate::providers::ModelProvider::ccs_id(engine, id),
+            },
+        }
+    }
+
+    pub(crate) fn into_model(self) -> ModelChannel {
+        match self {
+            Self::Cli {} => ModelChannel::Cli,
+            Self::Provider { provider_id } => ModelChannel::Provider(provider_id),
+        }
+    }
+
+    fn validate(&self) -> bool {
+        match self {
+            Self::Cli {} => true,
+            Self::Provider { provider_id } => {
+                !provider_id.is_empty()
+                    && provider_id.len() <= 512
+                    && !provider_id.chars().any(char::is_control)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DefaultsPatch {
+    pub channel: DefaultChannelId,
+    #[serde(deserialize_with = "required_nullable")]
+    pub model: Option<String>,
+}
+
 fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+}
+
+impl DefaultsPatch {
+    pub(crate) fn validate(&self) -> Result<(), Fault> {
+        if !self.channel.validate()
+            || self.model.as_ref().is_some_and(|model| {
+                model.is_empty()
+                    || model.len() > 512
+                    || model.chars().any(char::is_whitespace)
+                    || model.chars().any(char::is_control)
+            })
+        {
+            return Err(Fault::new(
+                422,
+                "invalid_model",
+                "Select a model configured on the desktop.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl SettingsPatch {

@@ -23,7 +23,7 @@ const model = {
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
   permissions: null, permissionsStale: false, permissionSequence: 0,
-  settings: null, settingsVersion: null,
+  settings: null, settingsVersion: null, defaultModels: null, defaultSequence: 0,
   lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -942,7 +942,7 @@ function submit(request) {
 }
 
 async function startRequest(request) {
-  const allowed = request.kind === "settings"
+  const allowed = ["settings", "defaults"].includes(request.kind)
     ? model.system?.device_permissions?.configure === true
     : model.system?.writable === true;
   if (model.pending || !model.online || !model.ready || !allowed) return;
@@ -977,6 +977,11 @@ async function checkPending(first = false) {
     }
     if (operation.state === "failed") {
       if (request.kind === "permission") model.permissionsStale = true;
+      if (request.kind === "defaults" && [409, 412].includes(operation.error?.http_status)) {
+        model.defaultModels = null;
+        $("default-model-hint").textContent = "默认配置已变化。关闭并重新打开设置后再保存。";
+        syncSettingsControls();
+      }
       remember(null);
       notice(operation.error.message);
     } else if (operation.state === "succeeded") {
@@ -1027,12 +1032,32 @@ async function checkPending(first = false) {
         model.settings = null;
         notice("应用设置已保存", 3000);
       }
+      else if (request.kind === "defaults") {
+        const engine = request.path.split("/").at(-1);
+        if (operation.result?.saved !== true || operation.result?.defaults !== true
+          || operation.result?.engine !== engine || operation.host_epoch !== request.epoch
+          || operation.id !== request.id) throw new Error("新会话默认保存结果尚未确认");
+        if (model.defaultModels?.engine === engine) {
+          try {
+            await loadDefaultModels(engine, model.generation);
+          } catch (error) {
+            model.defaultModels = null;
+            $("default-model-hint").textContent = error.message;
+          }
+        }
+        notice("新会话默认模型已保存", 3000);
+      }
       else notice("已保存", 3000);
       remember(null);
     }
   } catch (error) {
     if ([400, 403, 409, 410, 412, 413, 422, 428].includes(error.status)) {
       if (request.kind === "permission") model.permissionsStale = true;
+      if (request.kind === "defaults" && [409, 412].includes(error.status)) {
+        model.defaultModels = null;
+        $("default-model-hint").textContent = "默认配置已变化。关闭并重新打开设置后再保存。";
+        syncSettingsControls();
+      }
       remember(null);
       notice(error.message);
     } else {
@@ -1325,6 +1350,96 @@ function syncSettingsControls() {
     || (draft.language === original?.language && draft.auto_rename === original?.auto_rename
       && draft.default_session_permission === original?.default_session_permission);
   for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) $(id).disabled = disabled;
+  const defaultsDisabled = !model.defaultModels || !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
+  for (const id of ["app-default-engine", "app-default-channel", "app-default-model"])
+    $(id).disabled = defaultsDisabled;
+  $("default-model-save").disabled = defaultsDisabled || !sessionDefaultsChanged();
+}
+
+function selectedDefaultModel() {
+  const catalog = model.defaultModels;
+  if (!catalog) return null;
+  const channel = catalog.channels[Number($("app-default-channel").value)];
+  if (!channel) return null;
+  return {channel:channel.id, model:$("app-default-model").value || null};
+}
+
+function sessionDefaultsChanged() {
+  const catalog = model.defaultModels;
+  const selected = selectedDefaultModel();
+  return !!catalog && !!selected
+    && (JSON.stringify(selected.channel) !== JSON.stringify(catalog.channel)
+      || selected.model !== catalog.model);
+}
+
+function renderDefaultModelModels(preferred) {
+  const catalog = model.defaultModels;
+  const channel = catalog?.channels[Number($("app-default-channel").value)];
+  if (!channel) {
+    $("app-default-model").replaceChildren();
+    syncSettingsControls();
+    return;
+  }
+  const options = [new Option("使用服务默认模型", ""),
+    ...channel.models.map(item => new Option(item.name + (item.name === item.id ? "" : " · " + item.id), item.id))];
+  $("app-default-model").replaceChildren(...options);
+  const sameChannel = JSON.stringify(channel.id) === JSON.stringify(catalog.channel);
+  const selected = preferred === undefined ? (sameChannel ? catalog.model || "" : "") : preferred;
+  $("app-default-model").value = options.some(option => option.value === selected) ? selected : "";
+  syncSettingsControls();
+}
+
+function renderDefaultModelControls() {
+  const catalog = model.defaultModels;
+  if (!catalog) return;
+  const channelIndex = catalog.channels.findIndex(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel));
+  if (channelIndex < 0) throw new Error("默认服务不在桌面返回的目录中。");
+  $("app-default-channel").replaceChildren(...catalog.channels.map((item, index) => new Option(item.name, String(index))));
+  $("app-default-channel").value = String(channelIndex);
+  renderDefaultModelModels(catalog.model || "");
+  $("default-model-hint").textContent = "只影响之后创建的新会话；凭据留在被控电脑。";
+}
+
+function validDefaultChannel(channel) {
+  return !!channel && typeof channel === "object" && !Array.isArray(channel)
+    && ((channel.kind === "cli" && Object.keys(channel).length === 1)
+      || (channel.kind === "provider" && typeof channel.provider_id === "string"
+        && channel.provider_id.length > 0 && channel.provider_id.length <= 512
+        && Object.keys(channel).length === 2));
+}
+
+async function loadDefaultModels(engine, generation) {
+  const sequence = ++model.defaultSequence;
+  model.defaultModels = null;
+  $("default-model-hint").textContent = "正在读取已配置服务和模型…";
+  syncSettingsControls();
+  const catalog = await api("/settings/defaults/" + encodeURIComponent(engine));
+  if (generation !== model.generation || sequence !== model.defaultSequence
+    || !model.ready || model.system?.device_permissions?.configure !== true) return;
+  const choices = Array.isArray(catalog?.channels) ? catalog.channels : [];
+  const totalModels = choices.reduce((sum, item) => sum + (Array.isArray(item?.models) ? item.models.length : 0), 0);
+  if (!catalog || catalog.engine !== engine || typeof catalog.version !== "string"
+    || !catalog.version || catalog.version.length > 128
+    || (catalog.model !== null && (typeof catalog.model !== "string" || !catalog.model || catalog.model.length > 512))
+    || choices.length < 1 || choices.length > 128 || totalModels > 4096
+    || !validDefaultChannel(catalog.channel)
+    || !choices.some(item => JSON.stringify(item?.id) === JSON.stringify(catalog.channel))
+    || choices.some(item => !item || !validDefaultChannel(item.id)
+      || typeof item.name !== "string" || !item.name || item.name.length > 1024
+      || !Array.isArray(item.models) || item.models.length > 4096
+      || item.models.some(entry => typeof entry?.id !== "string" || !entry.id || entry.id.length > 512
+        || typeof entry.name !== "string" || !entry.name || entry.name.length > 1024))
+    || choices.some((item, index) => choices.slice(0, index)
+      .some(previous => JSON.stringify(previous.id) === JSON.stringify(item.id)))) {
+    throw new Error("桌面返回的新会话模型目录不完整，请刷新后重试。");
+  }
+  const current = choices.find(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel));
+  if (catalog.model && !current.models.some(entry => entry.id === catalog.model)) {
+    throw new Error("当前默认模型不在桌面返回的模型目录中，请先在电脑确认模型配置。");
+  }
+  model.defaultModels = catalog;
+  renderDefaultModelControls();
 }
 
 $("open-settings").addEventListener("click", async () => {
@@ -1347,7 +1462,22 @@ $("open-settings").addEventListener("click", async () => {
     $("app-language").value = state.language;
     $("app-auto-rename").checked = state.auto_rename;
     $("app-default-permission").value = state.default_session_permission;
-    $("settings-hint").textContent = "语言与新会话偏好会同步到被控电脑。";
+    $("settings-hint").textContent = "语言与会话偏好会同步到被控电脑。";
+    const engines = model.system?.engines || [];
+    $("app-default-engine").replaceChildren(...engines.map(engine => new Option(engine.name, engine.id)));
+    $("default-model-settings").hidden = engines.length === 0;
+    model.defaultModels = null;
+    if (engines.length) {
+      $("app-default-engine").value = engines[0].id;
+      try {
+        await loadDefaultModels(engines[0].id, generation);
+      } catch (error) {
+        model.defaultModels = null;
+        $("default-model-settings").hidden = [404, 405].includes(error.status);
+        $("default-model-hint").textContent = [404, 405].includes(error.status)
+          ? "此电脑暂不支持远程修改新会话默认模型。" : error.message;
+      }
+    }
     syncSettingsControls();
     $("settings-dialog").showModal();
   } catch (error) { notice([404, 405].includes(error.status) ? "此电脑尚不支持远程应用设置。" : error.message); }
@@ -1355,6 +1485,24 @@ $("open-settings").addEventListener("click", async () => {
 for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) {
   $(id).addEventListener("change", syncSettingsControls);
 }
+$("app-default-engine").addEventListener("change", () => {
+  const generation = model.generation;
+  void loadDefaultModels($("app-default-engine").value, generation).catch(error => {
+    if (![404, 405].includes(error.status)) $("default-model-hint").textContent = error.message;
+    model.defaultModels = null;
+    syncSettingsControls();
+  });
+});
+$("app-default-channel").addEventListener("change", () => renderDefaultModelModels(""));
+$("app-default-model").addEventListener("change", syncSettingsControls);
+$("default-model-save").addEventListener("click", () => {
+  syncSettingsControls();
+  const catalog = model.defaultModels, selection = selectedDefaultModel();
+  if (!catalog || !selection || $("default-model-save").disabled) return;
+  void startRequest(requestInfo(
+    "/settings/defaults/" + encodeURIComponent(catalog.engine),
+    "defaults", selection, catalog.version, "PATCH"));
+});
 $("settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
   syncSettingsControls();

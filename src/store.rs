@@ -609,7 +609,7 @@ pub struct Store {
     >,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDefaults {
     #[serde(default)]
     pub channel: crate::providers::ModelChannel,

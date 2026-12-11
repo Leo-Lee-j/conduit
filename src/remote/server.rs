@@ -532,6 +532,10 @@ fn router(host: Host) -> Router {
         .route("/auth/logout", post(logout))
         .route("/system", get(system))
         .route("/settings", get(settings).patch(patch_settings))
+        .route(
+            "/settings/defaults/{engine}",
+            get(session_defaults).patch(patch_session_defaults),
+        )
         .route("/workspaces", get(workspaces))
         .route("/workspaces/{workspace}/sessions", get(sessions))
         .route("/sessions", post(create))
@@ -883,7 +887,7 @@ async fn logout(State(host): State<Host>, headers: HeaderMap) -> Result<Response
 
 async fn read(host: Host, headers: HeaderMap, query: Read) -> Result<Response, Fault> {
     let device = auth(&host, &headers)?;
-    let settings = matches!(&query, Read::Settings);
+    let settings = matches!(&query, Read::Settings | Read::SessionDefaults(_));
     if settings && host.device_configure(&device.id) != Some(true) {
         return Err(permissions::configure_denied());
     }
@@ -951,6 +955,44 @@ async fn workspaces(
 
 async fn settings(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
     read(host, headers, Read::Settings).await
+}
+
+fn provider_from_id(id: &str) -> Option<crate::domain::Provider> {
+    crate::domain::Provider::ALL
+        .into_iter()
+        .find(|engine| format!("{engine:?}").to_ascii_lowercase() == id)
+}
+
+async fn session_defaults(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(engine): Path<String>,
+) -> Result<Response, Fault> {
+    let engine = provider_from_id(&engine).ok_or_else(Fault::missing)?;
+    read(host, headers, Read::SessionDefaults(engine)).await
+}
+
+async fn patch_session_defaults(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Path(engine): Path<String>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Fault> {
+    let engine = provider_from_id(&engine).ok_or_else(Fault::missing)?;
+    let patch: super::settings::DefaultsPatch = decode(&headers, &body)?;
+    patch.validate()?;
+    let version = version(&headers)?;
+    submit(
+        host,
+        headers,
+        "session_defaults",
+        &body,
+        Write::SessionDefaults {
+            engine,
+            version,
+            patch,
+        },
+    )
 }
 
 async fn patch_settings(

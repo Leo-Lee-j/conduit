@@ -2321,7 +2321,7 @@
               "provider_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               }
             },
             "required": [
@@ -2330,6 +2330,29 @@
             ]
           }
         ]
+      },
+      "DefaultModelChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        },
+        "required": ["id", "name"]
+      },
+      "DefaultChannelChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/components/schemas/Channel" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "models": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": { "$ref": "#/components/schemas/DefaultModelChoice" }
+          }
+        },
+        "required": ["id", "name", "models"]
       },
       "Permission": {
         "type": "string",
@@ -2348,7 +2371,7 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -2369,6 +2392,18 @@
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
+          }
+          ,"channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "minProperties": 1
@@ -2570,6 +2605,12 @@
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "required": [
@@ -3086,19 +3127,26 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "required": [
           "version",
           "engine",
           "channel",
-          "model"
+          "model",
+          "channels"
         ]
       },
       "DefaultsPatch": {
@@ -3113,7 +3161,7 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"

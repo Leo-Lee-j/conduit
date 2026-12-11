@@ -120,6 +120,14 @@
       <label class="check" for="app-auto-rename"><span>自动命名会话</span><input type="checkbox" id="app-auto-rename" role="switch"></label>
       <p id="settings-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="settings-save" class="primary">保存</button></div>
+      <fieldset id="default-model-settings" hidden>
+        <legend>新会话默认模型</legend>
+        <label for="app-default-engine">引擎</label><select id="app-default-engine"></select>
+        <label for="app-default-channel">服务</label><select id="app-default-channel"></select>
+        <label for="app-default-model">模型</label><select id="app-default-model"></select>
+        <p id="default-model-hint" class="muted" role="status"></p>
+        <button id="default-model-save" class="primary" type="button">保存模型默认</button>
+      </fieldset>
     </form>
   </dialog>
   <dialog id="permission-dialog" class="sheet" aria-labelledby="permission-title">

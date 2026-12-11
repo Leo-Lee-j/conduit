@@ -28,7 +28,9 @@ impl ConduitApp {
         query: &Read,
     ) -> Result<(), Fault> {
         match query {
-            Read::System | Read::Settings | Read::Workspaces { .. } => Ok(()),
+            Read::System | Read::Settings | Read::SessionDefaults(_) | Read::Workspaces { .. } => {
+                Ok(())
+            }
             Read::Sessions { workspace, .. } => {
                 if scope.allows(workspace) {
                     Ok(())
@@ -53,7 +55,7 @@ impl ConduitApp {
         command: &Write,
     ) -> Result<(), Fault> {
         match command {
-            Write::Settings { .. } => Ok(()),
+            Write::Settings { .. } | Write::SessionDefaults { .. } => Ok(()),
             Write::Create { workspace, .. } => {
                 if scope.allows(workspace) {
                     Ok(())

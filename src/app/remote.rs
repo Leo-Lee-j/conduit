@@ -164,6 +164,11 @@ enum SavedChange {
         before: SettingsBefore,
         applied: SettingsBefore,
     },
+    SessionDefaults {
+        engine: Provider,
+        before: Option<crate::store::SessionDefaults>,
+        applied: crate::store::SessionDefaults,
+    },
     Created {
         id: u64,
         revision: u64,
@@ -192,7 +197,7 @@ enum SavedChange {
 impl SavedChange {
     fn id(&self) -> Option<u64> {
         match self {
-            Self::Settings { .. } => None,
+            Self::Settings { .. } | Self::SessionDefaults { .. } => None,
             Self::Created { id, .. }
             | Self::Metadata { id, .. }
             | Self::Model { id, .. }
@@ -216,6 +221,21 @@ fn settings_version(host: &Host, settings: &remote::settings::Settings) -> Strin
         .expect("remote settings are serializable")
         .hash(&mut hash);
     format!("\"{}-settings-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn session_defaults_version(
+    host: &Host,
+    engine: Provider,
+    channel: &remote::settings::DefaultChannelId,
+    model: Option<&str>,
+    choices: &[remote::settings::DefaultChannel],
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(&(engine_id(engine), channel, model, choices))
+        .expect("remote session defaults are serializable")
+        .hash(&mut hash);
+    format!("\"{}-defaults-{:x}\"", host.epoch(), hash.finish())
 }
 
 fn metadata_version(host: &Host, session: &SessionRecord) -> String {
@@ -439,7 +459,7 @@ impl ConduitApp {
                 if !active || !host.authorized(&device) {
                     let _ = reply.send(Err(Fault::unavailable()));
                 } else if let Some(scope) = host.device_scope(&device) {
-                    let is_settings = matches!(&query, Read::Settings);
+                    let is_settings = matches!(&query, Read::Settings | Read::SessionDefaults(_));
                     if is_settings && host.device_configure(&device) != Some(true) {
                         let _ = reply.send(Err(Fault::new(
                             403,
@@ -490,6 +510,12 @@ impl ConduitApp {
                     Write::Settings { version, patch } => {
                         self.remote_set_settings(host, &operation, &version, patch, window, cx)
                     }
+                    Write::SessionDefaults {
+                        engine,
+                        version,
+                        patch,
+                    } => self
+                        .remote_set_session_defaults(host, &operation, engine, &version, patch, cx),
                     command => self.remote_write(host, &operation, command, cx),
                 };
                 match result {
@@ -540,6 +566,10 @@ impl ConduitApp {
                     "auto_rename": settings.auto_rename,
                     "default_session_permission": settings.default_session_permission,
                     "languages": languages}))
+            }
+            Read::SessionDefaults(engine) => {
+                let defaults = self.remote_session_defaults(host, engine)?;
+                serde_json::to_value(defaults).map_err(|_| Fault::unavailable())
             }
             Read::Workspaces { offset } => {
                 let workspaces: Vec<_> = self
@@ -720,6 +750,207 @@ impl ConduitApp {
                 }
             })
             .collect())
+    }
+
+    fn remote_session_defaults(
+        &self,
+        host: &Host,
+        engine: Provider,
+    ) -> Result<remote::settings::Defaults, Fault> {
+        let defaults = self
+            .store
+            .session_defaults
+            .get(&engine)
+            .cloned()
+            .unwrap_or_default();
+        let mut channels = vec![ModelChannel::Cli];
+        if engine.descriptor().capabilities.model_services {
+            channels.extend(
+                self.store
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.engine == engine)
+                    .map(|provider| ModelChannel::Provider(provider.id.clone())),
+            );
+        }
+        let selected_wire =
+            remote::settings::DefaultChannelId::from_model(&defaults.channel, engine);
+        if !channels.iter().any(|channel| {
+            remote::settings::DefaultChannelId::from_model(channel, engine) == selected_wire
+        }) {
+            channels.push(defaults.channel.clone());
+        }
+        let mut unique = Vec::new();
+        for channel in channels {
+            let wire = remote::settings::DefaultChannelId::from_model(&channel, engine);
+            if !unique.iter().any(|item: &ModelChannel| {
+                remote::settings::DefaultChannelId::from_model(item, engine) == wire
+            }) {
+                unique.push(channel);
+            }
+        }
+        let channels = unique;
+        if channels.len() > 128 {
+            return Err(Fault::unavailable());
+        }
+        let mut total_models = 0usize;
+        let channels = channels
+            .into_iter()
+            .map(|channel| {
+                let (_, mut models) = self.channel_models(engine, &channel);
+                let is_selected = remote::settings::DefaultChannelId::from_model(&channel, engine)
+                    == selected_wire;
+                if is_selected
+                    && let Some(id) = defaults.model.as_deref()
+                    && !models.iter().any(|model| model.id == id)
+                {
+                    models.push(models::ModelOption {
+                        id: id.to_owned(),
+                        label: id.to_owned(),
+                        note: String::new(),
+                        context_window: None,
+                    });
+                }
+                total_models = total_models.saturating_add(models.len());
+                if total_models > 4096
+                    || models.iter().any(|model| {
+                        model.id.is_empty()
+                            || model.id.len() > 512
+                            || model.id.chars().any(char::is_whitespace)
+                            || model.id.chars().any(char::is_control)
+                            || model.label.len() > 1024
+                            || model.label.chars().any(char::is_control)
+                    })
+                {
+                    return Err(Fault::unavailable());
+                }
+                let name = self.channel_label(engine, &channel);
+                if name.is_empty() || name.len() > 1024 || name.chars().any(char::is_control) {
+                    return Err(Fault::unavailable());
+                }
+                Ok(remote::settings::DefaultChannel {
+                    id: remote::settings::DefaultChannelId::from_model(&channel, engine),
+                    name,
+                    models: models
+                        .into_iter()
+                        .map(|model| remote::settings::DefaultModel {
+                            id: model.id,
+                            name: model.label,
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, Fault>>()?;
+        let response_channel =
+            remote::settings::DefaultChannelId::from_model(&defaults.channel, engine);
+        let version = session_defaults_version(
+            host,
+            engine,
+            &response_channel,
+            defaults.model.as_deref(),
+            &channels,
+        );
+        Ok(remote::settings::Defaults {
+            version,
+            engine: engine_id(engine),
+            channel: response_channel,
+            model: defaults.model,
+            channels,
+        })
+    }
+
+    fn remote_set_session_defaults(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        engine: Provider,
+        expected: &str,
+        patch: remote::settings::DefaultsPatch,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        let current = self.remote_session_defaults(host, engine)?;
+        if expected != current.version {
+            return Err(stale());
+        }
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let selected_channel = patch.channel.clone().into_model();
+        let Some(channel) = current
+            .channels
+            .iter()
+            .find(|choice| choice.id == patch.channel)
+        else {
+            return Err(Fault::new(
+                422,
+                "unknown_service",
+                "Select a service configured on the desktop.",
+            ));
+        };
+        match &selected_channel {
+            ModelChannel::Cli => {}
+            ModelChannel::Provider(id)
+                if engine.descriptor().capabilities.model_services
+                    && self
+                        .store
+                        .providers
+                        .iter()
+                        .any(|provider| provider.engine == engine && provider.id == *id) => {}
+            ModelChannel::Provider(_) | ModelChannel::Ccs(_) => {
+                return Err(Fault::new(
+                    422,
+                    "unknown_service",
+                    "Select a service configured on the desktop.",
+                ));
+            }
+        }
+        if patch
+            .model
+            .as_ref()
+            .is_some_and(|id| !channel.models.iter().any(|model| &model.id == id))
+        {
+            return Err(Fault::new(
+                422,
+                "unknown_model",
+                "Select a model configured on the desktop.",
+            ));
+        }
+        if current.channel == patch.channel && current.model == patch.model {
+            return Err(Fault::conflict(
+                "These new-session defaults already have those values.",
+            ));
+        }
+        let before = self.store.session_defaults.get(&engine).cloned();
+        let applied = crate::store::SessionDefaults {
+            channel: selected_channel,
+            model: patch.model,
+        };
+        self.store.session_defaults.insert(engine, applied.clone());
+        let change = SavedChange::SessionDefaults {
+            engine,
+            before,
+            applied,
+        };
+        let receipt = match self.persist_confirmed() {
+            Ok(receipt) => receipt,
+            Err(_) => {
+                self.rollback_remote_change(change, None, cx);
+                return Err(Fault::save_failed());
+            }
+        };
+        host.saving(
+            operation,
+            json!({"defaults": true, "engine": engine_id(engine)}),
+        );
+        self.remote.pending.push(PendingSave {
+            host: host.clone(),
+            operation: operation.into(),
+            receipt,
+            change,
+        });
+        cx.notify();
+        Ok(None)
     }
 
     fn remote_reasoning(
@@ -920,7 +1151,9 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
-            Write::Settings { .. } => return Err(Fault::unavailable()),
+            Write::Settings { .. } | Write::SessionDefaults { .. } => {
+                return Err(Fault::unavailable());
+            }
             Write::Permission {
                 session,
                 version,
@@ -1292,10 +1525,13 @@ impl ConduitApp {
                 return Err(Fault::save_failed());
             }
         };
-        let result = change.id().map_or_else(
-            || json!({"settings": true}),
-            |id| json!({"session_id": id.to_string()}),
-        );
+        let result = match &change {
+            SavedChange::Settings { .. } => json!({"settings": true}),
+            SavedChange::SessionDefaults { engine, .. } => {
+                json!({"defaults": true, "engine": engine_id(*engine)})
+            }
+            _ => json!({"session_id": change.id().expect("session change").to_string()}),
+        };
         host.saving(operation, result);
         self.remote.pending.push(PendingSave {
             host: host.clone(),
@@ -1332,6 +1568,19 @@ impl ConduitApp {
                 {
                     self.store.ui.default_session_permission = before.0.default_session_permission;
                     self.pending_permission = before.0.default_session_permission;
+                }
+            }
+            SavedChange::SessionDefaults {
+                engine,
+                before,
+                applied,
+            } => {
+                if self.store.session_defaults.get(&engine) == Some(&applied) {
+                    if let Some(before) = before {
+                        self.store.session_defaults.insert(engine, before);
+                    } else {
+                        self.store.session_defaults.remove(&engine);
+                    }
                 }
             }
             SavedChange::Permission {
@@ -1451,10 +1700,16 @@ impl ConduitApp {
             let pending = self.remote.pending.remove(index);
             let reply = match result {
                 Ok(()) => {
-                    let mut value = pending.change.id().map_or_else(
-                        || json!({"settings": true, "saved": true}),
-                        |id| json!({"session_id": id.to_string(), "saved": true}),
-                    );
+                    let mut value = match &pending.change {
+                        SavedChange::Settings { .. } => json!({"settings": true, "saved": true}),
+                        SavedChange::SessionDefaults { engine, .. } => {
+                            json!({"defaults": true, "engine": engine_id(*engine), "saved": true})
+                        }
+                        _ => json!({
+                            "session_id": pending.change.id().expect("session change").to_string(),
+                            "saved": true
+                        }),
+                    };
                     if let SavedChange::Created {
                         workspace, engine, ..
                     } = &pending.change

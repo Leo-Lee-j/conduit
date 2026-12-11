@@ -102,6 +102,7 @@ pub(crate) type Reply = Result<Value, Fault>;
 pub(crate) enum Read {
     System,
     Settings,
+    SessionDefaults(crate::domain::Provider),
     Workspaces {
         offset: usize,
     },
@@ -135,6 +136,11 @@ pub(crate) enum Write {
     Settings {
         version: String,
         patch: settings::SettingsPatch,
+    },
+    SessionDefaults {
+        engine: crate::domain::Provider,
+        version: String,
+        patch: settings::DefaultsPatch,
     },
     Create {
         workspace: String,
@@ -183,7 +189,7 @@ pub(crate) enum Capability {
 impl Write {
     pub(crate) fn capability(&self) -> Capability {
         match self {
-            Self::Settings { .. } => Capability::Configure,
+            Self::Settings { .. } | Self::SessionDefaults { .. } => Capability::Configure,
             _ => Capability::Control,
         }
     }
