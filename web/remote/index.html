@@ -26,7 +26,7 @@
       </ol>
       <form id="pair-form" hidden>
         <label for="device">设备名称</label>
-        <input id="device" maxlength="80" value="手机浏览器" required>
+        <input id="device" name="device" autocomplete="off" maxlength="80" value="手机浏览器" required>
         <button class="primary">配对</button>
       </form>
     </section>
@@ -61,7 +61,7 @@
         <span id="hint" class="compose-hint" role="status"></span>
         <form id="composer">
           <label for="draft" class="sr-only">消息</label>
-          <textarea id="draft" rows="1" placeholder="继续这段会话…"></textarea>
+          <textarea id="draft" name="message" autocomplete="off" rows="1" placeholder="继续这段会话…"></textarea>
           <div class="composer-bar">
             <button id="choose-model" class="model-chip" type="button" aria-haspopup="dialog">切换模型</button>
             <span id="model-context" class="muted"></span>
@@ -72,76 +72,76 @@
       </div>
     </section>
   </main>
-  <dialog id="session-dialog" class="session-drawer" aria-label="切换会话">
-    <div class="drawer-heading"><h2>切换会话</h2><button type="button" data-close class="quiet icon-button" aria-label="关闭会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+  <dialog id="session-dialog" class="session-drawer" aria-labelledby="session-dialog-title">
+    <div class="drawer-heading"><h2 id="session-dialog-title">切换会话</h2><button type="button" data-close class="quiet icon-button" aria-label="关闭会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
     <nav class="workspace-bar" aria-label="工作空间"><div id="drawer-workspace" class="workspace-tabs"></div></nav>
     <div id="session-dialog-body"></div>
   </dialog>
-  <dialog id="create-dialog" class="sheet">
+  <dialog id="create-dialog" class="sheet" aria-labelledby="create-title">
     <form id="create-form">
-      <h2>新建会话</h2>
+      <h2 id="create-title">新建会话</h2>
       <p class="muted">会话归属当前工作空间，并继承该空间的默认设置。</p>
       <label for="engine">引擎</label>
-      <select id="engine" required></select>
+      <select id="engine" name="engine" required></select>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="create-save" class="primary">新建</button></div>
     </form>
   </dialog>
-  <dialog id="manage-dialog" class="sheet">
+  <dialog id="manage-dialog" class="sheet" aria-labelledby="manage-title">
     <form id="manage-form">
-      <h2>会话管理</h2>
+      <h2 id="manage-title">会话管理</h2>
       <button id="choose-permission" type="button" aria-haspopup="dialog" hidden>执行权限</button>
       <label for="session-title">名称</label>
-      <input id="session-title" maxlength="80" required>
+      <input id="session-title" name="title" autocomplete="off" maxlength="80" required>
       <div class="switch-group">
-        <label class="check"><span>置顶</span><input type="checkbox" id="pinned" role="switch"></label>
-        <label class="check"><span>归档<small>归档后需取消归档才能发送</small></span><input type="checkbox" id="archived" role="switch"></label>
+        <label class="check"><span>置顶</span><input type="checkbox" id="pinned" name="pinned" role="switch"></label>
+        <label class="check"><span>归档<small>归档后需取消归档才能发送</small></span><input type="checkbox" id="archived" name="archived" role="switch"></label>
       </div>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="manage-save" class="primary">保存</button></div>
     </form>
   </dialog>
-  <dialog id="model-dialog" class="sheet">
+  <dialog id="model-dialog" class="sheet" aria-labelledby="model-title">
     <form id="model-form">
-      <h2>切换模型</h2>
+      <h2 id="model-title">切换模型</h2>
       <p class="muted">使用电脑上已配置的模型。保存后从下一条消息生效。</p>
-      <label for="model-channel">服务</label><select id="model-channel" required></select>
-      <label for="model-name">模型</label><select id="model-name"></select>
-      <label id="model-reasoning-label" for="model-reasoning" hidden>推理强度</label><select id="model-reasoning" hidden></select>
+      <label for="model-channel">服务</label><select id="model-channel" name="channel" required></select>
+      <label for="model-name">模型</label><select id="model-name" name="model"></select>
+      <label id="model-reasoning-label" for="model-reasoning" hidden>推理强度</label><select id="model-reasoning" name="reasoning" hidden></select>
       <p id="model-reasoning-hint" class="muted" role="status" hidden></p>
       <p id="model-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="model-save" class="primary">保存</button></div>
     </form>
   </dialog>
-  <dialog id="settings-dialog" class="sheet">
+  <dialog id="settings-dialog" class="sheet" aria-labelledby="settings-title">
     <form id="settings-form">
-      <h2>应用设置</h2>
-      <label for="app-language">界面语言</label><select id="app-language" required></select>
-      <label for="app-default-permission">新会话默认执行权限</label><select id="app-default-permission" required>
+      <h2 id="settings-title">应用设置</h2>
+      <label for="app-language">界面语言</label><select id="app-language" name="language" required></select>
+      <label for="app-default-permission">新会话默认执行权限</label><select id="app-default-permission" name="default-permission" required>
         <option value="read_only">只读</option><option value="workspace_write">工作区写入</option><option value="full_access">完全访问</option>
       </select>
-      <label class="check" for="app-auto-rename"><span>自动命名会话</span><input type="checkbox" id="app-auto-rename" role="switch"></label>
+      <label class="check" for="app-auto-rename"><span>自动命名会话</span><input type="checkbox" id="app-auto-rename" name="auto-rename" role="switch"></label>
       <p id="settings-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="settings-save" class="primary">保存</button></div>
       <fieldset id="default-model-settings" hidden>
         <legend>新会话默认模型</legend>
-        <label for="app-default-engine">引擎</label><select id="app-default-engine"></select>
-        <label for="app-default-channel">服务</label><select id="app-default-channel"></select>
-        <label for="app-default-model">模型</label><select id="app-default-model"></select>
+        <label for="app-default-engine">引擎</label><select id="app-default-engine" name="default-engine"></select>
+        <label for="app-default-channel">服务</label><select id="app-default-channel" name="default-channel"></select>
+        <label for="app-default-model">模型</label><select id="app-default-model" name="default-model"></select>
         <p id="default-model-hint" class="muted" role="status"></p>
         <button id="default-model-save" class="primary" type="button">保存模型默认</button>
       </fieldset>
       <fieldset id="provider-settings" hidden>
         <legend>模型服务</legend>
-        <label for="provider-select">已配置服务</label><select id="provider-select"></select>
+        <label for="provider-select">已配置服务</label><select id="provider-select" name="provider"></select>
         <div class="service-actions"><button id="provider-new" type="button">添加服务</button><button id="provider-delete" class="danger-quiet" type="button">删除服务</button></div>
-        <label for="provider-engine">引擎</label><select id="provider-engine"></select>
-        <label for="provider-name">服务名称</label><input id="provider-name" maxlength="256" autocomplete="off" required>
-        <label for="provider-url">服务地址</label><input id="provider-url" type="url" maxlength="2048" inputmode="url" autocomplete="url" required>
-        <label for="provider-models">模型 ID（每行一个）</label><textarea id="provider-models" rows="4" maxlength="130000" spellcheck="false" required></textarea>
-        <label for="provider-credential-mode">API Key</label><select id="provider-credential-mode">
+        <label for="provider-engine">引擎</label><select id="provider-engine" name="provider-engine"></select>
+        <label for="provider-name">服务名称</label><input id="provider-name" name="provider-name" maxlength="256" autocomplete="off" required>
+        <label for="provider-url">服务地址</label><input id="provider-url" name="provider-url" type="url" maxlength="2048" inputmode="url" autocomplete="url" required>
+        <label for="provider-models">模型 ID（每行一个）</label><textarea id="provider-models" name="provider-models" autocomplete="off" rows="4" maxlength="130000" spellcheck="false" required></textarea>
+        <label for="provider-credential-mode">API Key</label><select id="provider-credential-mode" name="credential-mode">
           <option value="keep">保留当前凭据</option><option value="set">设置新凭据</option><option value="use_env">使用环境变量</option><option value="clear">清除凭据</option>
         </select>
-        <input id="provider-key" type="password" maxlength="16384" autocomplete="new-password" placeholder="输入新的 API Key" hidden>
-        <input id="provider-env" maxlength="256" autocomplete="off" spellcheck="false" placeholder="环境变量名称" hidden>
+        <input id="provider-key" name="provider-key" type="password" maxlength="16384" autocomplete="new-password" aria-label="新的 API Key" placeholder="输入新的 API Key" hidden>
+        <input id="provider-env" name="provider-env" maxlength="256" autocomplete="off" spellcheck="false" aria-label="环境变量名称" placeholder="环境变量名称" hidden>
         <p id="provider-hint" class="muted" role="status"></p>
         <div class="dialog-actions service-actions-bottom"><button id="provider-refresh" type="button">重新载入</button><button id="provider-save" class="primary" type="button">保存服务</button></div>
       </fieldset>
@@ -151,7 +151,7 @@
     <form id="permission-form">
       <h2 id="permission-title">执行权限</h2>
       <p class="muted">设置这段会话下一条消息的工具权限。完全访问允许修改工作区外的内容。</p>
-      <label for="permission-level">权限范围</label><select id="permission-level" required></select>
+      <label for="permission-level">权限范围</label><select id="permission-level" name="permission" required></select>
       <p id="permission-description" class="muted"></p>
       <p id="permission-hint" class="muted" role="status"></p>
       <div class="dialog-actions"><button type="button" data-close>返回</button><button id="permission-save" class="primary">保存</button></div>

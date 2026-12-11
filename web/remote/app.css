@@ -35,7 +35,7 @@ h1 { font-size: 18px; line-height: 1.35; font-weight: 650; }
 h2 { font-size: 15px; line-height: 1.4; font-weight: 600; }
 main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-.skip-link { position: fixed; z-index: 30; top: max(8px, env(safe-area-inset-top)); left: 12px; transform: translateY(calc(-100% - 12px)); padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
+.skip-link { position: fixed; z-index: 30; top: max(8px, env(safe-area-inset-top)); left: 12px; transform: translateY(calc(-100% - 12px - env(safe-area-inset-top))); padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
 .skip-link:focus-visible { transform: translateY(0); }
 
 /* Notices float in the top layer so they stay visible above the drawer and sheets. */
