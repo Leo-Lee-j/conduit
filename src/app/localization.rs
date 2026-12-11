@@ -16,6 +16,7 @@ impl ConduitApp {
         self.persist();
     }
 
+    #[cfg(feature = "remote")]
     pub(super) fn apply_remote_language(
         &mut self,
         language: i18n::Locale,
@@ -27,6 +28,7 @@ impl ConduitApp {
         }
     }
 
+    #[cfg(feature = "remote")]
     pub(super) fn refresh_remote_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let language = self.store.ui.language.clone();
         self.apply_language(language, window, cx);
