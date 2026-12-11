@@ -66,7 +66,7 @@ struct Shared {
     discovery: Option<super::discovery::Responder>,
     api_slots: Arc<Semaphore>,
     event_global_slots: Arc<Semaphore>,
-    event_device_slots: Mutex<HashMap<Arc<str>, Arc<Semaphore>>>,
+    event_device_slots: Arc<Mutex<HashMap<Arc<str>, usize>>>,
 }
 
 /// The assistant reply a running session is currently generating.
@@ -272,7 +272,7 @@ impl Host {
             shutdown,
             api_slots: Arc::new(Semaphore::new(32)),
             event_global_slots: Arc::new(Semaphore::new(MAX_EVENT_STREAMS_GLOBAL)),
-            event_device_slots: Mutex::new(HashMap::new()),
+            event_device_slots: Arc::new(Mutex::new(HashMap::new())),
             discovery,
         }));
         let service = host.clone();
@@ -319,7 +319,7 @@ impl Host {
     fn event_permits(
         &self,
         device: &Arc<str>,
-    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), Fault> {
+    ) -> Result<(OwnedSemaphorePermit, EventDevicePermit), Fault> {
         let global = self
             .0
             .event_global_slots
@@ -331,12 +331,16 @@ impl Host {
             .event_device_slots
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let device_slots = slots
-            .entry(device.clone())
-            .or_insert_with(|| Arc::new(Semaphore::new(MAX_EVENT_STREAMS_PER_DEVICE)))
-            .clone();
+        let active = slots.entry(device.clone()).or_default();
+        if *active >= MAX_EVENT_STREAMS_PER_DEVICE {
+            return Err(limit());
+        }
+        *active += 1;
         drop(slots);
-        let device_permit = device_slots.try_acquire_owned().map_err(|_| limit())?;
+        let device_permit = EventDevicePermit {
+            slots: self.0.event_device_slots.clone(),
+            device: device.clone(),
+        };
         Ok((global, device_permit))
     }
 
@@ -452,6 +456,26 @@ impl Host {
             op.updated = now();
         }
         self.changed();
+    }
+}
+
+struct EventDevicePermit {
+    slots: Arc<Mutex<HashMap<Arc<str>, usize>>>,
+    device: Arc<str>,
+}
+
+impl Drop for EventDevicePermit {
+    fn drop(&mut self) {
+        let mut slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(active) = slots.get_mut(&self.device) {
+            *active -= 1;
+            if *active == 0 {
+                slots.remove(&self.device);
+            }
+        }
     }
 }
 
@@ -1611,7 +1635,7 @@ struct EventState {
     session: Option<u64>,
     sent_revision: Option<u64>,
     sent_live: u64,
-    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+    _permits: (OwnedSemaphorePermit, EventDevicePermit),
 }
 
 impl EventState {

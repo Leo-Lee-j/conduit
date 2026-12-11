@@ -981,3 +981,33 @@ fn event_stream_pushes_only_the_open_chats_generated_reply() {
         .publish_live(HashMap::from([(7, live("first, then more"))]));
     assert_eq!(next_live()["text_preview"], "first, then more");
 }
+
+#[test]
+fn event_stream_slots_are_bounded_per_device_and_globally() {
+    let fixture = Fixture::new();
+    let first = Arc::<str>::from("device-a");
+    let second = Arc::<str>::from("device-b");
+    let third = Arc::<str>::from("device-c");
+    let fourth = Arc::<str>::from("device-d");
+    let fifth = Arc::<str>::from("device-e");
+    let mut held = Vec::new();
+
+    for device in [&first, &second, &third, &fourth] {
+        for _ in 0..4 {
+            held.push(fixture.host.event_permits(device).unwrap());
+        }
+    }
+    assert!(fixture.host.event_permits(&first).is_err());
+    assert!(fixture.host.event_permits(&fifth).is_err());
+
+    drop(held);
+    assert!(fixture.host.0.event_device_slots.lock().unwrap().is_empty());
+    let permit = fixture.host.event_permits(&fifth).unwrap();
+    assert_eq!(
+        fixture.host.0.event_device_slots.lock().unwrap().len(),
+        1,
+        "only active devices should occupy per-device quota state"
+    );
+    drop(permit);
+    assert!(fixture.host.0.event_device_slots.lock().unwrap().is_empty());
+}
