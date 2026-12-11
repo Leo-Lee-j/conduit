@@ -97,7 +97,8 @@ fn bundled_mobile_shell_assets_are_complete_and_fit_the_budget() {
             include_bytes!("../../../assets/app-icons/Square150x150Logo.png"),
         ),
     ];
-    let bundled_bytes = assets.iter().map(|(_, _, body)| body.len()).sum::<usize>();
+    let bundled_bytes = assets.iter().map(|(_, _, body)| body.len()).sum::<usize>()
+        + include_str!("../../../web/remote/service-worker.js").len();
     assert!(
         bundled_bytes <= MAX_BUNDLED_BYTES,
         "remote shell assets use {bundled_bytes} bytes; budget is {MAX_BUNDLED_BYTES}"
@@ -105,6 +106,10 @@ fn bundled_mobile_shell_assets_are_complete_and_fit_the_budget() {
     let html = include_str!("../../../web/remote/index.html");
     assert!(html.contains("href=\"/manifest.webmanifest\""));
     assert!(html.contains("href=\"/icon.png\""));
+    assert!(
+        include_str!("../../../web/remote/app.js")
+            .contains("serviceWorker.register(\"/service-worker.js\"")
+    );
     let manifest: Value =
         serde_json::from_str(include_str!("../../../web/remote/manifest.webmanifest")).unwrap();
     assert_eq!(manifest["start_url"], "/");
@@ -147,6 +152,28 @@ fn bundled_mobile_shell_assets_are_complete_and_fit_the_budget() {
             .unwrap();
         assert_eq!(body, expected, "{path}");
     }
+    let worker = fixture
+        .agent
+        .get(format!("{}/service-worker.js", fixture.host.origin()))
+        .call()
+        .unwrap();
+    assert_eq!(worker.status(), 200);
+    assert_eq!(worker.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(worker.headers()["service-worker-allowed"], "/");
+    let mut worker_body = Vec::new();
+    worker
+        .into_body()
+        .into_reader()
+        .read_to_end(&mut worker_body)
+        .unwrap();
+    let worker_source = include_str!("../../../web/remote/service-worker.js");
+    assert_eq!(worker_body, worker_source.as_bytes());
+    assert!(
+        worker_source.contains("const SHELL = [\"/\", \"/app.js\", \"/app.css\", \"/icon.png\"]")
+    );
+    assert!(worker_source.contains("event.respondWith"));
+    assert!(!worker_source.contains("/api/remote/v1"));
+    assert!(!worker_source.contains("/events"));
 }
 
 #[test]

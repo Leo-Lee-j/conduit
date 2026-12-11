@@ -655,6 +655,7 @@ fn router(host: Host) -> Router {
                 )
             }),
         )
+        .route("/service-worker.js", get(service_worker))
         .route(
             "/icon.png",
             get(|| async {
@@ -668,6 +669,20 @@ fn router(host: Host) -> Router {
         .fallback(|| async { Fault::missing() })
         .layer(middleware::from_fn_with_state(host.clone(), same_origin))
         .with_state(host)
+}
+
+async fn service_worker() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("service-worker-allowed"),
+                "/",
+            ),
+        ],
+        include_str!("../../web/remote/service-worker.js"),
+    )
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {

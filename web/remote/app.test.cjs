@@ -8,6 +8,7 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+const serviceWorkerSource = fs.readFileSync(path.join(__dirname, "service-worker.js"), "utf8");
 
 class Element {
   constructor(tag = "div") {
@@ -957,4 +958,61 @@ test("pairing again with a selected scope cannot resend an old device's pending 
   assert.equal(f.json("model.pending"), null);
   assert.equal(f.get("draft").value, "keep draft");
   assert.match(f.get("notice").textContent, /连接身份已更新/);
+});
+
+test("service worker serves the offline shell and leaves API and SSE on the network", async () => {
+  const listeners = {};
+  const stored = new Map();
+  let networkFails = false;
+  let networkCalls = 0;
+  const cache = {
+    async addAll(paths) { for (const item of paths) stored.set(item, {source: item}); },
+    async put(request, response) { stored.set(new URL(request.url).pathname, response); },
+    async match(request) { return stored.get(new URL(request.url).pathname); },
+  };
+  const context = vm.createContext({
+    URL,
+    Promise,
+    self: {
+      location: {origin: "https://remote.test"},
+      clients: {claim: async () => {}},
+      skipWaiting() {},
+      addEventListener: (name, listener) => { listeners[name] = listener; },
+    },
+    caches: {
+      open: async () => cache,
+      keys: async () => ["conduit-remote-shell-v0"],
+      delete: async () => true,
+    },
+    fetch: async request => {
+      networkCalls++;
+      if (networkFails) throw new Error("offline");
+      return {ok: true, clone() { return this; }, url: request.url};
+    },
+    Response: {error: () => ({error: true})},
+  });
+  vm.runInContext(serviceWorkerSource, context);
+  let installation;
+  listeners.install({waitUntil(promise) { installation = promise; }});
+  await installation;
+
+  const dispatched = async (url, method = "GET") => {
+    let response;
+    listeners.fetch({
+      request: {method, url: "https://remote.test" + url},
+      respondWith(value) { response = value; },
+    });
+    return response === undefined ? {intercepted: false} : {intercepted: true, response: await response};
+  };
+
+  const shell = await dispatched("/");
+  assert.equal(shell.intercepted, true);
+  assert.equal(shell.response.ok, true);
+  networkFails = true;
+  assert.deepEqual(await dispatched("/app.js"), {intercepted: true, response: {source: "/app.js"}});
+  assert.equal((await dispatched("/api/remote/v1/snapshot")).intercepted, false);
+  assert.equal((await dispatched("/api/remote/v1/events?session=1")).intercepted, false);
+  assert.equal((await dispatched("/app.js?version=2")).intercepted, false);
+  assert.equal((await dispatched("/app.css", "POST")).intercepted, false);
+  assert.equal(networkCalls, 2);
 });

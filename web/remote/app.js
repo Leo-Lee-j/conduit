@@ -1721,4 +1721,9 @@ async function boot() {
   resizeViewport();
   await refresh();
 }
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/service-worker.js", {scope: "/", updateViaCache: "none"}).catch(() => {});
+  }, {once: true});
+}
 void boot();
