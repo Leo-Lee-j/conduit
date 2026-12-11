@@ -1022,6 +1022,15 @@ test("service worker serves the offline shell and leaves API and SSE on the netw
 test("keyboard users can skip navigation and dialog scrolling stays contained", () => {
   assert.match(documentSource, /<a class="skip-link" href="#main-content">/);
   assert.match(documentSource, /<main id="main-content" tabindex="-1">/);
+  for (const [dialog, title] of [["session-dialog", "session-dialog-title"], ["create-dialog", "create-title"],
+    ["manage-dialog", "manage-title"], ["model-dialog", "model-title"], ["settings-dialog", "settings-title"],
+    ["permission-dialog", "permission-title"]]) {
+    assert.ok(documentSource.includes('<dialog id="' + dialog + '"'));
+    assert.ok(documentSource.includes('aria-labelledby="' + title + '"'));
+    assert.ok(documentSource.includes('<h2 id="' + title + '">'));
+  }
+  assert.match(documentSource, /id="provider-key"[^>]*autocomplete="new-password"[^>]*aria-label="新的 API Key"/);
+  assert.match(documentSource, /id="provider-env"[^>]*autocomplete="off"[^>]*aria-label="环境变量名称"/);
   assert.match(styleSource, /\.skip-link:focus-visible\s*\{[^}]*transform:\s*translateY\(0\)/);
   assert.match(styleSource, /dialog\s*\{[^}]*overscroll-behavior:\s*contain/);
 });
