@@ -1025,3 +1025,35 @@ test("keyboard users can skip navigation and dialog scrolling stays contained", 
   assert.match(styleSource, /\.skip-link:focus-visible\s*\{[^}]*transform:\s*translateY\(0\)/);
   assert.match(styleSource, /dialog\s*\{[^}]*overscroll-behavior:\s*contain/);
 });
+
+test("provider API keys are sent once but never persisted in browser request state", async () => {
+  const f = await fixture(); f.signedIn();
+  const secret = "remote-browser-test-key";
+  f.run("model.system.device_permissions = {configure:true}; model.providerDraft = {creating:true,provider:null};");
+  f.get("provider-engine").value = "codex";
+  f.get("provider-name").value = "Test proxy";
+  f.get("provider-url").value = "https://proxy.example/v1";
+  f.get("provider-models").value = "model-a";
+  f.get("provider-credential-mode").value = "set";
+  f.get("provider-key").value = secret;
+  let submitted;
+  f.route(async (url, options = {}) => {
+    if (url.endsWith("/providers")) {
+      submitted = options;
+      return response({operation_id:"provider-operation"}, 202);
+    }
+    if (url.endsWith("/operations/provider-operation"))
+      return response({id:"provider-operation",host_epoch:"epoch",state:"running"});
+    return response({}, 404);
+  });
+
+  f.get("provider-save").listeners.click();
+  await new Promise(setImmediate);
+
+  assert.equal(JSON.parse(submitted.body).credential.value, secret);
+  const pending = JSON.parse(f.run("stored('conduit-pending')"));
+  assert.equal(pending.sensitive, true);
+  assert.equal(pending.canRetry, false);
+  assert.equal(Object.hasOwn(pending, "body"), false);
+  assert.doesNotMatch(JSON.stringify(pending), /remote-browser-test-key/);
+});
