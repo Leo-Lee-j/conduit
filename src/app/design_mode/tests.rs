@@ -488,6 +488,8 @@ fn coding_startup_uses_the_snapshot_target_or_leaves_the_home_unbound(cx: &mut T
         let mut store = app.read(cx).store.clone();
         store.ui.remember_work_mode = true;
         store.ui.last_work_mode = WorkMode::Coding;
+        store.ui.last_coding_target = None;
+        store.ui.recent_sessions.clear();
         let missing = root.join("unregistered");
         for (path, session, reason) in [
             (None, None, Some("design.startup_target_missing")),
@@ -637,5 +639,105 @@ fn failed_coding_reentry_forgets_only_the_unavailable_target(cx: &mut TestAppCon
             assert!(app.enter_coding_target(&root, Some(1), window, cx));
             assert_eq!(app.input.read(cx).value().as_ref(), "recoverable draft");
         })
+    });
+}
+
+#[gpui_kit::test]
+fn coding_bookmark_survives_restart_without_exit_snapshot(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "durable-coding-bookmark");
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    cx.update(|window, cx| {
+        for session in [Some(2), None] {
+            let saved = app.update(cx, |app, cx| {
+                app.store.ui.remember_work_mode = true;
+                app.switch(1, session, window, cx);
+                assert!(app.dirty || app.persistence.busy());
+                app.persist();
+                app.persistence.flush();
+                crate::store::Store::load().unwrap()
+            });
+            assert_eq!(
+                saved.ui.last_coding_target.as_ref().unwrap().session,
+                session
+            );
+            assert!(
+                !crate::store::Store::path()
+                    .with_file_name("draft-recovery.json")
+                    .exists()
+            );
+            // Reorder the manifest: the bookmark must use a path, not an index.
+            let mut saved = saved;
+            saved.workspaces.reverse();
+            for _ in 0..2 {
+                let restored = cx
+                    .new(|cx| ConduitApp::with_store(window, cx, Ok(saved.clone()), false, false));
+                let restored = restored.read(cx);
+                assert_eq!(restored.design_ui.home_reason, None);
+                assert_eq!(restored.design_ui.mode, WorkMode::Coding);
+                assert_eq!(restored.selected_workspace, Some(0));
+                assert_eq!(restored.selected_session, session);
+                assert!(restored.session_control.runs.is_empty());
+                saved = restored.store.clone();
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn coding_startup_migrates_recent_session_and_honors_saved_target(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "legacy-coding-bookmark");
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    cx.update(|window, cx| {
+        let mut store = app.read(cx).store.clone();
+        store.ui.remember_work_mode = true;
+        store.ui.last_work_mode = WorkMode::Coding;
+        store.ui.last_coding_target = None;
+        store.ui.recent_sessions = vec![2, 1];
+        let restored =
+            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store.clone()), false, false));
+        assert_eq!(restored.read(cx).selected_session, Some(2));
+        assert_eq!(
+            restored
+                .read(cx)
+                .store
+                .ui
+                .last_coding_target
+                .as_ref()
+                .unwrap()
+                .session,
+            Some(2)
+        );
+        store.ui.last_coding_target = Some(super::NavigationTarget {
+            workspace: root.clone(),
+            session: Some(1),
+        });
+        let restored =
+            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store.clone()), false, false));
+        restored.update(cx, |app, cx| {
+            app.finish_mode_startup(
+                false,
+                Some(super::NavigationTarget {
+                    workspace: root.join("other"),
+                    session: Some(2),
+                }),
+                window,
+                cx,
+            );
+            assert_eq!(app.selected_session, Some(1));
+        });
+        // An invalid bookmark must not silently redirect to recent history.
+        store.ui.last_coding_target.as_mut().unwrap().session = Some(99);
+        let restored =
+            cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store.clone()), false, false));
+        assert_eq!(
+            restored.read(cx).design_ui.home_reason,
+            Some("design.session_unavailable")
+        );
+        store.ui.remember_work_mode = false;
+        let restored = cx.new(|cx| ConduitApp::with_store(window, cx, Ok(store), false, false));
+        assert_eq!(restored.read(cx).design_ui.mode, WorkMode::Home);
+        assert_eq!(restored.read(cx).selected_workspace, None);
     });
 }

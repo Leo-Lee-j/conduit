@@ -24,10 +24,7 @@ impl BoardSource {
     }
 
     fn validate(&self) -> DesignResult<()> {
-        if !self.root.is_absolute() {
-            return Err("Design source directory must be absolute.".into());
-        }
-        paths::relative(&self.entry)?;
+        self.validate_paths()?;
         if !self
             .entry
             .extension()
@@ -35,6 +32,14 @@ impl BoardSource {
         {
             return Err(conduit::i18n::text("design.html_only"));
         }
+        Ok(())
+    }
+
+    fn validate_paths(&self) -> DesignResult<()> {
+        if !self.root.is_absolute() {
+            return Err("Design source directory must be absolute.".into());
+        }
+        paths::relative(&self.entry)?;
         Ok(())
     }
 
@@ -114,6 +119,9 @@ impl DesignProject {
     }
 
     pub(crate) fn select_artboard(&mut self, index: usize) -> bool {
+        if self.ensure_supported().is_err() {
+            return false;
+        }
         let Some(board) = self.board_sources().into_iter().nth(index) else {
             return false;
         };
@@ -123,6 +131,7 @@ impl DesignProject {
 
     /// Atomic batch. Repeated picks keep their existing slot, including nested legacy entries.
     pub(crate) fn append_artboards(&mut self, paths: &[PathBuf]) -> DesignResult<bool> {
+        self.ensure_supported()?;
         let mut boards = self.board_sources();
         let initial_len = boards.len();
         for path in paths {
@@ -147,6 +156,7 @@ impl DesignProject {
 
     /// Replace the selected working copy while keeping other explicit imports available.
     pub(crate) fn replace_artboard(&mut self, path: &Path) -> DesignResult<()> {
+        self.ensure_supported()?;
         let source = BoardSource::picked(path)?;
         if !self.board_sources.is_empty() {
             if let Some(existing) = self.board_sources.iter().find(|b| b.path() == path) {
@@ -173,7 +183,12 @@ impl DesignProject {
         }
         let mut paths = std::collections::HashSet::new();
         for source in &self.board_sources {
-            source.validate()?;
+            if self.project_type.handler().is_ok() {
+                source.validate()?;
+            } else {
+                // Preserve future preview formats without allowing them to run.
+                source.validate_paths()?;
+            }
             if !paths.insert(source.path()) {
                 return Err("Duplicate design artboard.".into());
             }

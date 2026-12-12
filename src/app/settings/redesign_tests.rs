@@ -11,6 +11,7 @@ use crate::{
     store::{DEFAULT_UI_FONT_SIZE, Store},
 };
 use gpui_kit::Focusable;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, ElementId, Entity, Modifiers, MouseButton, Role, TestAppContext,
@@ -147,8 +148,8 @@ fn business_state(app: &Entity<ConduitApp>, cx: &mut VisualTestContext) -> Value
     })
 }
 
-/// Exercise real tab traversal, Button activation and the native popup's arrow
-/// navigation. No SelectState entity or menu-item ordering is assumed.
+/// Exercise real tab traversal, Button activation and native popup search.
+/// Search highlights the first match, which is the matching parent category.
 pub(in crate::app) fn keyboard_category(cx: &mut VisualTestContext, page: usize) {
     assert!(cx.debug_bounds("settings-category-selector").is_some());
     let mut focused = false;
@@ -177,29 +178,56 @@ pub(in crate::app) fn keyboard_category(cx: &mut VisualTestContext, page: usize)
     );
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert!(
-        elements(cx)
-            .iter()
-            .any(|element| { element.visible() && element.role() == Some(Role::Menu) }),
-        "Enter must open the native category menu"
+    assert_eq!(
+        control(cx, "settings-category-selector").expanded(),
+        Some(true)
     );
-
     let title = conduit::i18n::source(navigation::PAGES[page].1);
-    for _ in 0..=navigation::PAGES.len() {
-        if elements(cx).iter().any(|element| {
-            element.visible()
-                && element.role() == Some(Role::MenuItem)
-                && element.selected() == Some(true)
-                && element.label().is_some_and(|label| label.contains(title))
-        }) {
-            cx.simulate_keystrokes("enter");
-            draw(cx);
-            return;
-        }
-        cx.simulate_keystrokes("down");
-        draw(cx);
-    }
-    panic!("keyboard navigation did not reach settings category {title}");
+    cx.simulate_input(title);
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        control(cx, "settings-category-selector").expanded(),
+        Some(false)
+    );
+}
+
+#[gpui_kit::test]
+fn settings_tree_children_and_breadcrumbs_preserve_business_state(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    select_page(&app, cx, 3);
+    let before = business_state(&app, cx);
+    assert!(cx.debug_bounds("settings-nav-8").is_some());
+    click(cx, "settings-nav-expand-3");
+    assert!(cx.debug_bounds("settings-nav-8").is_none());
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.page), 3);
+    click(cx, "settings-nav-expand-3");
+    click(cx, "settings-nav-3-2");
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), Some(2));
+    assert!(cx.debug_bounds("engine-detail-heading").is_some());
+    assert!(cx.debug_bounds("settings-breadcrumbs").is_some());
+    assert!(cx.debug_bounds("settings-show-full-page").is_none());
+    click(cx, "settings-breadcrumb-parent");
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), None);
+    assert!(cx.debug_bounds("engine-detail-heading").is_none());
+    assert_eq!(business_state(&app, cx), before);
+
+    // Start this branch with the CLI subtree folded so the child is visible.
+    click(cx, "settings-nav-expand-3");
+    select_page(&app, cx, 11);
+    click(cx, "settings-nav-11-0");
+    assert!(cx.debug_bounds("run-configs-settings-card").is_some());
+    assert!(cx.debug_bounds("programmer-encourager-settings").is_none());
+    assert!(control(cx, "run-configs-plugin-toggle").visible());
+    assert_eq!(
+        control(cx, "run-configs-plugin-toggle").disabled(),
+        Some(true)
+    );
+    click(cx, "settings-breadcrumb-parent");
+    assert!(cx.debug_bounds("run-configs-settings-card").is_none());
+    assert_eq!(business_state(&app, cx), before);
 }
 
 fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
@@ -239,7 +267,7 @@ fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
             // An expanded native picker must exist. Its initial viewport position
             // depends on font size and is intentionally not a layout assertion.
             let model = control(cx, "naming-model-trigger");
-            assert_eq!(model.role(), Some(Role::Button));
+            assert_eq!(model.role(), Some(Role::ComboBox));
             assert_eq!(
                 model.disabled(),
                 Some(true),
@@ -248,10 +276,28 @@ fn assert_target(cx: &mut VisualTestContext, page: usize, group: usize) {
         }
 
         (1, 1) => {
-            assert!(
-                cx.debug_bounds("appearance-reset-group-1").is_some(),
-                "font search must reveal the merged typography controls"
-            );
+            for selector in [
+                "appearance-property-ui_font_family",
+                "appearance-property-ui_font_size",
+                "appearance-property-chat_font_size",
+                "appearance-property-code_font_size",
+            ] {
+                assert!(
+                    cx.debug_bounds(selector).is_some(),
+                    "font search must reveal the actual typography control: {selector}"
+                );
+            }
+            let font_picker = elements(cx)
+                .into_iter()
+                .find(|element| {
+                    element.role() == Some(Role::ComboBox)
+                        && element.label()
+                            == Some(conduit::i18n::text_static(
+                                "settings.appearance.application_interface_font",
+                            ))
+                })
+                .expect("font search exposes the interface font picker");
+            assert_eq!(font_picker.disabled(), Some(true));
         }
         _ => panic!("unrecognized regression target {page}/{group}"),
     }
@@ -302,6 +348,89 @@ fn settings_redesign_compact_readonly_categories_and_search_work_with_keyboard(
 }
 
 #[gpui_kit::test]
+fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.writable = true;
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+        })
+    });
+    let before = business_state(&app, cx);
+    click(cx, "settings-nav-3");
+    let model_menu_label = "\u{6a21}\u{578b}\u{4e0e}\u{670d}\u{52a1}";
+    assert!(
+        cx.update(|window, _| snapshots(window).into_iter().any(|element| {
+            element.visible()
+                && element.role() == Some(Role::Button)
+                && element.label() == Some(model_menu_label)
+        })),
+        "the CLI submenu must expose the Models and services entry"
+    );
+    let engine = app.read_with(cx, |app, _| app.connection_settings.engine);
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+    assert!(cx.debug_bounds("settings-nav-8").is_some());
+    assert!(!app.read_with(cx, |app, _| app.connection_settings.advanced));
+
+    assert!(cx.debug_bounds("engine-detail-heading").is_none());
+    click(cx, "settings-add-service");
+    cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 2));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 1));
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+
+    click(cx, "settings-nav-8");
+    app.read_with(cx, |app, _| {
+        assert_eq!((app.settings_ui.page, app.settings_ui.group), (8, None));
+        assert_eq!(
+            navigation::SettingsRoute::from_index(app.settings_ui.page)
+                .unwrap()
+                .navigation_index(),
+            3,
+            "service management remains inside CLI settings"
+        );
+    });
+    assert!(cx.debug_bounds("service-default-summary").is_none());
+    assert!(cx.debug_bounds("service-workbench").is_some());
+    click(cx, "settings-breadcrumb-parent");
+    app.read_with(cx, |app, _| {
+        assert_eq!((app.settings_ui.page, app.settings_ui.group), (3, None));
+        assert_eq!(app.connection_settings.engine, engine);
+    });
+    assert!(control(cx, ("default-channel", engine as usize)).visible());
+
+    click(cx, "settings-nav-10");
+    assert!(control(cx, "default-session-permission").visible());
+    for selector in ["settings-nav-10-1", "settings-nav-10-2"] {
+        assert!(cx.debug_bounds(selector).is_none());
+    }
+    for selector in [
+        "settings-nav-10-3",
+        "settings-nav-10-4",
+        "settings-nav-10-5",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some());
+    }
+    assert!(cx.debug_bounds("management-engines").is_none());
+    assert!(cx.debug_bounds("management-engine-picker").is_none());
+    for selector in DEFAULT_CHANNEL_SELECTORS {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "global usage preferences do not duplicate connection defaults"
+        );
+    }
+    assert_eq!(
+        business_state(&app, cx),
+        before,
+        "browsing setup tasks must not change defaults or session state"
+    );
+}
+
+#[gpui_kit::test]
 fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets(
     cx: &mut TestAppContext,
 ) {
@@ -310,15 +439,19 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
     let before = business_state(&app, cx);
     // Numeric identities and visible-category mapping are separate contracts.
     // Button selection styling is not a pixel/snapshot expectation.
-    for index in 0..12 {
+    for index in 0..=12 {
         let route = navigation::SettingsRoute::from_index(index).unwrap();
         assert_eq!(route.index(), index);
         assert_eq!(
             route.navigation_index(),
-            if index == 5 { 10 } else { index }
+            match index {
+                5 => 10,
+                8 => 3,
+                _ => index,
+            }
         );
     }
-    assert!(navigation::SettingsRoute::from_index(12).is_none());
+    assert!(navigation::SettingsRoute::from_index(13).is_none());
     select_page(&app, cx, 5);
     assert!(
         cx.debug_bounds("settings-nav-5").is_none(),
@@ -530,7 +663,7 @@ fn settings_redesign_resize_and_categories_preserve_engines_and_pending_draft_en
     for (width, height, page, compact) in [
         (640., 500., 10, true),
         (1400., 900., 1, false),
-        (640., 500., 8, true),
+        (640., 500., 3, true),
         (1400., 900., 10, false),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
@@ -667,4 +800,82 @@ fn settings_redesign_ui_font_reset_does_not_reset_chat_or_code_preferences(
             "Interface group reset must preserve chat/code typography"
         );
     });
+}
+
+#[gpui_kit::test]
+fn settings_usage_preferences_reveal_secondary_tasks_and_save_visible_switches(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    select_page(&app, cx, 10);
+    assert!(control(cx, "preferences-show-tools").visible());
+    assert_eq!(control(cx, "preferences-show-tools").disabled(), Some(true));
+    assert!(!elements(cx).iter().any(|element| {
+        element.visible()
+            && element.role() == Some(Role::Switch)
+            && element.label()
+                == Some(conduit::i18n::text_static(
+                    "settings.defaults.automatic_naming",
+                ))
+    }));
+
+    let before = business_state(&app, cx);
+    click(cx, "settings-nav-10-3");
+    assert!(control(cx, "preferences-auto-rename").visible());
+    assert_eq!(
+        control(cx, "preferences-auto-rename").disabled(),
+        Some(true)
+    );
+    assert_eq!(business_state(&app, cx), before);
+    click(cx, "settings-breadcrumb-parent");
+
+    let was_visible = app.read_with(cx, |app, _| app.store.ui.show_tool_calls);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.writable = true;
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let switch = control(cx, "preferences-show-tools");
+    assert!(!switch.disabled().unwrap_or(false));
+    cx.simulate_mouse_down(
+        switch.bounds().center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        switch.bounds().center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    draw(cx);
+    assert_eq!(
+        app.read_with(cx, |app, _| app.store.ui.show_tool_calls),
+        !was_visible
+    );
+
+    // Legacy search groups bypass the collapsed overview and reveal real fields.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_settings_result(
+                search::SettingsResult {
+                    page: 10,
+                    group: Some(5),
+                    title: "archive policy".into(),
+                    description: String::new(),
+                    engine: None,
+                    target: None,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw(cx);
+    assert!(control(cx, "session-auto-archive-enabled").visible());
+    assert!(control(cx, "session-auto-archive-days").visible());
+    assert!(cx.debug_bounds("preferences-archive-heading").is_none());
 }

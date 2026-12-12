@@ -4,7 +4,7 @@ mod model_picker;
 
 /// Resolve a legacy CCS alias only for display, and only to an existing
 /// registry entry for the same engine. Never migrate the persisted selection.
-fn default_channel_for_display(
+pub(super) fn default_channel_for_display(
     engine: Provider,
     channel: &ModelChannel,
     providers: &[crate::providers::ModelProvider],
@@ -64,6 +64,7 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> SettingGroup {
         let engine = self.connection_settings.engine;
+        let overview = self.settings_ui.page == 3 && self.settings_ui.group.is_none();
         let disabled = disabled || self.connection_settings.saving;
         let selection = self.default_selection(engine);
         let mut channels = vec![(
@@ -97,25 +98,30 @@ impl ConduitApp {
             )
         });
         let route_view = view.clone();
-        let route = SettingField::render(move |_, _, _| {
+        let route = SettingField::render(move |options, _, _| {
             let channels = channels.clone();
             let display_channel = display_channel.clone();
             let view = route_view.clone();
-            settings_dropdown(("default-channel", engine as usize))
+            settings_choice(("default-channel", engine as usize))
                 .debug_selector(move || format!("default-channel-{}", engine as usize))
                 .w(rems(14.))
+                .when(options.layout().is_vertical(), |picker| picker.w_full())
                 .max_w_full()
                 .label(label.clone())
                 .tooltip(label.clone())
+                .accessibility_label(conduit::i18n::text_static(
+                    "settings.sessions.default_service",
+                ))
                 .disabled(disabled)
-                .dropdown_menu(move |mut menu, _, _| {
+                .choices(move |mut menu, _, _| {
                     for (channel, label) in &channels {
                         let channel = channel.clone();
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(label.clone())
+                            ChoiceItem::new(label.clone())
+                                .value(format!("{channel:?}"))
                                 .checked(channel == display_channel)
-                                .on_click(move |_, window, cx| {
+                                .on_select(move |window, cx| {
                                     view.update(cx, |app, cx| {
                                         app.set_default_channel(
                                             engine,
@@ -131,7 +137,11 @@ impl ConduitApp {
                 })
         });
         let route = SettingItem::new(
-            conduit::i18n::text_static("settings.sessions.default_service"),
+            conduit::i18n::text_static(if overview {
+                "settings.connections.connection_field"
+            } else {
+                "settings.sessions.default_service"
+            }),
             route,
         );
         let route = if let Some(warning) = service_warning {
@@ -162,7 +172,7 @@ impl ConduitApp {
             models.push((selected_model_id.clone(), label.clone()));
         }
         let model_view = view.clone();
-        let model = SettingField::render(move |_, _, _| model_picker::DefaultModelPicker {
+        let model = SettingField::render(move |options, _, _| model_picker::DefaultModelPicker {
             app: model_view.clone(),
             engine,
             channel: selection.channel.clone(),
@@ -175,9 +185,14 @@ impl ConduitApp {
                 .collect(),
             selected: selected_model_id.clone(),
             disabled: disabled || service_unavailable,
+            full_width: options.layout().is_vertical(),
         });
         let model = SettingItem::new(
-            conduit::i18n::text_static("settings.sessions.default_model"),
+            conduit::i18n::text_static(if overview {
+                "settings.connections.model_field"
+            } else {
+                "settings.sessions.default_model"
+            }),
             model,
         );
         let model = if service_unavailable || model_unconfirmed {
@@ -196,17 +211,7 @@ impl ConduitApp {
             conduit::i18n::text_static("settings.defaults.new_session_defaults"),
             engine.label(),
         ))
-        .items(vec![
-            SettingItem::new(
-                conduit::i18n::text_static("settings.models.service_engine"),
-                SettingField::render(move |_, _, _| {
-                    super::management::engine_tabs(engine, false, view.clone())
-                }),
-            )
-            .layout(Axis::Vertical),
-            route,
-            model,
-        ])
+        .items(vec![route, model])
     }
 
     pub(super) fn provider_configuration_references(&self, id: &str) -> Vec<String> {
@@ -232,7 +237,7 @@ impl ConduitApp {
         references
     }
 
-    pub(super) fn provider_references(&self, id: &str) -> Vec<String> {
+    pub(crate) fn provider_references(&self, id: &str) -> Vec<String> {
         let channel = ModelChannel::Provider(id.into());
         let mut references = self.provider_configuration_references(id);
         for workspace in &self.store.workspaces {

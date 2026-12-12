@@ -8,7 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+pub(super) const PATCH: &str =
+    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
 
 #[gpui_kit::test]
 fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
@@ -26,6 +27,7 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
     ));
     std::fs::create_dir_all(&directory).unwrap();
     let state = directory.join("state.json");
+    let mut review_host = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let host = cx.new(|cx| {
             let first = crate::app::tests::session();
@@ -53,6 +55,7 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
             app.drafts.insert(2, "destination draft".into());
             app
         });
+        review_host = Some(host.clone());
         let view = cx.new(|cx| {
             let mut diff = GitDiffDialog::new_document(
                 directory.clone(),
@@ -163,35 +166,37 @@ fn comments_keep_their_scope_and_evidence_and_attachments_only_append_drafts(
                 assert_eq!(restored.reviews.comments[0].text, "verify empty input");
             });
             diff.prepare_ai_review(Provider::Codex, window, cx);
-            host.update(cx, |app, cx| {
-                let id = app.selected_session.unwrap();
-                assert_ne!(id, 2);
-                assert_eq!(
-                    app.session(id).unwrap().permission,
-                    PermissionLevel::ReadOnly
-                );
-                assert!(app.input.read(cx).value().contains("+changed"));
-                assert!(app.drafts[&2].starts_with("destination draft"));
-                assert!(app.session_control.runs.is_empty());
-                let request = &app.store.reviews.ai[0];
-                assert_eq!(request.session, id);
-                assert_eq!(
-                    request.session_created_at,
-                    app.session(id).unwrap().created_at
-                );
-                assert_eq!(request.patch, PATCH.replace("+new", "+changed"));
-                assert!(app.input.read(cx).value().contains(&request.key));
-                assert!(app.input.read(cx).value().contains("\"findings\""));
-                app.persistence.flush();
-                let restored: Store =
-                    serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-                assert_eq!(restored.reviews.ai[0].key, request.key);
-                app.writable = false;
-            });
         });
         gpui_kit::component::Root::new(view, window, cx)
     });
     cx.run_until_parked();
+    let host = review_host.unwrap();
+    cx.update(|_, cx| {
+        host.update(cx, |app, cx| {
+            let id = app.selected_session.unwrap();
+            assert_ne!(id, 2);
+            assert_eq!(
+                app.session(id).unwrap().permission,
+                PermissionLevel::ReadOnly
+            );
+            assert!(app.input.read(cx).value().contains("+changed"));
+            assert!(app.drafts[&2].starts_with("destination draft"));
+            assert!(app.session_control.runs.is_empty());
+            let request = &app.store.reviews.ai[0];
+            assert_eq!(request.session, id);
+            assert_eq!(
+                request.session_created_at,
+                app.session(id).unwrap().created_at
+            );
+            assert_eq!(request.patch, PATCH.replace("+new", "+changed"));
+            assert!(app.input.read(cx).value().contains(&request.key));
+            assert!(app.input.read(cx).value().contains("\"findings\""));
+            app.persistence.flush();
+            let restored: Store = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            assert_eq!(restored.reviews.ai[0].key, request.key);
+            app.writable = false;
+        });
+    });
     let directory = directory.canonicalize().unwrap();
     assert!(directory.starts_with(std::env::temp_dir().canonicalize().unwrap()));
     for attempt in 0..50 {
@@ -212,6 +217,160 @@ mod structured {
         ai::{Rejection, ReportState, Review},
     };
     use serde_json::json;
+
+    #[gpui_kit::test]
+    fn cross_review_and_repair_verification_preserve_drafts_and_require_explicit_results(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::review::{Anchor, Side, follow_up::FollowUp};
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-follow-up");
+        cx.update(|window, cx| app.update(cx, |app, cx| {
+            app.persistence.flush();
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            let source = crate::review::execution::tests::source();
+            app.session_mut(1).unwrap().provider = source.provider;
+            app.session_mut(1).unwrap().messages = source.messages;
+            app.input.update(cx, |input, cx| input.set_value("developer draft", window, cx));
+            let target = Target {workspace:root.clone(), path:"a.rs".into(), source:"working-tree:All".into()};
+            let review = Review::capture(target.clone(), PATCH).unwrap();
+            app.prepare_structured_review(review, Provider::Claude, "Captured acceptance: preserve drafts", None, window, cx).unwrap();
+            let first = app.store.reviews.ai[0].clone();
+            let draft = app.input.read(cx).value().to_string();
+            let response = json!({"version":2, "review_id":first.key, "fingerprint":first.fingerprint,
+                "evidence_fingerprint":first.evidence.as_ref().unwrap().fingerprint,"findings":[]}).to_string();
+            app.session_mut(first.session).unwrap().messages = serde_json::from_value(json!([
+                {"key":"request", "kind":"User", "text":draft},
+                {"key":"first-reply", "kind":"Assistant", "text":response}
+            ])).unwrap();
+            app.finish_ai_review(first.session, "first", false, cx);
+            let sessions_before = app.store.workspaces[0].sessions.len();
+            assert!(app.prepare_cross_review(&root, &first.key, Provider::Claude, window, cx).is_err());
+            assert_eq!(app.store.workspaces[0].sessions.len(), sessions_before);
+            app.prepare_cross_review(&root, &first.key, Provider::Codex, window, cx).unwrap();
+            let cross = app.store.reviews.ai[1].clone();
+            assert_ne!(cross.key, first.key);
+            assert_eq!(cross.evidence.as_ref().unwrap().fingerprint, first.evidence.as_ref().unwrap().fingerprint);
+            assert_eq!(cross.brief.as_ref().unwrap().text, first.brief.as_ref().unwrap().text);
+            assert_eq!(cross.evidence.as_ref().unwrap().binding.commands.as_ref().unwrap().records[0].command, "cargo test");
+            assert!(matches!(cross.follow_up, Some(FollowUp::CrossCheck(_))));
+            assert_eq!(app.session(cross.session).unwrap().permission, PermissionLevel::ReadOnly);
+            assert!(app.input.read(cx).value().contains("Captured acceptance: preserve drafts"));
+            assert!(app.session_control.runs.is_empty());
+
+            let id = app.store.reviews.add(target.clone(), Anchor::capture(PATCH, Side::Modified, 1, 1).unwrap(), "Handle empty input").unwrap();
+            assert!(app.report_repair(&root, id, cx).is_err());
+            app.prepare_repair(&root, id, Some(1), window, cx).unwrap();
+            assert_eq!(app.selected_session, Some(1));
+            assert!(app.input.read(cx).value().starts_with("developer draft"));
+            assert!(app.input.read(cx).value().contains("Handle empty input"));
+            assert!(app.store.reviews.comments[0].repair.as_ref().unwrap().reported_at.is_none());
+            app.report_repair(&root, id, cx).unwrap();
+            let developer_draft = app.input.read(cx).value().to_string();
+            let mut verify = Review::capture(target.clone(), &PATCH.replace("+new", "+fixed")).unwrap();
+            verify.follow_up = Some(app.store.reviews.verification_targets(&target, &[id]).unwrap());
+            app.prepare_structured_review(verify, Provider::Codex, "Verify the displayed repaired patch", None, window, cx).unwrap();
+            let verify = app.store.reviews.ai[2].clone();
+            assert_eq!(verify.evidence.as_ref().unwrap().binding.source.as_ref().unwrap().session, 1);
+            assert_eq!(app.drafts[&1], developer_draft);
+            let request = app.input.read(cx).value().to_string();
+            assert!(request.contains("\"version\": 3"));
+            let FollowUp::Verify(findings) = verify.follow_up.as_ref().unwrap() else { panic!("verification"); };
+            let reply = json!({"version":3,"review_id":verify.key,"fingerprint":verify.fingerprint,
+                "evidence_fingerprint":verify.evidence.as_ref().unwrap().fingerprint,
+                "follow_up_fingerprint":verify.follow_up.as_ref().unwrap().fingerprint(),
+                "findings":[],"assessments":[{"comment_id":id,"finding_fingerprint":findings[0].fingerprint,
+                    "repair_revision":findings[0].repair.revision,"verdict":"uncertain","rationale":"Patch alone cannot prove the condition."}]}).to_string();
+            app.session_mut(verify.session).unwrap().messages = serde_json::from_value(json!([
+                {"key":"verify-user","kind":"User","text":request},
+                {"key":"verify-reply","kind":"Assistant","text":reply}
+            ])).unwrap();
+            app.switch(0, Some(1), window, cx);
+            app.finish_ai_review(verify.session, "verify", false, cx);
+            assert!(matches!(app.store.reviews.ai[2].state, ReportState::Verified(1)));
+            assert_eq!(app.store.reviews.comments[0].status, Status::Open);
+            assert_eq!(app.store.reviews.comments[0].verifications[0].message, "verify-reply");
+            assert_eq!(app.store.reviews.comments[0].verifications[0].evidence.binding.commands.as_ref().unwrap().records.len(), 1);
+            app.store.reviews.ai.retain(|r| r.key != verify.key);
+            assert_eq!(app.store.reviews.comments[0].verifications[0].evidence.binding.commands.as_ref().unwrap().records[0].exit_code, 0);
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(app.input.read(cx).value().as_ref(), developer_draft);
+            assert!(app.store.reviews.viewed.is_empty());
+            assert!(app.session_control.runs.is_empty());
+            let before = app.store.workspaces[0].sessions.len();
+            app.writable = false;
+            assert!(app.prepare_repair(&root, id, Some(1), window, cx).is_err());
+            assert!(app.prepare_cross_review(&root, &first.key, Provider::Codex, window, cx).is_err());
+            assert!(app.report_repair(&root, id, cx).is_err());
+            assert_eq!(app.store.workspaces[0].sessions.len(), before);
+            app.persistence.flush();
+        }));
+    }
+
+    #[gpui_kit::test]
+    fn evidence_review_binds_development_session_requirements_and_response_turn(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-evidence-binding");
+        cx.update(|window, cx| app.update(cx, |app, cx| {
+            app.persistence.flush();
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.session_mut(1).unwrap().messages = serde_json::from_value(json!([
+                {"key":"development-user", "kind":"User", "text":"Keep drafts"},
+                {"key":"development-reply", "kind":"Assistant", "text":"Fixed"}
+            ])).unwrap();
+            app.store.workflow.tasks.push(serde_json::from_value(json!({
+                "id":8, "workspace":root, "title":"Draft safety", "goal":"Preserve drafts",
+                "sessions":[1], "criteria":[{"id":9,"text":"Cancel retains input", "done":false}],
+                "status":"Active", "archived":false, "created_at":10, "acceptance_revision":3
+            })).unwrap());
+            app.input.update(cx, |input, cx| input.set_value("development draft", window, cx));
+            let review = Review::capture(Target {workspace:root.clone(), path:"a.rs".into(), source:"working-tree:All".into()}, PATCH).unwrap();
+            app.prepare_structured_review(review, Provider::Claude, "Review this captured patch", None, window, cx).unwrap();
+            let review = app.store.reviews.ai[0].clone();
+            let evidence = review.evidence.as_ref().unwrap();
+            assert_eq!(evidence.binding.source.as_ref().unwrap().session, 1);
+            assert_eq!(evidence.binding.requirements[0].revision, 3);
+            assert_eq!(app.drafts[&1], "development draft");
+            assert!(app.session_control.runs.is_empty());
+            let draft = app.input.read(cx).value().to_string();
+            assert!(draft.contains("Cancel retains input"));
+            assert!(draft.contains(&evidence.fingerprint));
+            assert!(draft.contains("\"version\": 2"));
+            let status = app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint));
+            assert!(status.contains("displayed patch"), "{status}");
+            app.store.workflow.tasks[0].criteria[0].text.push_str(" on error too");
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint)).contains("acceptance requirements changed"));
+            app.store.workflow.tasks[0].criteria[0].text = "Cancel retains input".into();
+            app.session_mut(1).unwrap().messages[0].text.push_str(" and attachments");
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some(&review.fingerprint)).contains("source conversation"));
+            app.session_mut(1).unwrap().messages[0].text = "Keep drafts".into();
+            assert!(app.review_evidence_label(Some(evidence), Some(&review), Some("changed")).contains("file patch differs"));
+            app.session_mut(review.session).unwrap().messages = serde_json::from_value(json!([
+                {"key":"review-user", "kind":"User", "text":draft},
+                {"key":"review-turn-reply", "kind":"Assistant", "text":json!({"version":2,
+                    "review_id":review.key,"fingerprint":review.fingerprint,"evidence_fingerprint":evidence.fingerprint,
+                    "findings":[]}).to_string()}
+            ])).unwrap();
+            // Background completion must keep the selected development draft intact.
+            app.switch(0, Some(1), window, cx);
+            let original_request = app.session(review.session).unwrap().messages[0].text.clone();
+            app.session_mut(review.session).unwrap().messages[0].text.push_str("\nChanged requirements");
+            app.finish_ai_review(review.session, "review-turn", false, cx);
+            assert!(matches!(app.store.reviews.ai[0].state, ReportState::Rejected(Rejection::RequestChanged)));
+            assert!(app.store.reviews.comments.is_empty());
+            app.session_mut(review.session).unwrap().messages[0].text = original_request;
+            app.finish_ai_review(review.session, "review-turn", false, cx);
+            assert!(matches!(app.store.reviews.ai[0].state, ReportState::NoFindings));
+            assert_eq!(app.store.reviews.ai[0].message.as_deref(), Some("review-turn-reply"));
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(app.input.read(cx).value().as_ref(), "development draft");
+            assert!(app.store.reviews.viewed.is_empty());
+            app.persistence.flush();
+            app.writable = false;
+        }));
+    }
 
     fn prepare(app: &mut ConduitApp, workspace: &std::path::Path) -> String {
         app.persistence =
@@ -454,6 +613,7 @@ mod structured {
                         review,
                         Provider::Claude,
                         "new review",
+                        None,
                         window,
                         cx
                     )

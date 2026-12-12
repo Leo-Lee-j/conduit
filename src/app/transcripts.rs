@@ -65,7 +65,10 @@ impl ConduitApp {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        crate::transcript::load(session).map_err(|error| format!("{error:#}"))
+                        let started = Instant::now();
+                        let result =
+                            crate::transcript::load(session).map_err(|error| format!("{error:#}"));
+                        (result, started.elapsed())
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -75,8 +78,15 @@ impl ConduitApp {
                         !session.transcript.loaded && session.transcript.reference == reference
                     });
                     if current {
+                        let (result, elapsed) = result;
                         match result {
                             Ok(loaded) => {
+                                if this.store.ui.performance_monitor {
+                                    let bytes = crate::transcript::resident_bytes(&loaded.messages);
+                                    this.performance.update(cx, |monitor, _| {
+                                        monitor.record_transcript_load(elapsed, bytes)
+                                    });
+                                }
                                 if let Some((workspace, index)) =
                                     this.session_control.locate(&this.store.workspaces, id)
                                 {

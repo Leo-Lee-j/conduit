@@ -19,6 +19,21 @@ use std::{cell::RefCell, rc::Rc};
 
 const MAX_DETAILS_HEIGHT: f32 = 320.;
 
+fn compaction_handoff_available(
+    ratio: Option<f64>,
+    threshold: f64,
+    estimated_window: bool,
+    idle: bool,
+    transcript_loaded: bool,
+    has_messages: bool,
+) -> bool {
+    !estimated_window
+        && idle
+        && transcript_loaded
+        && has_messages
+        && ratio.is_some_and(|ratio| ratio >= threshold)
+}
+
 #[derive(Default)]
 pub(super) struct Sections {
     files_expanded: bool,
@@ -919,6 +934,14 @@ impl ConduitApp {
             } else {
                 0.75
             };
+            let offer_compaction_handoff = compaction_handoff_available(
+                Some(ratio),
+                warning_threshold,
+                usage.context_window_estimated,
+                run.is_none() && !session.interrupted,
+                session.transcript.loaded,
+                !session.messages.is_empty(),
+            );
             let critical = if colors.restrained_projects {
                 ratio > 0.95
             } else {
@@ -987,6 +1010,28 @@ impl ConduitApp {
                 )
                 .when(critical, |context| {
                     context.child(caption(text("session_data.context_high")).text_color(rgb(color)))
+                })
+                .when(offer_compaction_handoff, |context| {
+                    let session_id = *id;
+                    let through = session.messages.len().saturating_sub(1);
+                    context.child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(caption(text("session_data.compaction_handoff_hint")))
+                            .child(
+                                Button::new("session-context-review-handoff")
+                                    .debug_selector(|| "session-context-review-handoff".into())
+                                    .small()
+                                    .label(text("session_data.review_compaction_handoff"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_handoff_at(session_id, through, window, cx);
+                                    })),
+                            ),
+                    )
                 });
         } else if let Some(used) = usage.context_tokens {
             context = context.child(caption(conduit::i18n::format(
@@ -1539,10 +1584,25 @@ impl ConduitApp {
 mod tests {
     use super::{
         ApiQualityLevel, ApiRequestOutcome, Observation, api_quality, api_quality_samples,
-        api_quality_score, consumption,
+        api_quality_score, compaction_handoff_available, consumption,
     };
     use crate::domain::Provider;
     use std::path::PathBuf;
+
+    #[test]
+    fn compaction_handoff_requires_exact_context_and_an_idle_loaded_session() {
+        let eligible = |ratio, estimated, idle, loaded, messages| {
+            compaction_handoff_available(ratio, 0.75, estimated, idle, loaded, messages)
+        };
+        assert!(eligible(Some(0.75), false, true, true, true));
+        assert!(!eligible(Some(0.749), false, true, true, true));
+        assert!(!eligible(Some(0.9), true, true, true, true));
+        assert!(!eligible(Some(0.9), false, false, true, true));
+        assert!(!eligible(Some(0.9), false, true, false, true));
+        assert!(!eligible(Some(0.9), false, true, true, false));
+        assert!(!eligible(None, false, true, true, true));
+    }
+
     fn turn(
         key: &str,
         input: Option<u64>,

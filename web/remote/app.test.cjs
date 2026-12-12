@@ -8,6 +8,9 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+const serviceWorkerSource = fs.readFileSync(path.join(__dirname, "service-worker.js"), "utf8");
+const documentSource = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const styleSource = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
 
 class Element {
   constructor(tag = "div") {
@@ -29,6 +32,23 @@ class Element {
     }
   }
   replaceChildren(...items) { this.children.forEach(item => { item.parentElement = null; }); this.children = []; this.append(...items); }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
+  insertBefore(node, before) {
+    if (node === before) return;
+    node.remove();
+    const index = before ? this.children.indexOf(before) : this.children.length;
+    assert.ok(index >= 0);
+    node.parentElement = this;
+    this.children.splice(index, 0, node);
+  }
+  replaceWith(node) {
+    const parent = this.parentElement;
+    if (parent) { parent.insertBefore(node, this); this.remove(); }
+  }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.close?.(); }
@@ -103,6 +123,92 @@ async function fixture(fetch = async () => response({}, 401), hash = "") {
 const message = (id) => ({ id: String(id), kind: "assistant", text_preview: `Message ${id}` });
 const session = (id) => ({ id: String(id), title: String(id), engine: "codex", state: "idle" });
 const range = (from, to, make = message) => Array.from({ length: to - from + 1 }, (_, i) => make(from + i));
+
+test("device read-only permission blocks all controls and retains open forms and drafts", async () => {
+  const f = await fixture(); f.signedIn();
+  f.get("draft").value = "keep my draft";
+  f.get("session-title").value = "keep my title";
+  f.get("engine").value = "codex";
+  f.get("create-dialog").showModal(); f.get("manage-dialog").showModal();
+  f.run(`model.session = {id:'1',state:'idle',run_id:'run'}; model.sessionFresh = true; model.chatReady = true;
+    model.models = {session_id:'1',can_change:true};
+    model.approval = {id:'ticket',kind:'question',title:'Question',supported:true,questions:[{id:'q',custom:true,options:[]}]};
+    renderApproval();`);
+  const answer = f.get("approval").querySelectorAll("input")[0];
+  answer.value = "keep my answer";
+  f.run(`model.system.writable = false; model.system.device_permissions = {read:true, control:false}; online(true);`);
+  for (const id of ["send","stop","manage","new-session","create-save","manage-save","choose-model","model-save"])
+    assert.equal(f.get(id).disabled, true, id);
+  for (const control of f.get("approval").querySelectorAll("button, input")) assert.equal(control.disabled, true);
+  assert.match(f.get("connection").textContent, /只读/);
+  assert.match(f.get("hint").textContent, /只读/);
+  const before = f.calls.length;
+  f.get("create-form").listeners.submit({preventDefault(){}});
+  f.get("manage-form").listeners.submit({preventDefault(){}});
+  f.get("composer").listeners.submit({preventDefault(){}});
+  assert.equal(f.calls.length, before);
+  assert.equal(f.get("create-dialog").open, true);
+  assert.equal(f.get("manage-dialog").open, true);
+  assert.equal(f.get("session-title").value, "keep my title");
+  assert.equal(f.get("draft").value, "keep my draft");
+  assert.equal(answer.value, "keep my answer");
+  f.run(`model.system.writable = true; model.system.device_permissions.control = true; online(true);`);
+  assert.equal(f.get("send").disabled, false);
+  assert.equal(f.get("create-save").disabled, false);
+  assert.equal(f.get("manage-save").disabled, false);
+  assert.equal(answer.disabled, false);
+  assert.equal(answer.value, "keep my answer");
+  assert.equal(f.calls.length, before);
+});
+
+test("configuration access stays independent of session control and settings wait for the saved receipt", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.system.writable = false; model.system.device_permissions = {read:true,control:false,configure:true}; controls()");
+  assert.equal(f.get("open-settings").disabled, false);
+  f.route(async url => url.endsWith("/settings") ? response({
+    version:'\"settings-v1\"', language:"en", auto_rename:true,
+    default_session_permission:"workspace_write", languages:[{id:"en",name:"English"},{id:"zh-CN",name:"简体中文"}],
+  }) : response({}, 404));
+  await f.get("open-settings").listeners.click();
+  assert.equal(f.get("settings-dialog").open, true);
+  f.get("app-language").value = "zh-CN";
+  f.get("app-auto-rename").checked = false;
+  f.get("app-default-permission").value = "full_access";
+  f.get("app-language").listeners.change();
+  let submitted;
+  f.route(async (url, options = {}) => {
+    if (url.endsWith("/settings")) { submitted = options; return response({operation_id:"settings-op"}, 202); }
+    if (url.includes("/operations/")) return response({
+      id:url.split("/").at(-1),host_epoch:"epoch",state:"succeeded",result:{settings:true,saved:true},
+    });
+    return response({}, 404);
+  });
+  f.get("settings-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(submitted.method, "PATCH");
+  assert.equal(submitted.headers["If-Match"], '"settings-v1"');
+  assert.deepEqual(JSON.parse(submitted.body), {
+    language:"zh-CN",auto_rename:false,default_session_permission:"full_access",
+  });
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("settings-dialog").open, false);
+  f.run("model.system.device_permissions.configure = false; controls()");
+  assert.equal(f.get("open-settings").disabled, true);
+});
+
+test("a delayed settings response cannot open for a different host generation", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run("model.system.device_permissions = {read:true,control:false,configure:true}; controls()");
+  let release;
+  f.route(() => new Promise(resolve => { release = resolve; }));
+  const opening = f.get("open-settings").listeners.click();
+  f.run("model.generation++; model.system.host_epoch = 'new-epoch'");
+  release(response({version:'\"settings-v1\"',language:"en",auto_rename:true,
+    default_session_permission:"workspace_write",languages:[{id:"en",name:"English"}]}));
+  await opening;
+  assert.notEqual(f.get("settings-dialog").open, true);
+  assert.equal(f.run("model.settings"), null);
+});
 
 test("external activity is explicit and blocks duplicate sends and model changes until confirmed idle", async () => {
   const f = await fixture(); f.signedIn();
@@ -412,6 +518,221 @@ test("model selection is session-bound, versioned, and preserves the draft", asy
   assert.equal(f.get("draft").value, "unsent phone draft");
 });
 
+function permissionState() {
+  return {session_id:"2",version:'"p1"',engine:"codex",permission:"workspace_write",confined:false,can_change:true,
+    choices:["read_only","workspace_write","full_access"],
+    descriptions:{read_only:"本地只读沙箱；MCP 可能修改外部数据。",workspace_write:"工作区操作",full_access:"允许修改工作区外的内容"}};
+}
+
+async function openPermission(f, state = permissionState()) {
+  f.signedIn();
+  f.run(`model.session = {id:"2",engine:"codex",state:"idle",archived:false,queued:false}; model.sessionFresh = true;
+    model.system.session_permissions = {version:1}; model.system.server_time = 1000;
+    model.system.local_time = Math.floor(Date.now()/1000); controls();`);
+  f.route(async () => response(state));
+  await f.get("choose-permission").listeners.click();
+}
+
+test("execution permissions use host choices and block read-only devices, busy and stale sessions", async () => {
+  const f = await fixture(); await openPermission(f);
+  assert.equal(f.get("permission-dialog").open, true);
+  assert.equal(f.get("permission-level").value, "workspace_write");
+  assert.equal(f.get("permission-save").disabled, true);
+  f.get("permission-level").value = "full_access";
+  f.get("permission-level").listeners.change();
+  assert.equal(f.get("permission-save").disabled, false);
+  assert.match(f.get("permission-description").textContent, /工作区外/);
+  f.get("draft").value = "keep draft";
+  for (const block of ["model.system.writable = false", "model.session.state = 'running'", "model.session.queued = true",
+    "model.session.archived = true", "model.sessionFresh = false", "model.system.host_epoch = 'new-epoch'"]) {
+    f.run(`${block}; controls()`);
+    assert.equal(f.get("permission-save").disabled, true);
+    assert.equal(f.get("permission-level").disabled, true);
+    f.get("permission-form").listeners.submit({preventDefault(){}});
+    assert.equal(f.run("model.pending"), null);
+    f.run("model.system.writable = true; model.session.state = 'idle'; model.session.queued = false; model.session.archived = false; model.sessionFresh = true; model.system.host_epoch = 'epoch';");
+  }
+  assert.equal(f.get("permission-level").value, "full_access");
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("execution permission forms reject invalid policies and respect design confinement and legacy hosts", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-dialog").close();
+  for (const patch of [{permission:"unknown"}, {session_id:"3"}, {engine:"gemini"}, {version:"bad\nversion"},
+    {choices:["read_only","read_only","full_access"]}, {confined:true}, {descriptions:{}}]) {
+    f.route(async () => response({...permissionState(), ...patch}));
+    await f.get("choose-permission").listeners.click();
+    assert.equal(f.get("permission-dialog").open, false);
+  }
+  const confined = {...permissionState(),confined:true,can_change:false,choices:["workspace_write"]};
+  f.route(async () => response(confined));
+  await f.get("choose-permission").listeners.click();
+  assert.deepEqual(f.get("permission-level").children.map(item => item.value), ["workspace_write"]);
+  assert.match(f.get("permission-hint").textContent, /设计会话/);
+  assert.equal(f.get("permission-save").disabled, true);
+  f.run("delete model.system.session_permissions; controls()");
+  assert.equal(f.get("choose-permission").hidden, true);
+});
+
+test("execution permission retries preserve request identity and wait for a matching saved receipt", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("draft").value = "keep draft";
+  f.get("permission-level").value = "full_access";
+  f.route(async () => { throw new Error("lost response"); });
+  f.get("permission-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  const pending = f.json("model.pending");
+  assert.equal(pending.version, '"p1"');
+  assert.deepEqual(JSON.parse(pending.body), {permission:"full_access"});
+  let reads = 0, submitted;
+  f.route(async (url, options) => {
+    if (url.endsWith("/permission")) { submitted = options; return response({}, 202); }
+    return ++reads === 1 ? response({}, 404) : response({state:"saving"});
+  });
+  await f.run("checkPending()");
+  assert.equal(submitted.method, "PATCH");
+  assert.equal(submitted.body, pending.body);
+  assert.equal(submitted.headers["Idempotency-Key"], pending.id);
+  assert.equal(submitted.headers["If-Match"], pending.version);
+  assert.equal(f.get("permission-dialog").open, true);
+  for (const result of [{session_id:"3",saved:true}, {session_id:"2",saved:false}]) {
+    f.route(async () => response({id:pending.id,host_epoch:pending.epoch,state:"succeeded",result}));
+    await f.run("checkPending()");
+    assert.equal(f.run("model.pending.id"), pending.id);
+    assert.equal(f.get("permission-dialog").open, true);
+  }
+  f.route(async () => response({id:pending.id,host_epoch:pending.epoch,state:"succeeded",result:{session_id:"2",saved:true}}));
+  await f.run("checkPending()");
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("permission-dialog").open, false);
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("failed execution permission saves keep the selection and require a fresh snapshot", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-level").value = "read_only";
+  f.get("draft").value = "keep draft";
+  f.route(async url => url.endsWith("/permission") ? response({}, 202)
+    : response({state:"failed",error:{code:"stale_version",message:"Refresh permission"}}));
+  f.get("permission-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("permission-dialog").open, true);
+  assert.equal(f.get("permission-level").value, "read_only");
+  assert.equal(f.get("permission-save").disabled, true);
+  assert.equal(f.get("draft").value, "keep draft");
+  assert.match(f.get("permission-hint").textContent, /重新打开/);
+});
+
+test("a delayed permission response cannot open a form for another session or host epoch", async () => {
+  const f = await fixture(); await openPermission(f);
+  f.get("permission-dialog").close();
+  let release;
+  f.route(() => new Promise(resolve => { release = resolve; }));
+  const opening = f.get("choose-permission").listeners.click();
+  f.run("model.system.host_epoch = 'new-epoch'");
+  release(response(permissionState()));
+  await opening;
+  assert.equal(f.get("permission-dialog").open, false);
+  f.run("model.system.host_epoch = 'epoch'; controls()");
+  const moved = f.get("choose-permission").listeners.click();
+  f.run("model.session.id = '3'; model.generation++");
+  release(response(permissionState()));
+  await moved;
+  assert.equal(f.get("permission-dialog").open, false);
+});
+
+function reasoningCatalog() {
+  return {session_id:"2",version:'"m1"',can_change:true,engine:"codex",channel:"cli",model:"gpt-5",reasoning_effort:"ultra",
+    channels:[{id:"cli",name:"CLI",reasoning:{levels:["low"],default:"low"},models:[
+      {id:"gpt-5",name:"Model",reasoning:{levels:["none","low","ultra"],default:"low"}},
+      {id:"unknown",name:"Unknown",reasoning:{levels:[],default:null}},
+    ]},{id:{provider:"service"},name:"Service",reasoning:{levels:["high"],default:"high"},models:[]}]};
+}
+
+async function openReasoning(f) {
+  f.signedIn();
+  f.run(`model.session = {id:'2',state:'idle',engine:'codex'}; model.sessionFresh = true; controls();`);
+  f.route(async () => response(reasoningCatalog()));
+  await f.get("choose-model").listeners.click();
+}
+
+test("reasoning options follow the selected model and service without inventing levels", async () => {
+  const f = await fixture(); await openReasoning(f);
+  assert.equal(f.get("model-reasoning").hidden, false);
+  assert.equal(f.get("model-reasoning").value, "ultra");
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default","none","low","ultra"]);
+  f.get("model-name").value = "unknown";
+  f.get("model-name").listeners.change();
+  assert.equal(f.get("model-reasoning").value, "default");
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default"]);
+  assert.match(f.get("model-reasoning-hint").textContent, /没有已确认/);
+  f.get("model-channel").value = "1";
+  f.get("model-channel").listeners.change();
+  assert.deepEqual(f.get("model-reasoning").children.map(item => item.value), ["default","high"]);
+  f.get("model-reasoning").value = "high";
+  f.run("model.system.writable = false; controls();");
+  for (const id of ["model-save","model-channel","model-name","model-reasoning"]) assert.equal(f.get(id).disabled, true);
+  assert.equal(f.get("model-reasoning").value, "high");
+  f.run("model.system.writable = true; controls();");
+  assert.equal(f.get("model-save").disabled, false);
+  f.run("model.models.channels[1].reasoning = null; renderReasoning();");
+  assert.equal(f.get("model-save").disabled, true);
+});
+
+test("reasoning-only edits retain their exact request through disconnect and wait for saved receipt", async () => {
+  const f = await fixture(); await openReasoning(f);
+  f.get("draft").value = "keep draft";
+  f.get("model-reasoning").value = "none";
+  f.get("model-reasoning").listeners.change();
+  f.route(async () => { throw new Error("lost response"); });
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  const pending = f.json("model.pending");
+  assert.deepEqual(JSON.parse(pending.body), {channel:"cli",model:"gpt-5",reasoning_effort:"none"});
+  assert.equal(pending.version, '"m1"');
+  assert.equal(f.get("model-dialog").open, true);
+  assert.equal(f.get("model-reasoning").value, "none");
+  f.route(async () => response({id:pending.id,host_epoch:"epoch",state:"saving"}));
+  await f.run("checkPending()");
+  assert.equal(f.json("model.pending").body, pending.body);
+  assert.equal(f.get("model-dialog").open, true);
+  f.route(async () => response({id:pending.id,host_epoch:"epoch",state:"succeeded",result:{session_id:"2",saved:true}}));
+  await f.run("checkPending()");
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("model-dialog").open, false);
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("failed reasoning saves retain the open form and old version for explicit retry", async () => {
+  const f = await fixture(); await openReasoning(f);
+  f.get("draft").value = "keep draft";
+  f.get("model-reasoning").value = "low";
+  f.route(async (url) => url.endsWith("/models") ? response({}, 202)
+    : response({state:"failed",error:{code:"stale",message:"Refresh the model selection."}}));
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.run("model.pending"), null);
+  assert.equal(f.get("model-dialog").open, true);
+  assert.equal(f.get("model-reasoning").value, "low");
+  assert.equal(f.run("model.models.version"), '"m1"');
+  assert.equal(f.get("draft").value, "keep draft");
+});
+
+test("older hosts keep model editing without sending reasoning fields", async () => {
+  const f = await fixture(); await openReasoning(f);
+  const legacy = reasoningCatalog(); delete legacy.reasoning_effort;
+  for (const channel of legacy.channels) { delete channel.reasoning; for (const item of channel.models) delete item.reasoning; }
+  f.route(async () => response(legacy));
+  await f.get("choose-model").listeners.click();
+  assert.equal(f.get("model-reasoning").hidden, true);
+  f.route(async () => { throw new Error("offline"); });
+  f.get("model-form").listeners.submit({preventDefault(){}});
+  await new Promise(setImmediate);
+  assert.equal(f.json("JSON.parse(model.pending.body)").reasoning_effort, undefined);
+});
+
 test("chat-first opening resumes the remembered session and its draft", async () => {
   const f = await fixture(); f.signedIn();
   f.run("model.resumeChat = true; stored('conduit-last-session-epoch', '2'); stored('conduit-draft-2', 'continue here');");
@@ -546,3 +867,202 @@ test("live events update only the growing last message", async () => {
   assert.equal(f.json("model.latest[0].text_preview"), "回复开始，然后又多了很多字");
 });
 
+test("live updates retain every latest-page message and reconcile content by ID", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("page", range(1, 3));
+  f.run("model.session = {id:'5'}; model.latest = page; renderMessages('ready');");
+  const first = f.get("messages").children[0];
+  const second = f.get("messages").children[1];
+  f.set("event", {data: JSON.stringify({session_id:'5', ...message(3), text_preview:'new response'})});
+  f.run("liveMessage(event); liveMessage(event);");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["1", "2", "3"]);
+  assert.equal(f.get("messages").children[0], first);
+  assert.equal(f.get("messages").children[1], second);
+  assert.equal(f.get("messages").children[2].querySelectorAll("p")[0].textContent, "new response");
+  f.run("model.latest[0].text_preview = 'corrected first'; renderMessages('ready');");
+  assert.equal(f.get("messages").children[0].querySelectorAll("p")[0].textContent, "corrected first");
+  assert.equal(f.get("messages").children[1], second);
+  f.set("event", {data: JSON.stringify({session_id:'5', ...message(4)})});
+  f.run("liveMessage(event);");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["1", "2", "3", "4"]);
+  const last = f.get("messages").children[3];
+  f.run("model.history = [{id:'0',kind:'user',text_preview:'older'}]; renderMessages('ready');");
+  assert.deepEqual(f.get("messages").children.map(node => node.dataset.id), ["0", "1", "2", "3", "4"]);
+  assert.equal(f.get("messages").children[4], last);
+});
+
+test("desktop restart restores stable workspace identity and refuses ambiguous legacy names", async () => {
+  for (const stable of [true, false]) {
+    const f = await fixture(); f.signedIn(); f.liveDirectories();
+    f.run("model.workspace = {id:'b', name:'conduit'}; desktopRestarted();");
+    const workspaces = [{id:stable ? 'a' : 'new-a', name:'conduit'}, {id:stable ? 'b' : 'new-b', name:'conduit'}];
+    f.route(async url => {
+      if (url.endsWith('/auth/session')) return response({device_id:'device', csrf_token:'csrf'});
+      if (url.endsWith('/system')) return response({writable:true, host_epoch:'new-epoch'});
+      if (url.endsWith('/workspaces')) return response({items:workspaces, next_cursor:null});
+      return response({items:[], next_cursor:null});
+    });
+    await f.run("refresh()");
+    await f.run("refresh()");
+    assert.equal(f.run("model.workspace?.id || null"), stable ? 'b' : null);
+    if (!stable) {
+      assert.equal(f.get("new-session").disabled, true);
+      assert.match(f.get("notice").textContent, /重新选择/);
+      f.run("switchWorkspace('new-b');");
+      await f.run("refresh()");
+      assert.equal(f.run("model.workspace.id"), 'new-b');
+    }
+  }
+});
+
+test("slow HTTP snapshots cannot overwrite newer streamed text or reorder appended replies", async () => {
+  const f = await fixture(); f.signedIn();
+  f.set("page", range(1, 2));
+  f.run("model.session = {id:'5'}; model.latest = page; renderMessages('ready');");
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  f.route(async url => {
+    if (url.endsWith('/messages')) { entered(); return new Promise(resolve => { release = resolve; }); }
+    if (url.endsWith('/approvals')) return response({items:[]});
+    return response(session(5));
+  });
+  const refresh = f.run("refresh()");
+  await waiting;
+  for (const id of [2, 3]) {
+    f.set("event", {data:JSON.stringify({session_id:'5', ...message(id), text_preview:`new ${id}`})});
+    f.run("liveMessage(event)");
+  }
+  release(response({items:range(1, 2), transcript_state:'ready', next_cursor:null}));
+  await refresh;
+  assert.deepEqual(f.get('messages').children.map(node => node.dataset.id), ['1','2','3']);
+  assert.deepEqual(f.get('messages').children.map(node => node.querySelectorAll('p')[0].textContent), ['Message 1', 'new 2', 'new 3']);
+});
+
+
+
+test("selected workspace scope is visible without changing connection or draft state", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.system = {desktop_profile:"installed",desktop_pid:42,workspace_scope:{kind:"selected",ids:["w"]}}; $("draft").value="keep draft"; online(true);`);
+  assert.match(f.get("connection").title, /仅限指定工作空间/);
+  assert.equal(f.get("draft").value, "keep draft");
+  f.run(`model.system.workspace_scope = {kind:"all"}; online(true);`);
+  assert.doesNotMatch(f.get("connection").title, /仅限指定工作空间/);
+});
+
+test("pairing again with a selected scope cannot resend an old device's pending command", async () => {
+  const f = await fixture(); f.signedIn();
+  f.run(`model.system.workspace_scope = {kind:"selected",ids:["w"]};
+    $("draft").value = "keep draft";
+    remember({id:"old-request",epoch:"epoch",device:"revoked-device",path:"/sessions/1/runs",kind:"send",body:'{"text":"keep draft"}'});`);
+  const before = f.calls.length;
+  await f.run("checkPending(true)");
+  assert.equal(f.calls.length, before);
+  assert.equal(f.json("model.pending"), null);
+  assert.equal(f.get("draft").value, "keep draft");
+  assert.match(f.get("notice").textContent, /连接身份已更新/);
+});
+
+test("service worker serves the offline shell and leaves API and SSE on the network", async () => {
+  const listeners = {};
+  const stored = new Map();
+  let networkFails = false;
+  let networkCalls = 0;
+  const cache = {
+    async addAll(paths) { for (const item of paths) stored.set(item, {source: item}); },
+    async put(request, response) { stored.set(new URL(request.url).pathname, response); },
+    async match(request) { return stored.get(new URL(request.url).pathname); },
+  };
+  const context = vm.createContext({
+    URL,
+    Promise,
+    self: {
+      location: {origin: "https://remote.test"},
+      clients: {claim: async () => {}},
+      skipWaiting() {},
+      addEventListener: (name, listener) => { listeners[name] = listener; },
+    },
+    caches: {
+      open: async () => cache,
+      keys: async () => ["conduit-remote-shell-v0"],
+      delete: async () => true,
+    },
+    fetch: async request => {
+      networkCalls++;
+      if (networkFails) throw new Error("offline");
+      return {ok: true, clone() { return this; }, url: request.url};
+    },
+    Response: {error: () => ({error: true})},
+  });
+  vm.runInContext(serviceWorkerSource, context);
+  let installation;
+  listeners.install({waitUntil(promise) { installation = promise; }});
+  await installation;
+
+  const dispatched = async (url, method = "GET") => {
+    let response;
+    listeners.fetch({
+      request: {method, url: "https://remote.test" + url},
+      respondWith(value) { response = value; },
+    });
+    return response === undefined ? {intercepted: false} : {intercepted: true, response: await response};
+  };
+
+  const shell = await dispatched("/");
+  assert.equal(shell.intercepted, true);
+  assert.equal(shell.response.ok, true);
+  networkFails = true;
+  assert.deepEqual(await dispatched("/app.js"), {intercepted: true, response: {source: "/app.js"}});
+  assert.equal((await dispatched("/api/remote/v1/snapshot")).intercepted, false);
+  assert.equal((await dispatched("/api/remote/v1/events?session=1")).intercepted, false);
+  assert.equal((await dispatched("/app.js?version=2")).intercepted, false);
+  assert.equal((await dispatched("/app.css", "POST")).intercepted, false);
+  assert.equal(networkCalls, 2);
+});
+
+test("keyboard users can skip navigation and dialog scrolling stays contained", () => {
+  assert.match(documentSource, /<a class="skip-link" href="#main-content">/);
+  assert.match(documentSource, /<main id="main-content" tabindex="-1">/);
+  for (const [dialog, title] of [["session-dialog", "session-dialog-title"], ["create-dialog", "create-title"],
+    ["manage-dialog", "manage-title"], ["model-dialog", "model-title"], ["settings-dialog", "settings-title"],
+    ["permission-dialog", "permission-title"]]) {
+    assert.ok(documentSource.includes('<dialog id="' + dialog + '"'));
+    assert.ok(documentSource.includes('aria-labelledby="' + title + '"'));
+    assert.ok(documentSource.includes('<h2 id="' + title + '">'));
+  }
+  assert.match(documentSource, /id="provider-key"[^>]*autocomplete="new-password"[^>]*aria-label="新的 API Key"/);
+  assert.match(documentSource, /id="provider-env"[^>]*autocomplete="off"[^>]*aria-label="环境变量名称"/);
+  assert.match(styleSource, /\.skip-link:focus-visible\s*\{[^}]*transform:\s*translateY\(0\)/);
+  assert.match(styleSource, /dialog\s*\{[^}]*overscroll-behavior:\s*contain/);
+});
+
+test("provider API keys are sent once but never persisted in browser request state", async () => {
+  const f = await fixture(); f.signedIn();
+  const secret = "remote-browser-test-key";
+  f.run("model.system.device_permissions = {configure:true}; model.providerDraft = {creating:true,provider:null};");
+  f.get("provider-engine").value = "codex";
+  f.get("provider-name").value = "Test proxy";
+  f.get("provider-url").value = "https://proxy.example/v1";
+  f.get("provider-models").value = "model-a";
+  f.get("provider-credential-mode").value = "set";
+  f.get("provider-key").value = secret;
+  let submitted;
+  f.route(async (url, options = {}) => {
+    if (url.endsWith("/providers")) {
+      submitted = options;
+      return response({operation_id:"provider-operation"}, 202);
+    }
+    if (url.endsWith("/operations/provider-operation"))
+      return response({id:"provider-operation",host_epoch:"epoch",state:"running"});
+    return response({}, 404);
+  });
+
+  f.get("provider-save").listeners.click();
+  await new Promise(setImmediate);
+
+  assert.equal(JSON.parse(submitted.body).credential.value, secret);
+  const pending = JSON.parse(f.run("stored('conduit-pending')"));
+  assert.equal(pending.sensitive, true);
+  assert.equal(pending.canRetry, false);
+  assert.equal(Object.hasOwn(pending, "body"), false);
+  assert.doesNotMatch(JSON.stringify(pending), /remote-browser-test-key/);
+});

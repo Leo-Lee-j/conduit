@@ -23,6 +23,7 @@ pub(super) fn request() -> AdapterRequest {
         intent: Default::default(),
         cwd: std::env::temp_dir(),
         additional_directories: Vec::new(),
+        design_confined: false,
         prompt: "hello".into(),
         native_id: None,
         model: None,

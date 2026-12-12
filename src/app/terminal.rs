@@ -48,6 +48,83 @@ fn run_runtime(config: RunConfig) -> Arc<Runtime> {
         config.command()
     }))
 }
+
+fn terminal_exit_row(session: &Session) -> AnyElement {
+    let colors = palette();
+    let id = session.id;
+    let state = session.runtime.state();
+    let status = session.runtime.status_label(&state);
+    let status_tooltip = status.clone();
+    let title = session.source.title().to_owned();
+    let title_tooltip = format!("{title} #{id}");
+    let status_color = match state {
+        RunState::CleanupFailed(_) => colors.danger_text,
+        RunState::Starting | RunState::Stopping => colors.warning_text,
+        _ => colors.activity_running,
+    };
+    h_flex()
+        .id(("terminal-exit-row", id))
+        .debug_selector(move || format!("terminal-exit-row-{id}"))
+        .min_w_0()
+        .h(px(28.))
+        .flex_shrink_0()
+        .pl_6()
+        .pr_3()
+        .gap_3()
+        .text_size(ui_text_size(13.))
+        .child(
+            h_flex()
+                .id(("terminal-exit-title", id))
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone())
+                        .build(window, cx)
+                })
+                .child(
+                    Icon::new(FullIconName::SquareTerminal)
+                        .size(px(14.))
+                        .text_color(rgb(colors.muted)),
+                )
+                .child(div().min_w_0().truncate().child(title))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_text_size(11.))
+                        .text_color(rgb(colors.muted))
+                        .child(format!("#{id}")),
+                ),
+        )
+        .child(
+            h_flex()
+                .id(("terminal-exit-status", id))
+                .min_w_0()
+                .max_w(relative(0.45))
+                .gap_2()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(status_tooltip.clone())
+                        .build(window, cx)
+                })
+                .child(
+                    div()
+                        .size(px(6.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgb(status_color)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui_text_size(12.))
+                        .text_color(rgb(colors.muted))
+                        .child(status),
+                ),
+        )
+        .into_any_element()
+}
+
 #[derive(Default)]
 pub(super) struct TerminalUi {
     sessions: Vec<Session>,
@@ -57,6 +134,7 @@ pub(super) struct TerminalUi {
     maximized: bool,
     return_focus: Option<FocusHandle>,
     pub close_confirmed: bool,
+    exit_dialog_open: bool,
     confirm_close: Option<u64>,
     feedback: Option<String>,
 }
@@ -73,8 +151,9 @@ impl TerminalUi {
             .iter()
             .any(|s| s.workspace.path() == path && s.runtime.active())
     }
-    pub fn stop_all(&self) {
-        for s in &self.sessions {
+    pub fn stop_all(&mut self) {
+        for s in &mut self.sessions {
+            s.restart_requested = false;
             s.runtime.stop();
         }
     }
@@ -156,30 +235,274 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.terminals.exit_dialog_open {
+            return true;
+        }
         if !self.terminals.active() || self.terminals.close_confirmed || self.updater.exiting {
             return false;
         }
-        let app = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let app = app.clone();
+        self.terminals.exit_dialog_open = true;
+        let app = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let body = app.clone();
+            let close = app.clone();
+            let cancel = app.clone();
+            let confirm = app.clone();
             dialog
-                .title(conduit::i18n::text_static(
-                    "terminal.terminate_terminals_and_exit",
-                ))
-                .content(|content, _, _| {
-                    content.child(conduit::i18n::text_static(
-                        "terminal.terminals_are_still_running_exiting_terminates_all",
-                    ))
-                })
-                .on_ok(move |_, window, cx| {
-                    app.update(cx, |app, cx| {
-                        app.terminals.close_confirmed = true;
-                        app.request_close(window, cx);
+                .title(
+                    h_flex()
+                        .gap_2()
+                        .pr_6()
+                        .text_size(ui_text_size(17.))
+                        .line_height(px(24.))
+                        .child(
+                            Icon::new(FullIconName::CircleAlert)
+                                .size(px(20.))
+                                .text_color(rgb(palette().muted)),
+                        )
+                        .child(conduit::i18n::text_static(
+                            "terminal.terminate_terminals_and_exit",
+                        )),
+                )
+                .w((window.viewport_size().width - px(48.)).clamp(px(0.), px(560.)))
+                .p_5()
+                .gap_4()
+                .rounded(px(12.))
+                .bg(rgb(palette().surface))
+                .border_color(rgb(palette().border))
+                .text_color(rgb(palette().text))
+                .overlay_closable(false)
+                // Enter in the dialog must not accidentally terminate running commands.
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    let _ = close.update(cx, |app, cx| {
+                        app.terminals.exit_dialog_open = false;
+                        cx.notify();
                     });
-                    true
                 })
+                .content(move |content, window, cx| {
+                    content
+                        .min_h_0()
+                        .gap_4()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(13.))
+                                .line_height(relative(1.5))
+                                .text_color(rgb(palette().muted))
+                                .child(conduit::i18n::text_static(
+                                    "terminal.terminals_are_still_running_exiting_terminates_all",
+                                )),
+                        )
+                        .when_some(body.upgrade(), |content, app| {
+                            content.child(app.read(cx).terminal_exit_list(window))
+                        })
+                })
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .pt_3()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("terminal-exit-cancel")
+                                .debug_selector(|| "terminal-exit-cancel".into())
+                                .outline()
+                                .h(px(32.))
+                                .min_w(px(80.))
+                                .label(conduit::i18n::text_static("terminal.cancel_exit"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = cancel.update(cx, |app, cx| {
+                                        app.terminals.exit_dialog_open = false;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("terminal-exit-confirm")
+                                .debug_selector(|| "terminal-exit-confirm".into())
+                                .danger()
+                                .h(px(32.))
+                                .min_w(px(112.))
+                                .label(conduit::i18n::text_static("terminal.force_close"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = confirm.update(cx, |app, cx| {
+                                        app.terminals.exit_dialog_open = false;
+                                        app.terminals.close_confirmed = true;
+                                        app.request_close(window, cx);
+                                    });
+                                }),
+                        ),
+                )
         });
         true
+    }
+
+    fn terminal_exit_list(&self, window: &Window) -> AnyElement {
+        let mut groups: Vec<(&WorkspaceKey, Vec<&Session>)> = Vec::new();
+        for session in self
+            .terminals
+            .sessions
+            .iter()
+            .filter(|s| s.runtime.active())
+        {
+            if let Some((_, sessions)) = groups
+                .iter_mut()
+                .find(|(key, _)| **key == session.workspace)
+            {
+                sessions.push(session);
+            } else {
+                groups.push((&session.workspace, vec![session]));
+            }
+        }
+        let colors = palette();
+        let count: usize = groups.iter().map(|(_, sessions)| sessions.len()).sum();
+        let summary = conduit::i18n::format(
+            "terminal.exit_summary",
+            &[
+                ("workspaces", groups.len().to_string()),
+                ("terminals", count.to_string()),
+            ],
+        );
+        // The viewport must have its own height: a percentage-sized scroll
+        // area inside an auto-sized dialog can otherwise collapse to zero.
+        let content_height = if groups.is_empty() {
+            52.
+        } else {
+            count as f32 * 28.
+                + groups.len() as f32 * 60.
+                + groups.len().saturating_sub(1) as f32
+                + 2.
+        };
+        let list_height = px(content_height)
+            .min((window.viewport_size().height - px(272.)).clamp(px(64.), px(360.)));
+        let list = v_flex()
+            .id("terminal-exit-scroll")
+            .h_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scrollbar()
+            .when(groups.is_empty(), |list| {
+                list.child(
+                    div()
+                        .p_4()
+                        .text_size(ui_text_size(13.))
+                        .text_color(rgb(colors.muted))
+                        .child(conduit::i18n::text_static("terminal.all_stopped")),
+                )
+            })
+            .children(
+                groups
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (key, sessions))| {
+                        let path = display_path(key.path());
+                        let name = self
+                            .store
+                            .workspaces
+                            .iter()
+                            .find(|workspace| workspace.path == key.path())
+                            .map(|workspace| workspace.name())
+                            .unwrap_or_else(|| path.clone());
+                        let first_id = sessions[0].id;
+                        let tooltip_path = path.clone();
+                        let count = conduit::i18n::format(
+                            "terminal.exit_workspace_count",
+                            &[("count", sessions.len().to_string())],
+                        );
+                        v_flex()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .when(index > 0, |group| {
+                                group.border_t_1().border_color(rgb(colors.border))
+                            })
+                            .debug_selector(move || format!("terminal-exit-workspace-{first_id}"))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .gap_2()
+                                    .bg(rgb(colors.surface_strong))
+                                    .child(
+                                        Icon::new(FullIconName::Folder)
+                                            .size(px(16.))
+                                            .text_color(rgb(colors.muted)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .id(("terminal-exit-path", first_id))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    tooltip_path.clone(),
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(ui_text_size(13.))
+                                                            .line_height(px(20.))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(ui_text_size(11.))
+                                                            .text_color(rgb(colors.muted))
+                                                            .child(count),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(ui_text_size(11.))
+                                                    .line_height(px(16.))
+                                                    .text_color(rgb(colors.muted))
+                                                    .child(path),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .py_1()
+                                    .children(sessions.into_iter().map(terminal_exit_row)),
+                            )
+                    }),
+            );
+        v_flex()
+            .min_h_0()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .text_color(rgb(colors.muted))
+                    .child(summary),
+            )
+            .child(
+                v_flex()
+                    .debug_selector(|| "terminal-exit-list".into())
+                    .h(list_height)
+                    .min_h_0()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .bg(rgb(colors.canvas))
+                    .overflow_hidden()
+                    .child(list),
+            )
+            .into_any_element()
     }
     pub(super) fn new_terminal(
         &mut self,
@@ -551,6 +874,9 @@ impl ConduitApp {
             changed = true;
         }
         if changed {
+            if self.terminals.exit_dialog_open {
+                window.refresh();
+            }
             cx.notify();
         }
     }

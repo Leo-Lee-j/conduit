@@ -422,6 +422,7 @@ fn qoder_fixture(script: &str, gate: Option<Receiver<()>>) -> ChatRuntime {
         intent: Default::default(),
         cwd: cwd.clone(),
         additional_directories: Vec::new(),
+        design_confined: false,
         prompt: "fixture prompt".into(),
         native_id: Some("qoder-original".into()),
         model: None,

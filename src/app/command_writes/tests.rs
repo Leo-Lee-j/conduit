@@ -57,6 +57,47 @@ fn powershell_supports_spaces_unicode_case_cmdlets_and_file_uri_cwd() {
 }
 
 #[test]
+fn powershell_backtick_escapes_preserve_complete_unicode_characters() {
+    for ch in ['x', 'é', '中', '。', '😀'] {
+        let source = format!("\"before`{ch}after\"");
+        assert_eq!(
+            tokenize(&source),
+            Some(vec![Token::Literal(format!("before{ch}after"))]),
+            "escaped character: {ch}"
+        );
+    }
+    // The reported panic split the full stop at byte 502 (its start was 501).
+    let prefix = "x".repeat(499);
+    assert_eq!(
+        tokenize(&format!("\"{prefix}`。after\"")),
+        Some(vec![Token::Literal(format!("{prefix}。after"))])
+    );
+    assert_eq!(
+        tokenize("\"`n`r`t`\"``中文`$\""),
+        Some(vec![Token::Literal("\n\r\t\"`中文$".into())])
+    );
+}
+
+#[test]
+fn powershell_unicode_escapes_keep_write_targets_in_direct_and_wrapped_commands() {
+    let script = "Set-Content -LiteralPath \"`中文`😀.txt\" -Value \"内容`。后续\"";
+    let expected = ["C:/project/中文😀.txt"];
+    assert_eq!(found(script), expected);
+    assert!(is_write(&command(script)));
+    let escaped = shlex::try_join(["powershell.exe", "-Command", script]).unwrap();
+    assert_eq!(found(&escaped), expected);
+    assert!(is_write(&command(&escaped)));
+}
+
+#[test]
+fn powershell_unterminated_unicode_escapes_are_rejected_without_panicking() {
+    for source in ["\"`", "\"`中", "\"`😀", "\"value`。trailing"] {
+        assert_eq!(tokenize(source), None, "unterminated string: {source}");
+        assert!(found(&format!("Set-Content 'file.txt' {source}")).is_empty());
+    }
+}
+
+#[test]
 fn powershell_ignores_readonly_examples_uncertain_paths_and_control_flow() {
     for script in [
         "# [IO.File]::WriteAllText('comment.txt', 'new')\nGet-Content 'read.txt'",
@@ -147,4 +188,55 @@ fn powershell_bounds_path_variable_storage_without_using_stale_values() {
     let tokens = tokenize("$path0 = (Get-Target)").unwrap();
     statement(&tokens, "C:/project", &mut variables, &mut targets);
     assert!(!variables.contains_key("$path0"));
+}
+
+#[test]
+fn python_here_strings_and_escaped_codex_commands_keep_literal_write_targets() {
+    let script = "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'\nfrom pathlib import Path\ndef replace(path, old, new):\n    p = Path(path)\n    with p.open('w', encoding='utf-8') as f:\n        f.write(new)\nreplace('src/git.rs', '''old {code}''', '''new {code}''')\np = Path('src/git/branches.rs')\nwith p.open('w') as f:\n    f.write('after')\n'@ | python -\ncargo fmt --all --check";
+    let expected = ["C:/project/src/git.rs", "C:/project/src/git/branches.rs"];
+    assert_eq!(found(script), expected);
+    let escaped = shlex::try_join([
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "-Command",
+        script,
+    ])
+    .unwrap();
+    assert_eq!(found(&escaped), expected);
+    assert!(super::super::tools::is_tool_edit(&command(&escaped)));
+    assert!(!super::super::tools::is_compact_tool(&command(&escaped)));
+}
+
+#[test]
+fn failed_python_scripts_expose_only_uncertain_targets_not_successful_edits() {
+    let script = "@'\nfrom pathlib import Path\np = Path('partial.txt')\np.write_text('after')\nraise RuntimeError('later validation failed')\n'@ | python -";
+    let mut item = command(script);
+    item.detail =
+        json!({"exitCode":1,"output":"Traceback (most recent call last): later validation failed"})
+            .to_string();
+    item.status = "failed".into();
+    let writes = evidence(&item, "C:/project").unwrap();
+    assert!(writes.uncertain);
+    assert_eq!(writes.paths[0].replace('\\', "/"), "C:/project/partial.txt");
+    assert!(paths(&item, "C:/project").is_empty());
+    item.detail = "{}".into();
+    assert!(evidence(&item, "C:/project").is_none());
+}
+
+#[test]
+fn python_examples_dynamic_scripts_and_shell_control_flow_are_not_attributed() {
+    for script in [
+        "$example = @'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@",
+        "@'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | Write-Output",
+        "cd nested; @'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | python -",
+        "@\"\nfrom pathlib import Path\nPath('$path').write_text('x')\n\"@ | python -",
+        "@'\nfrom pathlib import Path\nPath('fake').write_text('x')\n'@ | python - example.py",
+        "Write-Output python -c \"from pathlib import Path; Path('fake').write_text('x')\"",
+        "echo python -c \"from pathlib import Path; Path('fake').write_text('x')\"",
+    ] {
+        assert!(found(script).is_empty(), "{script}");
+    }
+    assert_eq!(
+        found("python -c \"from pathlib import Path; Path('inline.txt').write_text('ok')\""),
+        ["C:/project/inline.txt"]
+    );
 }

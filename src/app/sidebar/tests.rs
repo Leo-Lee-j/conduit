@@ -8,20 +8,44 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
+fn second_click_at(cx: &mut VisualTestContext, position: gpui_kit::Point<gpui_kit::Pixels>) {
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        modifiers: Modifiers::default(),
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui_kit::MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        modifiers: Modifiers::default(),
+    });
+    draw(cx);
+}
+
 #[gpui_kit::test]
-fn workspace_title_opens_and_expands_then_collapses_without_switching_chat(
+fn workspace_single_click_only_selects_and_double_click_opens_session_on_expand(
     cx: &mut TestAppContext,
 ) {
     let _locale = crate::test_support::chinese();
-    for (nested, automatic) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (nested, automatic, can_edit) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
         let (app, cx, root) = crate::app::queue::tests::fixture(
             cx,
-            &format!("sidebar-workspace-activation-{nested}-{automatic}"),
+            &format!("sidebar-workspace-activation-{nested}-{automatic}-{can_edit}"),
         );
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.startup = None;
-                app.writable = false;
+                app.writable = can_edit;
                 app.store.ui.auto_sort_workspaces = false;
                 app.store.ui.auto_collapse_inactive_workspaces = automatic;
                 app.store.ui.sessions_per_workspace = 1;
@@ -57,7 +81,26 @@ fn workspace_title_opens_and_expands_then_collapses_without_switching_chat(
             cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
             draw(cx);
         };
+        let second_click = |cx: &mut VisualTestContext, selector: &'static str| {
+            let position = cx.debug_bounds(selector).unwrap().center();
+            second_click_at(cx, position);
+        };
         click(cx, "workspace-name-1");
+        assert!(cx.debug_bounds("session-row-2").is_none());
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_workspace, Some(0));
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(app.input.read(cx).value(), "first draft");
+            assert!(
+                !app.open_tabs
+                    .contains(&crate::app::files::DocumentTab::Chat(2))
+            );
+            assert!(matches!(app.sidebar.keyboard_row.as_ref(),
+                Some(cache::Row::Workspace { path, .. }) if *path == app.store.workspaces[1].path));
+            assert!(app.workspace_collapsed(&app.store.workspaces[1].path));
+        });
+        second_click(cx, "workspace-name-1");
         assert!(cx.debug_bounds("session-row-2").is_some());
         assert!(cx.debug_bounds("session-row-3").is_some());
         assert!(cx.debug_bounds("session-row-4").is_none());
@@ -80,6 +123,13 @@ fn workspace_title_opens_and_expands_then_collapses_without_switching_chat(
             });
         });
         click(cx, "workspace-name-1");
+        assert!(cx.debug_bounds("session-row-3").is_some());
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_session, Some(3));
+            assert_eq!(app.input.read(cx).value(), "current draft");
+        });
+        second_click(cx, "workspace-name-1");
         assert!(cx.debug_bounds("session-row-3").is_none());
         cx.update(|_, cx| {
             let app = app.read(cx);
@@ -91,6 +141,15 @@ fn workspace_title_opens_and_expands_then_collapses_without_switching_chat(
             );
             assert_eq!(app.input.read(cx).value(), "current draft");
         });
+        if !can_edit {
+            click(cx, "workspace-collapse-1");
+            assert!(cx.debug_bounds("session-row-3").is_none());
+            second_click(cx, "workspace-collapse-1");
+            assert!(cx.debug_bounds("session-row-3").is_some());
+            cx.update(|_, cx| assert_eq!(app.read(cx).selected_session, Some(2)));
+            click(cx, "workspace-name-1");
+            second_click(cx, "workspace-name-1");
+        }
         cx.simulate_keystrokes("enter");
         draw(cx);
         assert!(cx.debug_bounds("session-row-2").is_some());
@@ -107,6 +166,38 @@ fn workspace_title_opens_and_expands_then_collapses_without_switching_chat(
         draw(cx);
         assert!(cx.debug_bounds("session-row-2").is_none());
         cx.update(|_, cx| assert_eq!(app.read(cx).selected_session, Some(2)));
+
+        // Selecting another expanded workspace also leaves the active chat alone.
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let path = app.store.workspaces[0].path.clone();
+                app.set_workspace_collapsed(&path, false);
+                app.refresh_sidebar();
+                cx.notify();
+            });
+        });
+        draw(cx);
+        click(cx, "workspace-name-0");
+        assert!(cx.debug_bounds("session-row-1").is_some());
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_workspace, Some(1));
+            assert_eq!(app.selected_session, Some(2));
+            assert!(matches!(app.sidebar.keyboard_row.as_ref(),
+                Some(cache::Row::Workspace { path, .. }) if *path == app.store.workspaces[0].path));
+        });
+        second_click(cx, "workspace-name-0");
+        assert!(cx.debug_bounds("session-row-1").is_none());
+        cx.update(|_, cx| assert_eq!(app.read(cx).selected_session, Some(2)));
+        click(cx, "workspace-name-0");
+        second_click(cx, "workspace-name-0");
+        assert!(cx.debug_bounds("session-row-1").is_some());
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_workspace, Some(0));
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(app.input.read(cx).value(), "first draft");
+        });
     }
 }
 
@@ -296,6 +387,8 @@ fn project_groups_keep_nested_guides_and_keyboard_navigation_connected(cx: &mut 
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);
+    assert!(cx.debug_bounds("session-row-1").is_some());
+    second_click_at(cx, point);
     assert!(cx.debug_bounds("session-row-1").is_none());
     assert!(cx.debug_bounds("session-row-2").is_some());
     assert_eq!(
@@ -308,6 +401,8 @@ fn project_groups_keep_nested_guides_and_keyboard_navigation_connected(cx: &mut 
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     draw(cx);
+    assert!(cx.debug_bounds("session-row-1").is_none());
+    second_click_at(cx, point);
     assert!(cx.debug_bounds("session-row-1").is_some());
 
     let header = cx.debug_bounds("project-folder-0").unwrap().center();

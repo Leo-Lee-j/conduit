@@ -96,7 +96,8 @@ struct PropertyList {
     properties: Vec<Property>,
     changed_groups: [bool; 5],
     view: Entity<ConduitApp>,
-    stacked: bool,
+    available_width: f32,
+    previews: bool,
 }
 
 impl RenderOnce for PropertyList {
@@ -116,7 +117,7 @@ impl RenderOnce for PropertyList {
                 .iter()
                 .any(|p| p.group == *group && p.exact_match(&query))
         });
-        let mut list = v_flex().w_full().min_w_0().gap_3();
+        let mut list = v_flex().w_full().min_w_0().gap_6();
         for group in groups {
             let mut fields: Vec<_> = self
                 .properties
@@ -127,71 +128,102 @@ impl RenderOnce for PropertyList {
                 continue;
             }
             fields.sort_by_key(|property| !property.exact_match(&query));
+            let scale = (self.view.read(cx).store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
+            let preview = if self.previews {
+                self.view.read(cx).appearance_group_preview(group)
+            } else {
+                None
+            };
+            // Only reserve a second column for a real preview, after allowing
+            // for page/card insets, a readable form, and the preview itself.
+            let side_by_side = preview.is_some() && self.available_width >= 940. * scale;
+            let property_width =
+                self.available_width - (56. + if side_by_side { 284. } else { 0. }) * scale;
             let changed = self.changed_groups[group as usize];
             let reset = self.view.clone();
-            let mut section = v_flex().w_full().min_w_0().child(
-                h_flex()
-                    .min_h(ui_text_size(32.))
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(14.))
-                            .font_semibold()
-                            .child(group.label()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new(("appearance-reset-group", group as usize))
-                            .debug_selector(move || {
-                                format!("appearance-reset-group-{}", group as usize)
-                            })
-                            .settings_control()
-                            .ghost()
-                            .label(conduit::i18n::text_static(
-                                "settings.appearance.reset_group",
-                            ))
-                            .accessibility_label(format!(
-                                "{}: {}",
-                                conduit::i18n::text_static("settings.appearance.reset_group"),
-                                group.label()
-                            ))
-                            .disabled(disabled || !changed)
-                            .on_click(move |_, window, cx| {
-                                reset.update(cx, |app, cx| {
-                                    app.reset_appearance_group(group, window, cx);
-                                    if app.settings_ui.appearance_modified_only {
-                                        app.settings_ui
-                                            .search
-                                            .read(cx)
-                                            .focus_handle(cx)
-                                            .focus(window, cx);
-                                    }
-                                })
-                            }),
-                    ),
-            );
+            let heading = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .min_h(ui_text_size(32.))
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(14.))
+                                .font_semibold()
+                                .child(group.label()),
+                        )
+                        .child(div().flex_1())
+                        .when(changed, |header| {
+                            header.child(
+                                Button::new(("appearance-reset-group", group as usize))
+                                    .debug_selector(move || {
+                                        format!("appearance-reset-group-{}", group as usize)
+                                    })
+                                    .settings_control()
+                                    .ghost()
+                                    .text_color(rgb(palette().muted))
+                                    .label(conduit::i18n::text_static(
+                                        "settings.appearance.reset_group",
+                                    ))
+                                    .accessibility_label(format!(
+                                        "{}: {}",
+                                        conduit::i18n::text_static(
+                                            "settings.appearance.reset_group"
+                                        ),
+                                        group.label()
+                                    ))
+                                    .disabled(disabled || !changed)
+                                    .on_click(move |_, window, cx| {
+                                        reset.update(cx, |app, cx| {
+                                            app.reset_appearance_group(group, window, cx);
+                                            if app.settings_ui.appearance_modified_only {
+                                                app.settings_ui
+                                                    .search
+                                                    .read(cx)
+                                                    .focus_handle(cx)
+                                                    .focus(window, cx);
+                                            } else {
+                                                // The reset action disappears once this group
+                                                // matches its defaults. Keep keyboard focus in
+                                                // the settings workspace after removing it.
+                                                app.settings_ui.focus.focus(window, cx);
+                                            }
+                                        })
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .line_height(relative(1.5))
+                        .text_color(rgb(palette().muted))
+                        .child(group.scope()),
+                );
+            let mut controls = v_flex().w_full().min_w_0().gap_1();
             for property in fields {
                 let options = RenderOptions::new()
                     .with_item_ix(property_index(property.id))
                     .with_size(Size::Small)
                     .with_disabled(disabled)
-                    .with_layout(if self.stacked {
+                    .with_layout(if property_width < 420. * scale {
                         Axis::Vertical
                     } else {
                         Axis::Horizontal
                     });
-                section = section.child(
+                controls = controls.child(
                     h_flex()
                         .id(property.id)
                         .debug_selector(move || format!("appearance-property-{}", property.id))
                         .w_full()
                         .min_w_0()
-                        .min_h(ui_text_size(36.))
-                        .py_1()
+                        .refine_style(&settings_row_style())
+                        .items_center()
                         .gap_2()
-                        .border_b_1()
-                        .border_color(rgb(palette().border))
                         .child(
                             div()
                                 .w(px(4.))
@@ -201,14 +233,52 @@ impl RenderOnce for PropertyList {
                                 }),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(property.item.clone().render_item(&options, window, cx)),
+                            div().flex_1().min_w_0().child(
+                                property
+                                    .item
+                                    .clone()
+                                    .icon(match group {
+                                        AppearanceGroup::Theme => FullIconName::Palette,
+                                        AppearanceGroup::Interface => FullIconName::Settings,
+                                        AppearanceGroup::Chat => FullIconName::MessageSquare,
+                                        AppearanceGroup::Code => FullIconName::SquareTerminal,
+                                        AppearanceGroup::Background => FullIconName::Image,
+                                    })
+                                    .render_item(&options, window, cx),
+                            ),
                         ),
                 );
             }
-            list = list.child(section);
+            let fields = if let Some(preview) = preview {
+                if side_by_side {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap_6()
+                        .child(div().flex_1().min_w_0().child(controls))
+                        .child(div().w(ui_text_size(260.)).flex_shrink_0().child(preview))
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_3()
+                        .child(controls)
+                        .child(preview)
+                        .into_any_element()
+                }
+            } else {
+                controls.into_any_element()
+            };
+            list = list.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(heading)
+                    .child(fields),
+            );
         }
         list
     }
@@ -249,7 +319,7 @@ impl ConduitApp {
                     (&self.dark_theme_select, &self.store.ui.dark_theme),
                 ] {
                     select.update(cx, |state, cx| {
-                        state.set_selected_value(&SharedString::from(name.clone()), window, cx)
+                        state.set_selected_values(&[SharedString::from(name.clone())], window, cx)
                     });
                 }
                 self.apply_appearance(window, cx);
@@ -266,11 +336,6 @@ impl ConduitApp {
         view: Entity<Self>,
         cx: &App,
     ) -> SettingsContent {
-        let scale = (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-        let wide_preview =
-            self.settings_ui.appearance_preview_open && available_width >= 760. * scale;
-        let preview_width = 280. * scale;
-        let property_width = available_width - if wide_preview { preview_width } else { 0. };
         let query = self.settings_ui.appearance_filter.read(cx).value();
         let all_properties = self.appearance_properties(view.clone());
         let changed_groups = AppearanceGroup::ALL.map(|group| {
@@ -290,11 +355,7 @@ impl ConduitApp {
             })
             .collect();
         let empty = properties.is_empty();
-        let count = properties.len();
         let mut list = settings_scroll_area("appearance-properties-scroll").gap_3();
-        if !wide_preview && self.settings_ui.appearance_preview_open {
-            list = list.child(self.appearance_preview());
-        }
         if empty {
             let clear = view.clone();
             list = list.child(
@@ -320,7 +381,8 @@ impl ConduitApp {
                 properties,
                 changed_groups,
                 view: view.clone(),
-                stacked: property_width < 360. * scale,
+                available_width,
+                previews: self.settings_ui.appearance_preview_open,
             });
         }
         let body = h_flex()
@@ -328,28 +390,8 @@ impl ConduitApp {
             .min_w_0()
             .min_h_0()
             .items_start()
-            .child(div().flex_1().min_w_0().h_full().child(list))
-            .when(wide_preview, |body| {
-                body.child(
-                    div()
-                        .id("appearance-preview-rail")
-                        .debug_selector(|| "appearance-preview-rail".into())
-                        .w(px(preview_width))
-                        .h_full()
-                        .flex_shrink_0()
-                        .overflow_y_scroll()
-                        .p_3()
-                        .border_l_1()
-                        .border_color(rgb(palette().border))
-                        .bg(chrome_background(palette().surface))
-                        .child(self.appearance_preview()),
-                )
-            });
-        SettingsContent::new(body).with_toolbar(self.appearance_toolbar(
-            count,
-            !query.is_empty(),
-            view,
-        ))
+            .child(div().flex_1().min_w_0().h_full().child(list));
+        SettingsContent::new(body).with_toolbar(self.appearance_toolbar(!query.is_empty(), view))
     }
 
     pub(in crate::app) fn clear_appearance_filters(
@@ -359,16 +401,14 @@ impl ConduitApp {
     ) {
         self.settings_ui.appearance_modified_only = false;
         self.settings_ui.appearance_group = None;
-        self.settings_ui.group = None;
         self.settings_ui
             .appearance_filter
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
-    fn appearance_toolbar(&self, count: usize, filtered: bool, view: Entity<Self>) -> AnyElement {
+    fn appearance_toolbar(&self, filtered: bool, view: Entity<Self>) -> AnyElement {
         let modified = view.clone();
-        let groups = view.clone();
         let preview = view.clone();
         let clear = view;
         h_flex()
@@ -376,44 +416,15 @@ impl ConduitApp {
             .w_full()
             .min_w_0()
             .flex_wrap()
-            .px_4()
+            .px(settings_content_inset())
             .py_2()
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(palette().border))
-            .child(
-                settings_dropdown("appearance-group-filter")
-                    .label(self.settings_ui.appearance_group.map_or(
-                        conduit::i18n::text_static("settings.appearance.all_groups"),
-                        AppearanceGroup::label,
-                    ))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for group in
-                            std::iter::once(None).chain(AppearanceGroup::ALL.into_iter().map(Some))
-                        {
-                            let view = groups.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(group.map_or(
-                                    conduit::i18n::text_static("settings.appearance.all_groups"),
-                                    AppearanceGroup::label,
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |app, cx| {
-                                        app.settings_ui.appearance_group = group;
-                                        app.settings_ui.group = None;
-                                        cx.notify();
-                                    })
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            )
             .child(
                 Button::new("appearance-modified-only")
                     .debug_selector(|| "appearance-modified-only".into())
                     .settings_control()
                     .ghost()
+                    .text_color(rgb(palette().muted))
                     .selected(self.settings_ui.appearance_modified_only)
                     .label(conduit::i18n::text_static(
                         "settings.appearance.modified_only",
@@ -429,29 +440,23 @@ impl ConduitApp {
                         })
                     }),
             )
-            .child(
-                div()
-                    .text_size(ui_text_size(12.))
-                    .text_color(rgb(palette().muted))
-                    .child(conduit::i18n::format(
-                        "settings.appearance.result_count",
-                        &[("count", count.to_string())],
-                    )),
+            .when(
+                self.settings_ui.appearance_modified_only || filtered,
+                |bar| {
+                    bar.child(
+                        Button::new("appearance-clear-filter")
+                            .debug_selector(|| "appearance-clear-filter".into())
+                            .settings_control()
+                            .ghost()
+                            .label(conduit::i18n::text_static(
+                                "settings.appearance.clear_filters",
+                            ))
+                            .on_click(move |_, window, cx| {
+                                clear.update(cx, |app, cx| app.clear_appearance_filters(window, cx))
+                            }),
+                    )
+                },
             )
-            .when(self.settings_ui.group.is_some() || filtered, |bar| {
-                bar.child(
-                    Button::new("settings-show-full-page")
-                        .debug_selector(|| "settings-show-full-page".into())
-                        .settings_control()
-                        .ghost()
-                        .label(conduit::i18n::text_static(
-                            "settings.connections.view_full_page",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            clear.update(cx, |app, cx| app.clear_appearance_filters(window, cx))
-                        }),
-                )
-            })
             .child(div().flex_1())
             .child(
                 Button::new("appearance-toggle-preview")
@@ -473,75 +478,57 @@ impl ConduitApp {
             .into_any_element()
     }
 
-    fn appearance_preview(&self) -> AnyElement {
-        let ui = &self.store.ui;
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_3()
-            .child(div().text_size(ui_text_size(14.)).font_semibold().child(
-                conduit::i18n::text_static("settings.appearance.live_preview"),
-            ))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(palette().border))
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(conduit::i18n::text_static(
-                                "settings.appearance.application_interface",
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::new(FullIconName::Folder).small())
-                            .child("Conduit"),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(format!(
-                                "{} · {:.0} px",
-                                ui.ui_font_family
-                                    .as_deref()
-                                    .unwrap_or(conduit::i18n::text_static(
-                                        "settings.appearance.default_interface_preview"
-                                    )),
-                                ui.ui_font_size
-                            )),
-                    ),
-            )
-            .child(typography_previews(&self.chat_typography()))
-            .children(
-                [
-                    AppearanceGroup::Interface,
-                    AppearanceGroup::Chat,
-                    AppearanceGroup::Code,
-                ]
-                .map(|group| {
+    fn appearance_group_preview(&self, group: AppearanceGroup) -> Option<AnyElement> {
+        match group {
+            AppearanceGroup::Chat => Some(typography_preview(&self.chat_typography(), false)),
+            AppearanceGroup::Code => Some(typography_preview(&self.chat_typography(), true)),
+            AppearanceGroup::Interface => {
+                let ui = &self.store.ui;
+                Some(
                     v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .font_medium()
-                                .child(group.label()),
-                        )
+                        .debug_selector(|| "appearance-interface-preview-panel".into())
+                        .w_full()
+                        .min_w_0()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(palette().border))
+                        .bg(rgb(palette().surface))
                         .child(
                             div()
                                 .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().muted))
-                                .child(group.scope()),
+                                .child(conduit::i18n::text_static(
+                                    "settings.appearance.application_interface",
+                                )),
                         )
-                }),
-            )
-            .into_any_element()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_size(ui_text_size(14.))
+                                .child(Icon::new(FullIconName::Folder).small())
+                                .child("Conduit"),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(12.))
+                                .line_height(relative(1.5))
+                                .text_color(rgb(palette().muted))
+                                .child(format!(
+                                    "{} · {:.0} px",
+                                    ui.ui_font_family.as_deref().unwrap_or(
+                                        conduit::i18n::text_static(
+                                            "settings.appearance.default_interface_preview",
+                                        ),
+                                    ),
+                                    ui.ui_font_size,
+                                )),
+                        )
+                        .into_any_element(),
+                )
+            }
+            AppearanceGroup::Theme | AppearanceGroup::Background => None,
+        }
     }
 }

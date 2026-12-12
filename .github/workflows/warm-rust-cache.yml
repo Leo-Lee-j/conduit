@@ -1,0 +1,41 @@
+name: Warm release dependencies
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**/Cargo.toml'
+      - 'vendor/**'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'scripts/package-windows.ps1'
+      - '.github/actions/rust-cache/**'
+      - '.github/workflows/warm-rust-cache.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: warm-release-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+jobs:
+  warm:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup override set 1.99.1
+      - uses: ./.github/actions/rust-cache
+        id: cache
+        with:
+          kind: release
+      - name: Warm release dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo build --locked --release --timings --bin conduit --bin conduit-updater --bin conduit-launcher --bin release-manifest

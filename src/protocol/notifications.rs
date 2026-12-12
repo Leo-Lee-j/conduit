@@ -7,7 +7,8 @@ impl Protocol {
         let kind = text(value, "type");
         match kind {
             "system" => match text(value, "subtype") {
-                "init" => {}
+                // background_tasks_changed duplicates task_started/task_notification.
+                "init" | "background_tasks_changed" => {}
                 "status" => {
                     let key = match text(value, "status") {
                         "compacting" => "protocol.activity_compacting",
@@ -28,15 +29,44 @@ impl Protocol {
                         step,
                     );
                 }
-                "api_retry" => self.presentation.activity(
-                    "protocol.activity_retry",
-                    &[
-                        ("attempt", value["attempt"].to_string()),
-                        ("max", value["max_retries"].to_string()),
-                        ("delay", value["retry_delay_ms"].to_string()),
-                    ],
-                    step,
-                ),
+                "api_retry" => {
+                    let attempt = value["attempt"].as_u64();
+                    let maximum = value["max_retries"].as_u64();
+                    let delay = value["retry_delay_ms"].as_u64();
+                    let args = [
+                        (
+                            "attempt",
+                            attempt.map_or_else(|| "?".into(), |n| n.to_string()),
+                        ),
+                        ("max", maximum.map_or_else(|| "?".into(), |n| n.to_string())),
+                        ("delay", delay.map_or_else(|| "?".into(), |n| n.to_string())),
+                    ];
+                    let status = value["error_status"]
+                        .as_u64()
+                        .filter(|code| (400..600).contains(code));
+                    let error = bounded(text(value, "error"));
+                    if status.is_some() || !error.trim().is_empty() {
+                        // Keep the cause for the error card while the CLI owns retries.
+                        // Copy only diagnostic fields, never auth/header payloads.
+                        step.events
+                            .push(Event::Failure(crate::failure::StreamFailure {
+                                diagnostic: serde_json::json!({
+                                    "type":"system", "subtype":"api_retry", "error":error,
+                                    "error_status":status, "attempt":attempt,
+                                    "max_retries":maximum, "retry_delay_ms":delay,
+                                })
+                                .to_string(),
+                                will_retry: Some(true),
+                                retry: Some(conduit::i18n::Message::new(
+                                    "protocol.activity_retry",
+                                    &args,
+                                )),
+                            }));
+                    } else {
+                        self.presentation
+                            .activity("protocol.activity_retry", &args, step);
+                    }
+                }
                 "hook_started" | "hook_progress" => self.presentation.activity(
                     "protocol.activity_tool",
                     &[("name", bounded(text(value, "hook_name")))],
@@ -236,6 +266,104 @@ mod tests {
         let stop = p.accept(json!({"type":"system","subtype":"informational","content":"cannot continue","prevent_continuation":true}));
         assert!(stop.done);
         assert_eq!(stop.error.as_deref(), Some("cannot continue"));
+    }
+
+    #[test]
+    fn claude_api_retry_keeps_the_cause_and_can_recover_without_duplicate_errors() {
+        for locale in ["en", "zh-CN"] {
+            let _locale = crate::test_support::scoped(locale);
+            for (status, error, summary) in [
+                (401, "authentication_failed", "failure.credentials_invalid"),
+                (503, "server_error", "failure.service_unavailable"),
+                (429, "rate_limit_error", "failure.rate_limited"),
+            ] {
+                for text_only in [false, true] {
+                    let mut protocol =
+                        Protocol::new(Provider::Claude, "C:/work".into(), "hello".into(), None);
+                    protocol.text_only = text_only;
+                    let mut session: crate::domain::SessionRecord = serde_json::from_value(json!({
+                        "id":1,"provider":"Claude","created_at":0,"exit_code":null
+                    }))
+                    .unwrap();
+                    for attempt in [1, 2] {
+                        let step = protocol.accept(json!({
+                            "type":"system", "subtype":"api_retry", "error":error,
+                            "error_status":status,"attempt":attempt,"max_retries":10,
+                            "retry_delay_ms":600,"headers":{"Authorization":"SECRET"}
+                        }));
+                        assert!(!step.done && step.error.is_none() && step.writes.is_empty());
+                        let [Event::Failure(failure)] = &step.events[..] else {
+                            panic!("missing retry failure: {:?}", step.events);
+                        };
+                        assert_eq!(failure.will_retry, Some(true));
+                        assert!(!failure.diagnostic.contains("SECRET"));
+                        let diagnostic: Value = serde_json::from_str(&failure.diagnostic).unwrap();
+                        assert_eq!(diagnostic["error"], error);
+                        assert_eq!(diagnostic["error_status"], status);
+                        assert_eq!(diagnostic["attempt"], attempt);
+                        assert_eq!(
+                            crate::failure::failure_summary(failure),
+                            conduit::i18n::format(
+                                "failure.with_http_status",
+                                &[
+                                    ("summary", conduit::i18n::text(summary)),
+                                    ("code", status.to_string()),
+                                ]
+                            )
+                        );
+                        assert_eq!(
+                            failure.retry_message().unwrap().render(),
+                            conduit::i18n::format(
+                                "protocol.activity_retry",
+                                &[
+                                    ("attempt", attempt.to_string()),
+                                    ("max", "10".into()),
+                                    ("delay", "600".into()),
+                                ]
+                            )
+                        );
+                        crate::failure::record_failure(&mut session, "turn", failure, false);
+                    }
+                    assert_eq!(session.messages.len(), 1);
+                    assert_eq!(crate::failure::failure_repeats(&session.messages[0]), 2);
+                    let reply = protocol.accept(json!({"type":"assistant","message":{
+                        "id":"reply","content":[{"type":"text","text":"recovered"}]
+                    }}));
+                    assert!(reply.events.iter().any(|event| matches!(event,
+                        Event::Text { text, .. } if text == "recovered")));
+                    let done = protocol
+                        .accept(json!({"type":"result","subtype":"success","is_error":false}));
+                    assert!(done.done && done.error.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn claude_api_retry_rejects_foreign_sessions_and_bounds_malformed_diagnostics() {
+        let mut protocol = Protocol::new(
+            Provider::Claude,
+            "C:/work".into(),
+            "hello".into(),
+            Some("expected".into()),
+        );
+        let wrong = protocol.accept(json!({"type":"system","subtype":"api_retry",
+            "session_id":"other","error_status":401,"error":"authentication_failed"}));
+        assert!(wrong.done && wrong.error.is_some() && wrong.events.is_empty());
+        let malformed = protocol.accept(json!({"type":"system","subtype":"api_retry",
+            "error_status":200,"error":"界".repeat(10_000),"attempt":"SECRET",
+            "max_retries":{},"retry_delay_ms":-1}));
+        assert!(!malformed.done && malformed.error.is_none());
+        let [Event::Failure(failure)] = &malformed.events[..] else {
+            panic!("missing bounded diagnostic");
+        };
+        let diagnostic: Value = serde_json::from_str(&failure.diagnostic).unwrap();
+        assert!(diagnostic["error_status"].is_null());
+        assert!(diagnostic["attempt"].is_null());
+        assert!(diagnostic["max_retries"].is_null());
+        assert!(diagnostic["retry_delay_ms"].is_null());
+        assert!(diagnostic["error"].as_str().unwrap().chars().count() < 10_000);
+        assert!(!failure.retry_message().unwrap().render().contains("SECRET"));
     }
 
     #[test]

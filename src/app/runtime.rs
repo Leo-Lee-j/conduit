@@ -386,6 +386,10 @@ impl ConduitApp {
         if let Some(reason) = target.and_then(|id| self.child_resume_blocked(id)) {
             return Err(reason);
         }
+        #[cfg(feature = "remote")]
+        if target.is_some_and(|id| self.remote_permission_save_pending(id)) {
+            return Err(conduit::i18n::text("remote_desktop.permission_saving"));
+        }
         if target.is_some_and(|id| self.session_busy(id)) {
             return Err(
                 conduit::i18n::text_static("runtime.a_task_is_already_running_in_this").into(),
@@ -624,6 +628,22 @@ impl ConduitApp {
             crate::commands::RequestIntent::Command(_) | crate::commands::RequestIntent::Fork(_)
         )
         .then(|| (provider, executable.clone()));
+        // Same ownership that chose `cwd` above; UI selection never decides it.
+        let design_confined = self.store.design.conversation_owner(id).is_some();
+        let tool_policy =
+            if self.store.scheduler.runs.iter().any(|run| {
+                run.session == Some(id) && run.status == crate::automation::Status::Running
+            }) {
+                crate::cli_adapter::ToolPolicy::Automation
+            } else {
+                crate::cli_adapter::ToolPolicy::Chat
+            };
+        let launch_permission =
+            if design_confined && tool_policy != crate::cli_adapter::ToolPolicy::Automation {
+                PermissionLevel::WorkspaceWrite
+            } else {
+                tool_policy.permission(permission)
+            };
         let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
@@ -631,17 +651,12 @@ impl ConduitApp {
             executable,
             cwd,
             additional_directories: Vec::new(),
+            design_confined,
             prompt,
             native_id,
             model: model.clone(),
             permission,
-            tool_policy: if self.store.scheduler.runs.iter().any(|run| {
-                run.session == Some(id) && run.status == crate::automation::Status::Running
-            }) {
-                crate::cli_adapter::ToolPolicy::Automation
-            } else {
-                crate::cli_adapter::ToolPolicy::Chat
-            },
+            tool_policy,
             effort,
             route: std::mem::take(&mut route),
         });
@@ -666,6 +681,7 @@ impl ConduitApp {
             .filter(|_| provider.descriptor().commands.is_some())
             .map(|context| self.chat_commands.catalog.begin(context));
         if let Some(run) = self.session_control.runs.get_mut(&id) {
+            run.launch_permission = launch_permission;
             run.usage_service = usage_service;
             run.intent = intent;
             run.command_executable = command_executable;
@@ -913,8 +929,19 @@ impl ConduitApp {
             cx.notify();
         }
         if self.store.ui.performance_monitor && self.performance.read(cx).sample_due() {
+            let (total, largest) = self
+                .store
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.sessions)
+                .filter(|session| session.transcript.loaded)
+                .map(|session| crate::transcript::resident_bytes(&session.messages))
+                .fold((0, 0), |(total, largest), bytes| {
+                    (total + bytes, largest.max(bytes))
+                });
             // Notify only the diagnostics view; idle chats need no extra rebuild.
             self.performance.update(cx, |monitor, cx| {
+                monitor.record_transcript_memory(total, largest);
                 monitor.sample();
                 cx.notify();
             });
@@ -938,7 +965,7 @@ impl ConduitApp {
         }
         self.poll_streams(window, cx);
         #[cfg(feature = "remote")]
-        self.poll_remote(cx);
+        self.poll_remote(window, cx);
         if self.closing
             && !self.updater.preparing()
             && !self.terminals.active()

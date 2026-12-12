@@ -631,7 +631,10 @@ impl CliAdapter for QoderAdapter {
         questions::response(approval, answers)
     }
     fn enable_full_access(&mut self) {
-        if !self.request.text_only && self.request.tool_policy != ToolPolicy::Automation {
+        if !self.request.text_only
+            && !self.request.design_confined
+            && self.request.tool_policy != ToolPolicy::Automation
+        {
             self.request.permission = PermissionLevel::FullAccess;
         }
     }

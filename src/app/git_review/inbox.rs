@@ -1,5 +1,8 @@
 //! Saved feedback remains reachable after a file is renamed, committed or removed.
 use super::*;
+mod controlled;
+mod execution;
+mod follow_up;
 mod remote;
 
 struct ReviewInbox {
@@ -9,6 +12,7 @@ struct ReviewInbox {
     shown: usize,
     reports_shown: usize,
     remote_shown: usize,
+    expanded_commands: std::collections::HashSet<String>,
     _subscription: Subscription,
 }
 
@@ -60,6 +64,19 @@ impl ConduitApp {
         let Some(workspace) = self.selected_workspace_path() else {
             return;
         };
+        let keys: Vec<_> = self
+            .store
+            .reviews
+            .ai
+            .iter()
+            .rev()
+            .filter(|r| r.target.workspace == workspace)
+            .take(10)
+            .map(|r| r.key.clone())
+            .collect();
+        for key in keys {
+            self.recheck_review_evidence(&key, cx);
+        }
         let host = cx.entity();
         let view = cx.new(|cx| ReviewInbox {
             host: host.downgrade(),
@@ -68,6 +85,7 @@ impl ConduitApp {
             shown: 30,
             reports_shown: 10,
             remote_shown: 10,
+            expanded_commands: Default::default(),
             _subscription: cx.observe(&host, |_, _, cx| cx.notify()),
         });
         window.open_dialog(cx, move |dialog, window, _| {
@@ -229,6 +247,7 @@ impl Render for ReviewInbox {
                 conduit::i18n::format("review.save_failed", &[("error", error.clone())]),
             ));
         }
+        body = body.child(self.controlled_records(&app.store.reviews.verifications, writable, cx));
         let reports: Vec<_> = app
             .store
             .reviews
@@ -246,6 +265,7 @@ impl Render for ReviewInbox {
         }
         for report in reports.iter().take(self.reports_shown) {
             let key = report.key.clone();
+            let check_key = key.clone();
             let id = report.session;
             let created_at = report.session_created_at;
             body = body.child(
@@ -266,10 +286,74 @@ impl Render for ReviewInbox {
                             .text_size(ui_text_size(11.))
                             .child(report.state.label()),
                     )
+                    .child(self.report_follow_up(report, cx))
+                    .child(self.command_evidence(
+                        &format!("report-{key}"),
+                        report.evidence.as_deref(),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(app.review_evidence_label(
+                                report.evidence.as_deref(),
+                                Some(report),
+                                None,
+                            )),
+                    )
                     .child(
                         h_flex()
                             .flex_wrap()
                             .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("ai-review-check-{key}")))
+                                    .small()
+                                    .ghost()
+                                    .label(label(if report.check.running {
+                                        "review.evidence_checking"
+                                    } else {
+                                        "review.evidence_recheck"
+                                    }))
+                                    .disabled(
+                                        report.check.running
+                                            || app.closing
+                                            || report.evidence.as_ref().is_none_or(|e| {
+                                                e.binding.query.is_none()
+                                                    && e.binding
+                                                        .controlled
+                                                        .as_ref()
+                                                        .is_none_or(|r| r.records.is_empty())
+                                            }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(host) = this.host.upgrade() {
+                                            host.update(cx, |app, cx| {
+                                                app.recheck_review_evidence(&check_key, cx)
+                                            });
+                                        }
+                                    })),
+                            )
+                            .children(
+                                report
+                                    .evidence
+                                    .as_ref()
+                                    .and_then(|e| e.binding.source.as_ref())
+                                    .map(|source| {
+                                        let id = source.session;
+                                        let created_at = source.created_at;
+                                        Button::new(SharedString::from(format!(
+                                            "ai-review-development-{key}"
+                                        )))
+                                        .small()
+                                        .ghost()
+                                        .label(label("review.evidence_open_development"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_source(id, created_at, window, cx)
+                                            }),
+                                        )
+                                    }),
+                            )
                             .child(
                                 Button::new(SharedString::from(format!("ai-review-source-{key}")))
                                     .small()
@@ -335,12 +419,27 @@ impl Render for ReviewInbox {
                             .text_size(ui_text_size(12.))
                             .child(note.display_text()),
                     )
+                    .children(note.ai.as_ref().map(|origin| {
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .child(app.review_evidence_label(
+                                origin.evidence.as_deref(),
+                                app.store.reviews.ai.iter().find(|r| r.key == origin.review),
+                                None,
+                            ))
+                    }))
                     .child(
                         div()
                             .text_size(ui_text_size(11.))
                             .text_color(rgb(palette().muted))
                             .child(note.anchor.snippet.clone()),
                     )
+                    .child(self.finding_follow_up(note, cx))
+                    .child(self.command_evidence(
+                        &format!("finding-{id}"),
+                        note.ai.as_ref().and_then(|o| o.evidence.as_deref()),
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -357,17 +456,17 @@ impl Render for ReviewInbox {
                                     }))
                             }))
                             .child(
-                                Button::new(("saved-review-status", id))
+                                ChoicePicker::new(("saved-review-status", id))
                                     .small()
                                     .ghost()
                                     .label(note.status.label())
                                     .disabled(!writable)
-                                    .dropdown_menu(move |mut menu, _, _| {
+                                    .choices(move |mut menu, _, _| {
                                         for status in Status::ALL {
                                             let owner = owner.clone();
                                             menu = menu.item(
-                                                PopupMenuItem::new(status.label()).on_click(
-                                                    move |_, _, cx| {
+                                                ChoiceItem::new(status.label()).on_select(
+                                                    move |_, cx| {
                                                         let _ = owner.update(cx, |this, cx| {
                                                             this.set_status(id, status, cx)
                                                         });
@@ -429,6 +528,218 @@ mod tests {
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(cx);
+    }
+
+    #[gpui_kit::test]
+    fn inbox_repair_claim_is_explicit_and_never_resolves_a_finding(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-repair-claim");
+        cx.simulate_resize(gpui_kit::size(px(1000.), px(850.)));
+        let id = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                let patch =
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+                let id = app
+                    .store
+                    .reviews
+                    .add(
+                        Target {
+                            workspace: root.clone(),
+                            path: "a.rs".into(),
+                            source: "working-tree:All".into(),
+                        },
+                        review::Anchor::capture(patch, review::Side::Modified, 1, 1).unwrap(),
+                        "Handle an empty input",
+                    )
+                    .unwrap();
+                app.prepare_repair(&root, id, Some(1), window, cx).unwrap();
+                app.open_review_inbox(window, cx);
+                id
+            })
+        });
+        draw(cx);
+        click(cx, ("review-repaired", id));
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            let note = &app.store.reviews.comments[0];
+            assert_eq!(note.status, Status::Open);
+            assert!(note.repair.as_ref().unwrap().reported_at.is_some());
+            assert!(note.verifications.is_empty());
+            assert!(app.session_control.runs.is_empty());
+            assert!(app.store.reviews.viewed.is_empty());
+        });
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.writable = false;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, ("review-repaired", id));
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.store.reviews.comments[0]
+                    .repair
+                    .as_ref()
+                    .unwrap()
+                    .revision,
+                2
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn review_commands_expand_and_navigate_only_to_unchanged_source_records(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::scoped("en");
+        let (app, cx, root) = fixture(cx, "review-command-evidence");
+        cx.simulate_resize(gpui_kit::size(px(1000.), px(1100.)));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.persistence.flush();
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                let mut source = crate::review::execution::tests::source();
+                let ticket = source
+                    .command_observations
+                    .reserve(&source.messages[3], source.provider)
+                    .unwrap();
+                let unavailable = ticket.capture(&root, None);
+                assert!(source.command_observations.finish(&ticket, unavailable));
+                let session = app.session_mut(1).unwrap();
+                session.provider = source.provider;
+                session.messages = source.messages;
+                session.command_observations = source.command_observations;
+                app.store.reviews.verifications =
+                    review::verification::evidence::tests::ledger(&root);
+                let review = review::ai::Review::capture(
+                    Target {
+                        workspace: root.clone(),
+                        path: "a.rs".into(),
+                        source: "working-tree:All".into(),
+                    },
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                )
+                .unwrap();
+                app.prepare_structured_review(
+                    review,
+                    crate::domain::Provider::Claude,
+                    "Review patch",
+                    None,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        let key = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let review = &app.store.reviews.ai[0];
+                let key = review.key.clone();
+                assert!(app.input.read(cx).value().contains("cargo test"));
+                assert!(app.input.read(cx).value().contains("failure output"));
+                assert_eq!(
+                    review
+                        .evidence
+                        .as_ref()
+                        .unwrap()
+                        .binding
+                        .controlled
+                        .as_ref()
+                        .unwrap()
+                        .records
+                        .len(),
+                    1
+                );
+                assert!(
+                    app.input
+                        .read(cx)
+                        .value()
+                        .contains(conduit::i18n::text_static("review.commands_hint"))
+                );
+                assert!(
+                    review
+                        .evidence
+                        .as_ref()
+                        .unwrap()
+                        .binding
+                        .commands
+                        .as_ref()
+                        .unwrap()
+                        .records[0]
+                        .observation
+                        .is_some()
+                );
+                assert!(app.session_control.runs.is_empty());
+                app.open_review_inbox(window, cx);
+                key
+            })
+        });
+        draw(cx);
+        click(
+            cx,
+            SharedString::from(format!("bound-controlled-report-{key}")),
+        );
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(
+                    app.store
+                        .reviews
+                        .verifications
+                        .remove(&root, "controlled-check")
+                );
+                let evidence = app.store.reviews.ai[0].evidence.as_ref().unwrap();
+                assert_eq!(
+                    evidence.binding.controlled.as_ref().unwrap().records[0]
+                        .record
+                        .result
+                        .as_ref()
+                        .unwrap()
+                        .outcome,
+                    review::verification::Outcome::Exited(1)
+                );
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(
+            cx,
+            SharedString::from(format!("bound-controlled-report-{key}")),
+        );
+        click(
+            cx,
+            SharedString::from(format!("review-commands-report-{key}")),
+        );
+        let open = SharedString::from(format!("review-command-source-report-{key}-0"));
+        // Changing the result after capture prevents a stale link from navigating.
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[3].detail.push(' ');
+            })
+        });
+        click(cx, open.clone());
+        cx.update(|_, cx| assert_ne!(app.read(cx).selected_session, Some(1)));
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[3].detail.pop();
+            })
+        });
+        click(cx, open);
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.selected_session, Some(1));
+            assert_eq!(
+                app.message_focus.as_ref().map(|(_, key, _)| key.as_str()),
+                Some("user")
+            );
+            assert!(app.store.reviews.comments.is_empty());
+            assert!(app.store.reviews.viewed.is_empty());
+            assert!(app.session_control.runs.is_empty());
+        });
     }
 
     #[gpui_kit::test]

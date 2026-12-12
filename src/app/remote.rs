@@ -7,17 +7,33 @@ use crate::{
 };
 use gpui_kit::component::{
     setting::{SettingField, SettingGroup, SettingItem},
-    tag::Tag,
     tooltip::Tooltip,
 };
 use serde_json::{Value, json};
 mod activity;
+mod desktop;
+mod devices;
+mod diffs;
+mod messages;
+mod pairing;
+mod permissions;
+mod scope;
+use remote::scope::WorkspaceScope;
 mod tailscale;
 
 #[derive(Default)]
 pub(super) struct RemoteUi {
+    hosts: remote::hosts::RemoteHostManager,
+    desktop: desktop::DesktopRemote,
+    pub(super) completions: remote::notices::CompletionLog,
     server: Option<Serving>,
+    paired_devices: Vec<remote::PairedDevice>,
+    device_scope_edit: Option<DeviceScopeEdit>,
+    pairing_qr: Option<pairing::PairingQr>,
+    pairing_read_only: bool,
+    pairing_scope: WorkspaceScope,
     pending: Vec<PendingSave>,
+    diff_jobs: usize,
     error: Option<String>,
     activity: HashMap<String, remote::activity::Observation>,
     activity_interests: HashMap<String, Instant>,
@@ -39,18 +55,32 @@ struct Serving {
     last_live: Instant,
 }
 
+#[derive(Clone)]
+struct DeviceScopeEdit {
+    epoch: String,
+    device: String,
+    original: WorkspaceScope,
+    draft: WorkspaceScope,
+}
+
 impl RemoteUi {
     /// Stops serving but keeps a saved Tailscale pairing for the next launch.
     pub(super) fn stop(&mut self) {
         self.tailscale_task = None;
+        self.paired_devices.clear();
+        self.device_scope_edit = None;
+        self.pairing_qr = None;
         if let Some(server) = self.server.take() {
             server.host.stop();
         }
     }
 
-    /// Stops serving and forgets the paired browser, including the saved authorization.
+    /// Stops serving and forgets all paired devices, including saved authorization.
     pub(super) fn revoke(&mut self) {
         self.tailscale_task = None;
+        self.paired_devices.clear();
+        self.device_scope_edit = None;
+        self.pairing_qr = None;
         self.error = None;
         if let Some(server) = self.server.take()
             && let Err(error) = server.host.revoke()
@@ -109,6 +139,9 @@ struct MetadataBefore {
     restored_at: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SettingsBefore(remote::settings::Settings);
+
 struct RemoteModelChoices {
     channel: ModelChannel,
     label: String,
@@ -127,9 +160,26 @@ impl MetadataBefore {
 }
 
 enum SavedChange {
+    Settings {
+        before: SettingsBefore,
+        applied: SettingsBefore,
+    },
+    SessionDefaults {
+        engine: Provider,
+        before: Option<crate::store::SessionDefaults>,
+        applied: crate::store::SessionDefaults,
+    },
+    ModelService {
+        id: String,
+        index: usize,
+        before: Option<crate::providers::ModelProvider>,
+        applied: Option<crate::providers::ModelProvider>,
+    },
     Created {
         id: u64,
         revision: u64,
+        workspace: String,
+        engine: String,
     },
     Metadata {
         id: u64,
@@ -142,12 +192,24 @@ enum SavedChange {
         before: ComposerSelection,
         applied: String,
     },
+    Permission {
+        id: u64,
+        before: PermissionLevel,
+        applied: PermissionLevel,
+        superseded: bool,
+    },
 }
 
 impl SavedChange {
-    fn id(&self) -> u64 {
+    fn id(&self) -> Option<u64> {
         match self {
-            Self::Created { id, .. } | Self::Metadata { id, .. } | Self::Model { id, .. } => *id,
+            Self::Settings { .. } | Self::SessionDefaults { .. } | Self::ModelService { .. } => {
+                None
+            }
+            Self::Created { id, .. }
+            | Self::Metadata { id, .. }
+            | Self::Model { id, .. }
+            | Self::Permission { id, .. } => Some(*id),
         }
     }
 }
@@ -160,6 +222,88 @@ fn version(host: &Host, id: u64, revision: u64) -> String {
     format!("\"{}-{id}-{revision}\"", host.epoch())
 }
 
+fn settings_version(host: &Host, settings: &remote::settings::Settings) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(settings)
+        .expect("remote settings are serializable")
+        .hash(&mut hash);
+    format!("\"{}-settings-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn session_defaults_version(
+    host: &Host,
+    engine: Provider,
+    channel: &remote::settings::DefaultChannelId,
+    model: Option<&str>,
+    choices: &[remote::settings::DefaultChannel],
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(&(engine_id(engine), channel, model, choices))
+        .expect("remote session defaults are serializable")
+        .hash(&mut hash);
+    format!("\"{}-defaults-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn model_service_version(host: &Host, provider: &crate::providers::ModelProvider) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    serde_json::to_string(provider)
+        .expect("model service is serializable")
+        .hash(&mut hash);
+    format!("\"{}-provider-{:x}\"", host.epoch(), hash.finish())
+}
+
+fn same_model_service(
+    left: Option<&crate::providers::ModelProvider>,
+    right: Option<&crate::providers::ModelProvider>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            serde_json::to_vec(left).ok() == serde_json::to_vec(right).ok()
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn apply_remote_credential(
+    provider: &mut crate::providers::ModelProvider,
+    credential: remote::settings::CredentialWrite,
+    creating: bool,
+) -> Result<(), Fault> {
+    use remote::settings::CredentialWrite;
+    match credential {
+        CredentialWrite::Keep {} if !creating => {}
+        CredentialWrite::Keep {} => return Err(invalid_model_service()),
+        CredentialWrite::Set { value } => {
+            provider.protected_api_key = Some(
+                crate::providers::credentials::protect(&value)
+                    .map_err(|_| invalid_model_service())?,
+            );
+            provider.api_key_env.clear();
+        }
+        CredentialWrite::UseEnv { name } => {
+            provider.protected_api_key = None;
+            provider.api_key_env = name;
+        }
+        CredentialWrite::Clear {} => {
+            provider.protected_api_key = None;
+            provider.api_key_env.clear();
+        }
+    }
+    Ok(())
+}
+
+fn invalid_model_service() -> Fault {
+    Fault::new(
+        422,
+        "validation_failed",
+        "Check the model service fields and credential settings.",
+    )
+}
+
 fn metadata_version(host: &Host, session: &SessionRecord) -> String {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
@@ -167,11 +311,20 @@ fn metadata_version(host: &Host, session: &SessionRecord) -> String {
     version(host, session.id, hash.finish())
 }
 
-fn workspace_id(host: &Host, path: &Path) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    (host.epoch(), path).hash(&mut hash);
-    format!("{}-{:016x}", host.epoch(), hash.finish())
+fn workspace_id(_host: &Host, path: &Path) -> String {
+    workspace_key(path)
+}
+
+fn workspace_key(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    // Stable across listener/application restarts and independent of list order.
+    // The epoch still guards mutations; this ID is only a workspace address.
+    let mut hash = Sha256::new();
+    hash.update(b"conduit-remote-workspace-v1\0");
+    hash.update(Store::path().to_string_lossy().as_bytes());
+    hash.update(b"\0");
+    hash.update(path.to_string_lossy().as_bytes());
+    format!("w-{:x}", hash.finalize())
 }
 
 fn model_fingerprint(session: &SessionRecord) -> String {
@@ -277,35 +430,6 @@ fn remote_dialog_title() -> Div {
         )
 }
 
-fn remote_workspace_tag() -> Div {
-    h_flex()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(rgb(palette().muted))
-                .child(conduit::i18n::text("remote.workspace")),
-        )
-        .child(
-            div()
-                .id("remote-workspace-tag")
-                .debug_selector(|| "remote-workspace-tag".into())
-                .min_w_0()
-                .max_w(px(300.))
-                .tooltip(move |window, cx| {
-                    Tooltip::element(move |_, _| {
-                        div()
-                            .max_w(px(400.))
-                            .whitespace_normal()
-                            .child(conduit::i18n::text("remote.scope"))
-                    })
-                    .build(window, cx)
-                })
-                .child(Tag::secondary().child(conduit::i18n::text("remote.all_workspaces"))),
-        )
-}
-
 impl ConduitApp {
     fn remote_writable(&self) -> bool {
         self.writable
@@ -350,6 +474,11 @@ impl ConduitApp {
             ));
         }
         let (host, requests) = start()?;
+        if self.remote.pairing_read_only {
+            host.set_pairing_control(true, false);
+        }
+        host.set_pairing_scope(&WorkspaceScope::All {}, self.remote.pairing_scope.clone());
+        self.remote.pairing_qr = None;
         self.remote.server = Some(Serving {
             host: host.clone(),
             revision: self.session_control.global_revision,
@@ -359,7 +488,9 @@ impl ConduitApp {
         cx.spawn(async move |this, cx| {
             while let Ok(request) = requests.recv().await {
                 if this
-                    .update(cx, |app, cx| app.remote_request(&host, request, cx))
+                    .update_in(cx, |app, window, cx| {
+                        app.remote_request(&host, request, window, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -370,7 +501,13 @@ impl ConduitApp {
         Ok(())
     }
 
-    fn remote_request(&mut self, host: &Host, request: Request, cx: &mut Context<Self>) {
+    fn remote_request(
+        &mut self,
+        host: &Host,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let active = self
             .remote
             .server
@@ -385,11 +522,45 @@ impl ConduitApp {
                 if reply.is_closed() {
                     return;
                 }
-                let _ = reply.send(if active && host.authorized(&device) {
-                    self.remote_read(host, query, cx)
+                if !active || !host.authorized(&device) {
+                    let _ = reply.send(Err(Fault::unavailable()));
+                } else if let Some(scope) = host.device_scope(&device) {
+                    let is_settings = matches!(
+                        &query,
+                        Read::Catalog { full: true }
+                            | Read::Settings
+                            | Read::SessionDefaults(_)
+                            | Read::Providers { .. }
+                            | Read::Provider(_)
+                    );
+                    if is_settings && host.device_configure(&device) != Some(true) {
+                        let _ = reply.send(Err(Fault::new(
+                            403,
+                            "configure_denied",
+                            "This device cannot change desktop preferences.",
+                        )));
+                    } else if let Err(error) = self.remote_scope_read(host, &scope, &query) {
+                        let _ = reply.send(Err(error));
+                    } else if let Read::ToolDiff(target) = query {
+                        self.remote_tool_diff(host, device, target, reply, cx);
+                    } else {
+                        let result = self.remote_scoped_read(host, &scope, query, cx);
+                        let result = if host.device_configure(&device).is_none() {
+                            Err(Fault::unavailable())
+                        } else if is_settings && host.device_configure(&device) != Some(true) {
+                            Err(Fault::new(
+                                403,
+                                "configure_denied",
+                                "This device cannot change desktop preferences.",
+                            ))
+                        } else {
+                            result
+                        };
+                        let _ = reply.send(result);
+                    }
                 } else {
-                    Err(Fault::unavailable())
-                });
+                    let _ = reply.send(Err(Fault::unavailable()));
+                }
             }
             Request::Write {
                 device,
@@ -397,10 +568,39 @@ impl ConduitApp {
                 command,
             } => {
                 if !active || !self.remote_writable() || !host.can_apply(&device, &operation) {
-                    host.complete(&operation, Err(Fault::unavailable()));
+                    host.fail_queued(&operation, Fault::unavailable());
                     return;
                 }
-                match self.remote_write(host, &operation, command, cx) {
+                let permitted = host
+                    .device_scope(&device)
+                    .ok_or_else(Fault::unavailable)
+                    .and_then(|scope| self.remote_scope_write(host, &scope, &command));
+                if let Err(error) = permitted {
+                    host.fail_queued(&operation, error);
+                    return;
+                }
+                let result = match command {
+                    Write::Settings { version, patch } => {
+                        self.remote_set_settings(host, &operation, &version, patch, window, cx)
+                    }
+                    Write::SessionDefaults {
+                        engine,
+                        version,
+                        patch,
+                    } => self
+                        .remote_set_session_defaults(host, &operation, engine, &version, patch, cx),
+                    Write::CreateProvider(patch) => {
+                        self.remote_create_model_service(host, &operation, patch, cx)
+                    }
+                    Write::PatchProvider { id, version, patch } => {
+                        self.remote_patch_model_service(host, &operation, &id, &version, patch, cx)
+                    }
+                    Write::DeleteProvider { id, version } => {
+                        self.remote_delete_model_service(host, &operation, &id, &version, cx)
+                    }
+                    command => self.remote_write(host, &operation, command, cx),
+                };
+                match result {
                     Ok(Some(result)) => host.complete(&operation, Ok(result)),
                     Ok(None) => {}
                     Err(error) => host.complete(&operation, Err(error)),
@@ -409,24 +609,98 @@ impl ConduitApp {
         }
     }
 
+    #[cfg(test)]
     fn remote_read(&mut self, host: &Host, query: Read, cx: &mut Context<Self>) -> Reply {
+        self.remote_scoped_read(host, &WorkspaceScope::All {}, query, cx)
+    }
+
+    fn remote_scoped_read(
+        &mut self,
+        host: &Host,
+        scope: &WorkspaceScope,
+        query: Read,
+        cx: &mut Context<Self>,
+    ) -> Reply {
+        self.remote_scope_read(host, scope, &query)?;
         self.watch_remote_activity(host, &query, cx);
         match query {
             Read::System => Ok(
                 json!({"api_version": "v1", "host_epoch": host.epoch(), "server_time": remote::now(),
-                "writable": self.remote_writable(), "scope": "all_workspaces", "desktop_pid": std::process::id(),
+                "writable": self.remote_writable(), "scope": scope.label(), "workspace_scope": scope, "desktop_pid": std::process::id(),
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
-                "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label()}))}),
+                "notifications": self.remote_scope_notifications(host, scope),
+                "session_management": {"version": 1},
+                "session_permissions": {"version": 1},
+                "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label(),
+                    "model_services": engine.descriptor().capabilities.model_services}))}),
             ),
+            Read::Catalog { full } => self.remote_catalog(host, scope, full),
+            Read::Settings => {
+                let settings = remote::settings::Settings {
+                    language: self.store.ui.language.as_str().to_owned(),
+                    auto_rename: self.store.ui.auto_rename,
+                    default_session_permission: self.store.ui.default_session_permission,
+                };
+                let version = settings_version(host, &settings);
+                let languages: Vec<_> = conduit::i18n::languages()
+                    .iter()
+                    .map(|language| json!({"id": language.id, "name": language.name}))
+                    .collect();
+                Ok(json!({"version": version, "language": settings.language,
+                    "auto_rename": settings.auto_rename,
+                    "default_session_permission": settings.default_session_permission,
+                    "languages": languages}))
+            }
+            Read::SessionDefaults(engine) => {
+                let defaults = self.remote_session_defaults(host, engine)?;
+                serde_json::to_value(defaults).map_err(|_| Fault::unavailable())
+            }
+            Read::Providers { offset, limit } => {
+                let total = self.store.providers.len();
+                let start = offset.min(total);
+                let end = start.saturating_add(limit.min(100)).min(total);
+                let mut model_count = 0usize;
+                let items = self.store.providers[start..end]
+                    .iter()
+                    .map(|provider| {
+                        model_count = model_count.saturating_add(provider.models.len());
+                        if model_count > 4096 || provider.models.len() > 1000 {
+                            return Err(Fault::unavailable());
+                        }
+                        self.remote_model_service(host, provider)
+                    })
+                    .collect::<Result<Vec<_>, Fault>>()?;
+                Ok(serde_json::to_value(remote::settings::ProviderPage {
+                    items,
+                    next_cursor: (end < total).then(|| end.to_string()),
+                })
+                .map_err(|_| Fault::unavailable())?)
+            }
+            Read::Provider(id) => {
+                let provider = self
+                    .store
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == id)
+                    .ok_or_else(Fault::missing)?;
+                serde_json::to_value(self.remote_model_service(host, provider)?)
+                    .map_err(|_| Fault::unavailable())
+            }
             Read::Workspaces { offset } => {
-                let items: Vec<_> = self.store.workspaces.iter().skip(offset).take(remote::PAGE_SIZE)
+                let workspaces: Vec<_> = self
+                    .store
+                    .workspaces
+                    .iter()
+                    .filter(|workspace| scope.allows(&workspace_id(host, &workspace.path)))
+                    .collect();
+                let items: Vec<_> = workspaces.iter().skip(offset).take(remote::PAGE_SIZE)
                     .map(|workspace| json!({"id": workspace_id(host, &workspace.path), "name": workspace.name(),
                         "session_count": workspace.visible_sessions().count(),
                         "running_count": workspace.visible_sessions().filter(|session| self.session_busy(session.id) || self.remote_external_state(session) == Some("external_running")).count()}))
                     .collect();
                 let next = offset.saturating_add(items.len());
                 Ok(
-                    json!({"items": items, "next_cursor": (next < self.store.workspaces.len()).then(|| next.to_string())}),
+                    json!({"items": items, "next_cursor": (next < workspaces.len()).then(|| next.to_string())}),
                 )
             }
             Read::Sessions {
@@ -456,6 +730,7 @@ impl ConduitApp {
             }
             Read::Session(id) => Ok(self.remote_session(host, self.remote_target(id)?)),
             Read::Models(id) => self.remote_models(host, id),
+            Read::Permission(id) => self.remote_permission(host, id),
             Read::Metadata(id) => {
                 let session = self.remote_target(id)?;
                 let version = metadata_version(host, session);
@@ -510,6 +785,7 @@ impl ConduitApp {
             Read::Messages {
                 session: id,
                 before,
+                tools,
             } => {
                 let session = self.remote_target(id)?;
                 if !session.transcript.loaded {
@@ -523,38 +799,10 @@ impl ConduitApp {
                         json!({"items": [], "next_cursor": null, "transcript_state": "loading"}),
                     );
                 }
-                let mut items = Vec::new();
-                let mut cursor = before
-                    .unwrap_or(session.messages.len())
-                    .min(session.messages.len());
-                while cursor > 0 && items.len() < remote::PAGE_SIZE {
-                    cursor -= 1;
-                    let item = &session.messages[cursor];
-                    let kind = match item.kind {
-                        ItemKind::User => "user",
-                        ItemKind::Assistant => "assistant",
-                        ItemKind::Error => "error",
-                        _ => continue,
-                    };
-                    let (preview, truncated) = if item.kind == ItemKind::Error {
-                        (
-                            "The engine reported an error. Check the desktop for details.",
-                            false,
-                        )
-                    } else {
-                        shortened(&item.text, 32 * 1024)
-                    };
-                    let mut entry = json!({"id": item.key, "kind": kind, "text_preview": preview, "content_truncated": truncated, "created_at": item.created_at});
-                    if item.kind == ItemKind::Error {
-                        entry["error"] = remote_error(&session.messages, cursor);
-                    }
-                    items.push(entry);
-                }
-                items.reverse();
-                Ok(
-                    json!({"items": items, "next_cursor": (cursor > 0).then(|| cursor.to_string()), "transcript_state": "ready"}),
-                )
+                Ok(messages::page(&session.messages, before, tools))
             }
+            // Diff parsing is dispatched separately to the bounded background worker.
+            Read::ToolDiff(_) => Err(Fault::unavailable()),
         }
     }
 
@@ -619,17 +867,386 @@ impl ConduitApp {
             .collect())
     }
 
+    fn remote_session_defaults(
+        &self,
+        host: &Host,
+        engine: Provider,
+    ) -> Result<remote::settings::Defaults, Fault> {
+        let defaults = self
+            .store
+            .session_defaults
+            .get(&engine)
+            .cloned()
+            .unwrap_or_default();
+        let mut channels = vec![ModelChannel::Cli];
+        if engine.descriptor().capabilities.model_services {
+            channels.extend(
+                self.store
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.engine == engine)
+                    .map(|provider| ModelChannel::Provider(provider.id.clone())),
+            );
+        }
+        let selected_wire =
+            remote::settings::DefaultChannelId::from_model(&defaults.channel, engine);
+        if !channels.iter().any(|channel| {
+            remote::settings::DefaultChannelId::from_model(channel, engine) == selected_wire
+        }) {
+            channels.push(defaults.channel.clone());
+        }
+        let mut unique = Vec::new();
+        for channel in channels {
+            let wire = remote::settings::DefaultChannelId::from_model(&channel, engine);
+            if !unique.iter().any(|item: &ModelChannel| {
+                remote::settings::DefaultChannelId::from_model(item, engine) == wire
+            }) {
+                unique.push(channel);
+            }
+        }
+        let channels = unique;
+        if channels.len() > 128 {
+            return Err(Fault::unavailable());
+        }
+        let mut total_models = 0usize;
+        let channels = channels
+            .into_iter()
+            .map(|channel| {
+                let (_, mut models) = self.channel_models(engine, &channel);
+                let is_selected = remote::settings::DefaultChannelId::from_model(&channel, engine)
+                    == selected_wire;
+                if is_selected
+                    && let Some(id) = defaults.model.as_deref()
+                    && !models.iter().any(|model| model.id == id)
+                {
+                    models.push(models::ModelOption {
+                        id: id.to_owned(),
+                        label: id.to_owned(),
+                        note: String::new(),
+                        context_window: None,
+                    });
+                }
+                total_models = total_models.saturating_add(models.len());
+                if total_models > 4096
+                    || models.iter().any(|model| {
+                        model.id.is_empty()
+                            || model.id.len() > 512
+                            || model.id.chars().any(char::is_whitespace)
+                            || model.id.chars().any(char::is_control)
+                            || model.label.len() > 1024
+                            || model.label.chars().any(char::is_control)
+                    })
+                {
+                    return Err(Fault::unavailable());
+                }
+                let name = self.channel_label(engine, &channel);
+                if name.is_empty() || name.len() > 1024 || name.chars().any(char::is_control) {
+                    return Err(Fault::unavailable());
+                }
+                Ok(remote::settings::DefaultChannel {
+                    id: remote::settings::DefaultChannelId::from_model(&channel, engine),
+                    name,
+                    models: models
+                        .into_iter()
+                        .map(|model| remote::settings::DefaultModel {
+                            id: model.id,
+                            name: model.label,
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, Fault>>()?;
+        let response_channel =
+            remote::settings::DefaultChannelId::from_model(&defaults.channel, engine);
+        let version = session_defaults_version(
+            host,
+            engine,
+            &response_channel,
+            defaults.model.as_deref(),
+            &channels,
+        );
+        Ok(remote::settings::Defaults {
+            version,
+            engine: engine_id(engine),
+            channel: response_channel,
+            model: defaults.model,
+            channels,
+        })
+    }
+
+    fn remote_model_service(
+        &self,
+        host: &Host,
+        provider: &crate::providers::ModelProvider,
+    ) -> Result<remote::settings::Provider, Fault> {
+        use crate::providers::ProviderSource;
+        if provider.id.is_empty()
+            || provider.id.len() > 128
+            || provider.name.is_empty()
+            || provider.name.len() > 256
+            || provider.name.chars().any(char::is_control)
+            || provider.base_url.len() > 2048
+            || provider.base_url.chars().any(char::is_control)
+            || provider.models.len() > 1000
+            || provider.models.iter().any(|model| {
+                model.is_empty() || model.len() > 128 || model.chars().any(char::is_control)
+            })
+            || provider.api_key_env.len() > 256
+        {
+            return Err(Fault::unavailable());
+        }
+        if crate::providers::discovery::endpoint(&provider.base_url).is_err() {
+            return Err(Fault::unavailable());
+        }
+        let source = match &provider.source {
+            ProviderSource::Local => "local",
+            ProviderSource::LocalImport { .. } => "local_import",
+            ProviderSource::Ccs { .. } => "ccs",
+        };
+        let mode = if provider.protected_api_key.is_some() {
+            remote::settings::CredentialMode::Stored
+        } else if !provider.api_key_env.is_empty() {
+            remote::settings::CredentialMode::Environment
+        } else {
+            remote::settings::CredentialMode::None
+        };
+        let configured = match mode {
+            remote::settings::CredentialMode::None => false,
+            remote::settings::CredentialMode::Stored => true,
+            remote::settings::CredentialMode::Environment => std::env::var(&provider.api_key_env)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty()),
+        };
+        Ok(remote::settings::Provider {
+            id: provider.id.clone(),
+            version: model_service_version(host, provider),
+            engine: engine_id(provider.engine),
+            name: provider.name.clone(),
+            source: source.into(),
+            read_only: !provider.source.is_local(),
+            read_only_reason: (!provider.source.is_local())
+                .then(|| "This service is managed by its original source.".into()),
+            base_url: provider.base_url.clone(),
+            models: provider.models.clone(),
+            credential: remote::settings::CredentialState {
+                mode,
+                configured,
+                environment_name: (mode == remote::settings::CredentialMode::Environment)
+                    .then(|| provider.api_key_env.clone()),
+            },
+        })
+    }
+
+    fn remote_catalog(&self, host: &Host, scope: &WorkspaceScope, full: bool) -> Reply {
+        use std::collections::{HashMap, HashSet};
+        use std::hash::{Hash, Hasher};
+        let scoped_engines = self
+            .store
+            .workspaces
+            .iter()
+            .filter(|workspace| scope.allows(&workspace_id(host, &workspace.path)))
+            .flat_map(Workspace::visible_sessions)
+            .map(|session| session.provider)
+            .collect::<HashSet<_>>();
+        let engines = Provider::ALL
+            .into_iter()
+            .filter(|engine| full || scoped_engines.contains(engine))
+            .map(|engine| {
+                let descriptor = engine.descriptor();
+                let mut models: Vec<Value> = Vec::new();
+                let mut model_indexes: HashMap<String, usize> = HashMap::new();
+                let mut append_model =
+                    |channel: ModelChannel, model: crate::models::ModelOption| {
+                        let mut selection = ComposerSelection::new(engine);
+                        selection.channel = channel;
+                        selection.set_model(Some(model.id.clone()));
+                        let capabilities = self.reasoning_capabilities(&selection);
+                        let supported = capabilities
+                            .levels
+                            .into_iter()
+                            .filter_map(ReasoningEffort::wire)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(index) = model_indexes.get(&model.id).copied() {
+                            let efforts = models[index]["efforts"].as_array_mut().unwrap();
+                            for effort in supported {
+                                if !efforts.iter().any(|current| current == &effort) {
+                                    efforts.push(json!(effort));
+                                }
+                            }
+                        } else {
+                            model_indexes.insert(model.id.clone(), models.len());
+                            models.push(
+                                json!({"id":model.id, "label":model.label, "efforts":supported}),
+                            );
+                        }
+                    };
+                for model in self.managed_native_models(engine, false) {
+                    append_model(ModelChannel::Cli, model);
+                }
+                let provider_ids = self
+                    .store
+                    .providers
+                    .iter()
+                    .filter(|provider| {
+                        descriptor.capabilities.model_services && provider.engine == engine
+                    })
+                    .map(|provider| provider.id.clone())
+                    .collect::<Vec<_>>();
+                if descriptor.capabilities.model_services {
+                    for provider in self
+                        .store
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.engine == engine)
+                    {
+                        for model in provider.catalog() {
+                            append_model(ModelChannel::Provider(provider.id.clone()), model);
+                        }
+                    }
+                }
+                json!({"id": descriptor.id, "label": descriptor.label, "enabled": true,
+                    "model_services": descriptor.capabilities.model_services,
+                    "permissions": ["read_only", "workspace_write", "full_access"],
+                    "models": models, "provider_ids": provider_ids,
+                    "question_kinds": descriptor.capabilities.question_kinds})
+            })
+            .collect::<Vec<_>>();
+        let mut hash = std::hash::DefaultHasher::new();
+        serde_json::to_string(&engines)
+            .map_err(|_| Fault::unavailable())?
+            .hash(&mut hash);
+        Ok(
+            json!({"version": format!("\"{}-catalog-{:x}\"", host.epoch(), hash.finish()), "engines": engines}),
+        )
+    }
+
+    fn remote_set_session_defaults(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        engine: Provider,
+        expected: &str,
+        patch: remote::settings::DefaultsPatch,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        let current = self.remote_session_defaults(host, engine)?;
+        if expected != current.version {
+            return Err(stale());
+        }
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let selected_channel = patch.channel.clone().into_model();
+        let Some(channel) = current
+            .channels
+            .iter()
+            .find(|choice| choice.id == patch.channel)
+        else {
+            return Err(Fault::new(
+                422,
+                "unknown_service",
+                "Select a service configured on the desktop.",
+            ));
+        };
+        match &selected_channel {
+            ModelChannel::Cli => {}
+            ModelChannel::Provider(id)
+                if engine.descriptor().capabilities.model_services
+                    && self
+                        .store
+                        .providers
+                        .iter()
+                        .any(|provider| provider.engine == engine && provider.id == *id) => {}
+            ModelChannel::Provider(_) | ModelChannel::Ccs(_) => {
+                return Err(Fault::new(
+                    422,
+                    "unknown_service",
+                    "Select a service configured on the desktop.",
+                ));
+            }
+        }
+        if patch
+            .model
+            .as_ref()
+            .is_some_and(|id| !channel.models.iter().any(|model| &model.id == id))
+        {
+            return Err(Fault::new(
+                422,
+                "unknown_model",
+                "Select a model configured on the desktop.",
+            ));
+        }
+        if current.channel == patch.channel && current.model == patch.model {
+            return Err(Fault::conflict(
+                "These new-session defaults already have those values.",
+            ));
+        }
+        let before = self.store.session_defaults.get(&engine).cloned();
+        let applied = crate::store::SessionDefaults {
+            channel: selected_channel,
+            model: patch.model,
+        };
+        self.store.session_defaults.insert(engine, applied.clone());
+        let change = SavedChange::SessionDefaults {
+            engine,
+            before,
+            applied,
+        };
+        let receipt = match self.persist_confirmed() {
+            Ok(receipt) => receipt,
+            Err(_) => {
+                self.rollback_remote_change(change, None, cx);
+                return Err(Fault::save_failed());
+            }
+        };
+        host.saving(
+            operation,
+            json!({"defaults": true, "engine": engine_id(engine)}),
+        );
+        self.remote.pending.push(PendingSave {
+            host: host.clone(),
+            operation: operation.into(),
+            receipt,
+            change,
+        });
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_reasoning(
+        &self,
+        session: &SessionRecord,
+        channel: &ModelChannel,
+        model: Option<&str>,
+    ) -> models::reasoning::Capabilities {
+        // Match the desktop effort selector. Native variants for other engines
+        // are a different protocol and must not be presented as effort levels.
+        if !matches!(session.provider, Provider::Claude | Provider::Codex) {
+            return Default::default();
+        }
+        let mut selection = ComposerSelection::from_session(session);
+        selection.channel = channel.clone();
+        selection.set_model(model.map(str::to_owned));
+        self.reasoning_capabilities(&selection)
+    }
+
     fn remote_models(&self, host: &Host, id: u64) -> Reply {
         let choices = self.remote_model_choices(id)?;
         let session = self.remote_target(id)?;
+        let reasoning = self.remote_reasoning(session, &session.channel, session.model.as_deref());
         Ok(
             json!({"session_id": id.to_string(), "version": model_version(host, session),
             "engine": engine_id(session.provider), "channel": session.channel, "model": session.model,
+            "reasoning_effort": reasoning.constrain(session.reasoning_effort),
             "can_change": self.remote_writable() && !self.session_busy(id) && !self.remote_external_blocked(id)
                 && !self.queued_messages.contains_key(&id) && !self.session_control.queue_saves.contains_key(&id)
-                && !self.remote.pending.iter().any(|pending| pending.change.id() == id),
+                && !self.remote.pending.iter().any(|pending| pending.change.id() == Some(id)),
             "channels": choices.into_iter().map(|choice| json!({"id": choice.channel, "name": choice.label,
-                "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
+                "reasoning": self.remote_reasoning(session, &choice.channel, None),
+                "models": choice.models.iter().map(|model| json!({"id": model.id, "name": model.label,
+                    "reasoning": self.remote_reasoning(session, &choice.channel, Some(&model.id))})).collect::<Vec<_>>()})).collect::<Vec<_>>() }),
         )
     }
 
@@ -648,7 +1265,13 @@ impl ConduitApp {
                 Some((
                     id,
                     remote::LiveMessage {
+                        workspace: workspace_key(
+                            &self.store.workspaces
+                                [self.session_control.locate(&self.store.workspaces, id)?.0]
+                                .path,
+                        ),
                         id: item.key.clone(),
+                        run: self.session_control.runs[&id].usage_key.clone(),
                         text: text.to_owned(),
                         truncated,
                     },
@@ -684,6 +1307,8 @@ impl ConduitApp {
             } else {
                 "running"
             }
+        } else if self.remote_permission_save_pending(id) {
+            "pending_save"
         } else if self.session_busy(id) {
             "busy"
         } else {
@@ -693,7 +1318,16 @@ impl ConduitApp {
             .session_control
             .locate(&self.store.workspaces, id)
             .map(|(index, _)| workspace_id(host, &self.store.workspaces[index].path));
+        let pending_request = active
+            .and_then(|run| {
+                run.approvals
+                    .front()
+                    .filter(|request| !run.approvals.is_submitted(&request.id))
+                    .filter(|_| matches!(state, "waiting_input" | "waiting_approval"))
+            })
+            .map(|request| json!({"ticket": request.id}));
         json!({"id": id.to_string(), "workspace_id": workspace, "title": shortened(&session.title, 512).0,
+            "created_at": session.created_at, "pending_request": pending_request,
             "version": version(host, id, self.session_control.revision(id)), "engine": engine_id(session.provider),
             "archived": session.archived, "pinned": session.pinned, "state": state,
             "runtime_source": if active.is_none() && state != "busy" && self.remote_external_state(session).is_some() {"native_history"} else {"desktop"},
@@ -706,6 +1340,252 @@ impl ConduitApp {
             "run_id": active.map(|run| &run.usage_key), "queued": self.queued_messages.contains_key(&id) || self.session_control.queue_saves.contains_key(&id)})
     }
 
+    fn remote_create_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        patch: remote::settings::CreateProvider,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        if !self.remote_writable() || self.store.providers.len() >= 256 {
+            return Err(Fault::unavailable());
+        }
+        let engine = Provider::ALL
+            .into_iter()
+            .find(|engine| engine_id(*engine) == patch.engine)
+            .filter(|engine| engine.descriptor().capabilities.model_services)
+            .ok_or_else(invalid_model_service)?;
+        let id = format!(
+            "remote-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let mut provider = crate::providers::ModelProvider {
+            id: id.clone(),
+            name: patch.name,
+            engine,
+            base_url: patch.base_url,
+            api_key_env: String::new(),
+            protected_api_key: None,
+            models: patch.models,
+            source: crate::providers::ProviderSource::Local,
+            model_metadata: Vec::new(),
+            claude_models: None,
+        };
+        apply_remote_credential(&mut provider, patch.credential, true)?;
+        provider.validate().map_err(|_| invalid_model_service())?;
+        if self.store.providers.iter().any(|item| item.id == id) {
+            return Err(Fault::conflict(
+                "A service with this identifier already exists.",
+            ));
+        }
+        let index = self.store.providers.len();
+        self.store.providers.push(provider.clone());
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id,
+                index,
+                before: None,
+                applied: Some(provider),
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_patch_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        id: &str,
+        expected: &str,
+        patch: remote::settings::ProviderPatch,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let index = self
+            .store
+            .providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .ok_or_else(Fault::missing)?;
+        let before = self.store.providers[index].clone();
+        if !before.source.is_local() {
+            return Err(Fault::new(
+                403,
+                "source_read_only",
+                "This service is managed by its original source.",
+            ));
+        }
+        if expected != model_service_version(host, &before) {
+            return Err(stale());
+        }
+        let mut applied = before.clone();
+        if let Some(name) = patch.name {
+            applied.name = name;
+        }
+        if let Some(base_url) = patch.base_url {
+            applied.base_url = base_url;
+        }
+        if let Some(models) = patch.models {
+            applied.models = models;
+            applied
+                .model_metadata
+                .retain(|metadata| applied.models.iter().any(|id| id == &metadata.id));
+        }
+        if let Some(credential) = patch.credential {
+            apply_remote_credential(&mut applied, credential, false)?;
+        }
+        applied.validate().map_err(|_| invalid_model_service())?;
+        if same_model_service(Some(&before), Some(&applied)) {
+            return Err(Fault::conflict("This service already has those values."));
+        }
+        self.store.providers[index] = applied.clone();
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id: id.to_owned(),
+                index,
+                before: Some(before),
+                applied: Some(applied),
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_delete_model_service(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        id: &str,
+        expected: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        let index = self
+            .store
+            .providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .ok_or_else(Fault::missing)?;
+        let before = self.store.providers[index].clone();
+        if !before.source.is_local() {
+            return Err(Fault::new(
+                403,
+                "source_read_only",
+                "This service is managed by its original source.",
+            ));
+        }
+        if expected != model_service_version(host, &before) {
+            return Err(stale());
+        }
+        if !self.provider_references(id).is_empty() {
+            return Err(Fault::conflict(
+                "This service is still used by a default or existing session.",
+            ));
+        }
+        self.store.providers.remove(index);
+        cx.emit(crate::providers::ProviderCatalogChanged);
+        host.changed();
+        self.remote_save(
+            host,
+            operation,
+            SavedChange::ModelService {
+                id: id.to_owned(),
+                index,
+                before: Some(before),
+                applied: None,
+            },
+            cx,
+        )?;
+        cx.notify();
+        Ok(None)
+    }
+
+    fn remote_set_settings(
+        &mut self,
+        host: &Host,
+        operation: &str,
+        expected: &str,
+        patch: remote::settings::SettingsPatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Value>, Fault> {
+        patch.validate()?;
+        let before = SettingsBefore(remote::settings::Settings {
+            language: self.store.ui.language.as_str().to_owned(),
+            auto_rename: self.store.ui.auto_rename,
+            default_session_permission: self.store.ui.default_session_permission,
+        });
+        if expected != settings_version(host, &before.0) {
+            return Err(stale());
+        }
+        if !self.remote_writable() {
+            return Err(Fault::unavailable());
+        }
+        if let Some(language) = patch.language {
+            let language = conduit::i18n::Locale::from(language);
+            self.apply_remote_language(language, window, cx);
+        }
+        if let Some(auto_rename) = patch.auto_rename {
+            self.store.ui.auto_rename = auto_rename;
+        }
+        if let Some(permission) = patch.default_session_permission {
+            self.store.ui.default_session_permission = permission;
+            self.pending_permission = permission;
+        }
+        let applied = SettingsBefore(remote::settings::Settings {
+            language: self.store.ui.language.as_str().to_owned(),
+            auto_rename: self.store.ui.auto_rename,
+            default_session_permission: self.store.ui.default_session_permission,
+        });
+        if before == applied {
+            return Err(Fault::conflict(
+                "These preferences already have those values.",
+            ));
+        }
+        self.dirty = true;
+        let receipt = match self.persist_confirmed() {
+            Ok(receipt) => receipt,
+            Err(_) => {
+                self.rollback_remote_change(
+                    SavedChange::Settings { before, applied },
+                    Some(window),
+                    cx,
+                );
+                return Err(Fault::save_failed());
+            }
+        };
+        host.saving(operation, json!({"settings": true}));
+        self.remote.pending.push(PendingSave {
+            host: host.clone(),
+            operation: operation.into(),
+            receipt,
+            change: SavedChange::Settings { before, applied },
+        });
+        cx.notify();
+        Ok(None)
+    }
+
     fn remote_write(
         &mut self,
         host: &Host,
@@ -714,11 +1594,26 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> Result<Option<Value>, Fault> {
         match command {
+            Write::Settings { .. }
+            | Write::SessionDefaults { .. }
+            | Write::CreateProvider(_)
+            | Write::PatchProvider { .. }
+            | Write::DeleteProvider { .. } => {
+                return Err(Fault::unavailable());
+            }
+            Write::Permission {
+                session,
+                version,
+                permission,
+            } => {
+                self.remote_set_permission(host, operation, session, &version, permission, cx)?;
+            }
             Write::Model {
                 session: id,
                 version: expected,
                 channel,
                 model,
+                reasoning_effort,
             } => {
                 let session = self.remote_target(id)?;
                 if expected != model_version(host, session) {
@@ -732,7 +1627,7 @@ impl ConduitApp {
                         .remote
                         .pending
                         .iter()
-                        .any(|pending| pending.change.id() == id)
+                        .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict(
                         "Wait for the current turn and pending messages to finish before changing the model.",
@@ -760,9 +1655,21 @@ impl ConduitApp {
                 }
                 selection.channel = channel;
                 selection.set_model(model);
-                selection.effort = self
-                    .reasoning_capabilities(&selection)
-                    .constrain(selection.effort);
+                let capabilities =
+                    self.remote_reasoning(session, &selection.channel, selection.model.as_deref());
+                if let Some(effort) = reasoning_effort {
+                    if capabilities.constrain(effort) != effort {
+                        return Err(Fault::new(
+                            422,
+                            "unsupported_reasoning",
+                            "Select a reasoning level supported by this model on the desktop.",
+                        ));
+                    }
+                    selection.effort = effort;
+                } else {
+                    // Older clients omit effort and retain the existing behavior.
+                    selection.effort = capabilities.constrain(selection.effort);
+                }
                 selection.apply(self.session_mut(id).ok_or_else(Fault::missing)?);
                 let applied = model_fingerprint(self.session(id).expect("model target checked"));
                 self.session_control.changed(id);
@@ -799,6 +1706,8 @@ impl ConduitApp {
                     SavedChange::Created {
                         id,
                         revision: self.session_control.revision(id),
+                        workspace,
+                        engine,
                     },
                     cx,
                 )?;
@@ -823,7 +1732,7 @@ impl ConduitApp {
                     .remote
                     .pending
                     .iter()
-                    .any(|pending| pending.change.id() == id)
+                    .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict("The desktop is still saving this session."));
                 }
@@ -984,7 +1893,7 @@ impl ConduitApp {
                         .remote
                         .pending
                         .iter()
-                        .any(|pending| pending.change.id() == id)
+                        .any(|pending| pending.change.id() == Some(id))
                 {
                     return Err(Fault::conflict("The desktop is still saving this session."));
                 }
@@ -1059,11 +1968,22 @@ impl ConduitApp {
         let receipt = match self.persist_confirmed() {
             Ok(receipt) => receipt,
             Err(_) => {
-                self.rollback_remote_change(change, cx);
+                self.rollback_remote_change(change, None, cx);
                 return Err(Fault::save_failed());
             }
         };
-        host.saving(operation, json!({"session_id": change.id().to_string()}));
+        let result = match &change {
+            SavedChange::Settings { .. } => json!({"settings": true}),
+            SavedChange::SessionDefaults { engine, .. } => {
+                json!({"defaults": true, "engine": engine_id(*engine)})
+            }
+            SavedChange::ModelService { id, applied, .. } => json!({
+                "provider_id": id,
+                "deleted": applied.is_none()
+            }),
+            _ => json!({"session_id": change.id().expect("session change").to_string()}),
+        };
+        host.saving(operation, result);
         self.remote.pending.push(PendingSave {
             host: host.clone(),
             operation: operation.into(),
@@ -1073,8 +1993,87 @@ impl ConduitApp {
         Ok(())
     }
 
-    fn rollback_remote_change(&mut self, change: SavedChange, cx: &mut Context<Self>) {
+    fn rollback_remote_change(
+        &mut self,
+        change: SavedChange,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         match change {
+            SavedChange::Settings { before, applied } => {
+                if before.0.language != applied.0.language
+                    && self.store.ui.language.as_str() == applied.0.language
+                {
+                    self.store.ui.language = before.0.language.clone().into();
+                    conduit::i18n::set_locale(&self.store.ui.language);
+                    if let Some(window) = window {
+                        self.refresh_remote_language(window, cx);
+                    } else {
+                        cx.refresh_windows();
+                    }
+                }
+                if self.store.ui.auto_rename == applied.0.auto_rename {
+                    self.store.ui.auto_rename = before.0.auto_rename;
+                }
+                if self.store.ui.default_session_permission == applied.0.default_session_permission
+                {
+                    self.store.ui.default_session_permission = before.0.default_session_permission;
+                    self.pending_permission = before.0.default_session_permission;
+                }
+            }
+            SavedChange::SessionDefaults {
+                engine,
+                before,
+                applied,
+            } => {
+                if self.store.session_defaults.get(&engine) == Some(&applied) {
+                    if let Some(before) = before {
+                        self.store.session_defaults.insert(engine, before);
+                    } else {
+                        self.store.session_defaults.remove(&engine);
+                    }
+                }
+            }
+            SavedChange::ModelService {
+                id,
+                index,
+                before,
+                applied,
+            } => {
+                let current_index = self
+                    .store
+                    .providers
+                    .iter()
+                    .position(|provider| provider.id == id);
+                let current = current_index.map(|index| &self.store.providers[index]);
+                if same_model_service(current, applied.as_ref()) {
+                    if let Some(current_index) = current_index {
+                        self.store.providers.remove(current_index);
+                    }
+                    if let Some(before) = before {
+                        self.store
+                            .providers
+                            .insert(index.min(self.store.providers.len()), before);
+                    }
+                    cx.emit(crate::providers::ProviderCatalogChanged);
+                }
+            }
+            SavedChange::Permission {
+                id,
+                before,
+                applied,
+                superseded,
+            } => {
+                // Turns cannot start until this save completes. Preserve any newer
+                // desktop selection rather than reverting the user's later choice.
+                if !superseded
+                    && let Some(session) = self.session_mut(id)
+                    && session.permission == applied
+                {
+                    session.permission = before;
+                    self.session_control.changed(id);
+                }
+            }
             SavedChange::Model {
                 id,
                 before,
@@ -1088,7 +2087,7 @@ impl ConduitApp {
                     self.session_control.changed(id);
                 }
             }
-            SavedChange::Created { id, revision } => {
+            SavedChange::Created { id, revision, .. } => {
                 if let Some((index, row)) = self.session_control.locate(&self.store.workspaces, id)
                     && self.session_control.revision(id) == revision
                     && self.selected_session != Some(id)
@@ -1160,9 +2159,12 @@ impl ConduitApp {
         cx.notify();
     }
 
-    pub(super) fn poll_remote(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn poll_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_remote_desktop(cx);
         self.restore_remote(cx);
         self.poll_remote_tailscale(cx);
+        self.poll_remote_devices(cx);
+        self.poll_remote_pairing(cx);
         self.poll_remote_activity(cx);
         let mut index = 0;
         while index < self.remote.pending.len() {
@@ -1172,9 +2174,33 @@ impl ConduitApp {
             };
             let pending = self.remote.pending.remove(index);
             let reply = match result {
-                Ok(()) => Ok(json!({"session_id": pending.change.id().to_string(), "saved": true})),
+                Ok(()) => {
+                    let mut value = match &pending.change {
+                        SavedChange::Settings { .. } => json!({"settings": true, "saved": true}),
+                        SavedChange::SessionDefaults { engine, .. } => {
+                            json!({"defaults": true, "engine": engine_id(*engine), "saved": true})
+                        }
+                        SavedChange::ModelService { id, applied, .. } => json!({
+                            "provider_id": id,
+                            "deleted": applied.is_none(),
+                            "saved": true
+                        }),
+                        _ => json!({
+                            "session_id": pending.change.id().expect("session change").to_string(),
+                            "saved": true
+                        }),
+                    };
+                    if let SavedChange::Created {
+                        workspace, engine, ..
+                    } = &pending.change
+                    {
+                        value["workspace_id"] = json!(workspace);
+                        value["engine"] = json!(engine);
+                    }
+                    Ok(value)
+                }
                 Err(_) => {
-                    self.rollback_remote_change(pending.change, cx);
+                    self.rollback_remote_change(pending.change, Some(window), cx);
                     Err(Fault::save_failed())
                 }
             };
@@ -1252,14 +2278,12 @@ impl ConduitApp {
                 let mut status = format!(
                     "{} · {}",
                     server.host.origin(),
-                    self.remote_settings_text("all_workspaces")
+                    self.remote_settings_text("device_scope")
                 );
-                if let Some(device) = server.host.device_name() {
-                    status.push_str(&format!(
-                        " · {}{device}",
-                        self.remote_settings_text("paired_device")
-                    ));
-                }
+                status.push_str(&format!(
+                    " · {}",
+                    devices::count_text(server.host.paired_devices().len())
+                ));
                 status
             } else {
                 self.remote_settings_text("off")
@@ -1268,6 +2292,7 @@ impl ConduitApp {
         let setup = self.remote_settings_text("tailscale_setup");
         let stop = self.remote_settings_text("stop");
         let copy = self.remote_settings_text("copy_pair");
+        let manage = self.remote_settings_text("manage_devices");
         let ready = !disabled && self.remote_writable();
         settings::settings_section(self.remote_settings_text("title")).items(vec![
             SettingItem::new(
@@ -1279,8 +2304,10 @@ impl ConduitApp {
                 SettingField::render(move |_, _, _| {
                     let view = view.clone();
                     let second = view.clone();
+                    let manage_view = view.clone();
                     if active {
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 Button::new("remote-pair")
@@ -1288,6 +2315,16 @@ impl ConduitApp {
                                     .label(copy.clone())
                                     .on_click(move |_, _, cx| {
                                         view.update(cx, |app, cx| app.copy_remote_pair(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("remote-manage-devices")
+                                    .small()
+                                    .label(manage.clone())
+                                    .on_click(move |_, window, cx| {
+                                        manage_view.update(cx, |app, cx| {
+                                            app.remote_setup_dialog(window, cx)
+                                        });
                                     }),
                             )
                             .child(
@@ -1328,6 +2365,7 @@ impl ConduitApp {
             }
             Err(error) => error.to_string(),
         });
+        self.poll_remote_pairing(cx);
         cx.notify();
     }
 }
@@ -1492,6 +2530,13 @@ fn stale() -> Fault {
 #[path = "remote/coverage.rs"]
 mod coverage;
 
+#[cfg(all(test, feature = "ui-tests"))]
+mod reasoning_tests;
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "remote/settings_tests.rs"]
+mod settings_tests;
+
 #[cfg(test)]
 mod error_payload_tests {
     use super::remote_error;
@@ -1621,6 +2666,9 @@ mod tests {
                     kind: ApprovalKind::QoderUserInput,
                 });
                 let visible = app.remote_read(&host, Read::Approvals(1), cx).unwrap();
+                let summary = app.remote_read(&host, Read::Session(1), cx).unwrap();
+                assert_eq!(summary["state"], "waiting_input");
+                assert_eq!(summary["pending_request"], serde_json::json!({"ticket":"question-1"}));
                 assert_eq!(visible["items"][0]["id"], "question-1");
                 assert_eq!(visible["items"][0]["questions"][0]["options"].as_array().unwrap().len(), 2);
                 let invalid = app.remote_write(
@@ -1652,6 +2700,7 @@ mod tests {
                     cx,
                 ).unwrap();
                 assert!(app.session_control.runs[&1].approvals.is_submitted("question-1"));
+                assert!(app.remote_read(&host, Read::Session(1), cx).unwrap()["pending_request"].is_null());
                 assert!(!app.session_control.runs[&1].runtime.is_cancelled());
                 let (answered_ticket, answers) = take_answer().unwrap();
                 assert_eq!(answered_ticket, "question-1");
@@ -1800,7 +2849,7 @@ mod tests {
             assert!(button.top() >= rail.top() && button.bottom() <= rail.bottom());
         }
         click(cx, "navigation-remote");
-        assert!(cx.debug_bounds("remote-workspace-tag").is_some());
+        assert!(cx.debug_bounds("remote-scope-all").is_some());
         assert!(cx.debug_bounds("remote-auto-enable").is_some());
         assert!(cx.debug_bounds("remote-instance").is_some());
         tailscale_events
@@ -1844,7 +2893,7 @@ mod tests {
         click(cx, "remote-enable");
         assert!(cx.debug_bounds("remote-stop").is_some());
         assert!(cx.debug_bounds("remote-help").is_some());
-        let tag = cx.debug_bounds("remote-workspace-tag").unwrap();
+        let tag = cx.debug_bounds("remote-scope-all").unwrap();
         let address = cx.debug_bounds("remote-address").unwrap();
         assert!(tag.bottom() <= address.top());
         cx.update(|window, cx| {
@@ -1880,7 +2929,7 @@ mod tests {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore");
         let (host, _requests) = Host::start("", None).unwrap();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let (saved, snapshots) = std::sync::mpsc::channel();
                 app.persistence = crate::persistence::Persistence::with_writer(move |store| {
@@ -1921,7 +2970,7 @@ mod tests {
                     )
                     .unwrap();
                     app.persistence.flush();
-                    app.poll_remote(cx);
+                    app.poll_remote(window, cx);
                     let restored = app.store.ui.auto_archive.restored_at.get(&1).copied();
                     assert_eq!(snapshots.recv().unwrap(), restored);
                     assert_eq!(app.session(1).unwrap().archived, archived);
@@ -1952,7 +3001,7 @@ mod tests {
         let _locale = crate::test_support::chinese();
         let (app, cx, _) = fixture(cx, "web-control-restore-failed");
         let (host, _requests) = Host::start("", None).unwrap();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.persistence =
                     crate::persistence::Persistence::with_writer(|_| Err("disk full".into()));
@@ -1997,7 +3046,7 @@ mod tests {
                         later_grace.or(grace)
                     };
                     app.persistence.flush();
-                    app.poll_remote(cx);
+                    app.poll_remote(window, cx);
                     assert!(app.remote.pending.is_empty());
                     assert_eq!(
                         app.session(1).unwrap().archived,
@@ -2069,7 +3118,7 @@ mod tests {
                 )
                 .unwrap();
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 let session = app.session(1).unwrap();
                 assert!(session.archived && session.pinned);
                 assert_eq!(session.title, "Phone edit");

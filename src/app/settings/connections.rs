@@ -7,11 +7,10 @@ pub(in crate::app) struct ConnectionsUi {
     pub models_expanded: bool,
     pub sources_expanded: bool,
     pub path_help: bool,
+    pub advanced: bool,
     pub syncing: bool,
     pub saving: bool,
-    pub(super) engine_detail_open: bool,
     pub(super) engine_scroll: ScrollHandle,
-    pub(super) engine_detail_scroll: ScrollHandle,
     pub model_search: Entity<InputState>,
     pub model_limit: usize,
     pub(super) service_selection: Option<(Provider, ModelChannel)>,
@@ -29,11 +28,10 @@ impl ConnectionsUi {
             models_expanded: false,
             sources_expanded: false,
             path_help: false,
+            advanced: false,
             syncing: false,
             saving: false,
-            engine_detail_open: false,
             engine_scroll: ScrollHandle::new(),
-            engine_detail_scroll: ScrollHandle::new(),
             model_search,
             model_limit: 50,
             service_selection: None,
@@ -58,23 +56,6 @@ impl ConduitApp {
         let scale = self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
         let narrow = available_width < 540. * scale;
         let mut actions = h_flex().gap_2().flex_wrap();
-        if self.settings_ui.group.is_some() {
-            let full = view.clone();
-            actions = actions.child(
-                Button::new("connections-show-full-page")
-                    .debug_selector(|| "settings-show-full-page".into())
-                    .settings_control()
-                    .ghost()
-                    .label(conduit::i18n::text_static(
-                        "settings.connections.view_full_page",
-                    ))
-                    .on_click(move |_, window, cx| {
-                        full.update(cx, |app, cx| {
-                            app.select_settings_page(app.settings_ui.page, window, cx)
-                        })
-                    }),
-            );
-        }
         if services {
             let refresh = view.clone();
             actions = actions.child(
@@ -136,7 +117,37 @@ impl ConduitApp {
             return self.model_services_page(available_width, actions.into_any_element(), view);
         }
         if !services && self.settings_ui.group.is_none() {
-            return self.settings_engines_content(available_width, disabled, view);
+            return self.settings_connection_overview(available_width, disabled, view);
+        }
+        if !services && matches!(self.settings_ui.group, Some(1 | 2)) {
+            let group = if self.settings_ui.group == Some(1) {
+                self.settings_new_session_defaults_group(disabled, view.clone())
+            } else {
+                let detail_view = view.clone();
+                settings_section(conduit::i18n::text_static(
+                    "settings.connections.engine_maintenance",
+                ))
+                .item(SettingItem::render(move |_, _, cx| {
+                    detail_view.read(cx).settings_provider_detail(
+                        engine,
+                        disabled,
+                        detail_view.clone(),
+                    )
+                }))
+            };
+            let page = settings_page("", FullIconName::Settings).group(group);
+            return SettingsContent::new(settings_controls(
+                "cli-subpage",
+                page.into_page(None, view.clone()),
+            ))
+            .with_toolbar(management_toolbar(
+                available_width,
+                engine,
+                false,
+                None,
+                None,
+                view,
+            ));
         }
         let mut groups = vec![];
         if services {
@@ -149,47 +160,6 @@ impl ConduitApp {
             }
         } else {
             groups.push(self.settings_provider_group(engine, disabled, view.clone()));
-            let links = view.clone();
-            groups.push(SettingGroup::new().variant(GroupBoxVariant::Normal).item(
-                SettingItem::render(move |_, _, _| {
-                    let skills = links.clone();
-                    let mcp = links.clone();
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            Button::new("settings-view-extensions")
-                                .settings_control()
-                                .ghost()
-                                .icon(FullIconName::Blocks)
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.manage_skills",
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    skills.update(cx, |app, cx| {
-                                        app.select_settings_engine(engine, window, cx);
-                                        app.select_settings_page(4, window, cx);
-                                    })
-                                }),
-                        )
-                        .child(
-                            Button::new("settings-view-mcp")
-                                .settings_control()
-                                .ghost()
-                                .icon(FullIconName::Server)
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.manage_mcp",
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    mcp.update(cx, |app, cx| {
-                                        app.select_settings_engine(engine, window, cx);
-                                        app.select_settings_page(9, window, cx);
-                                    })
-                                }),
-                        )
-                }),
-            ));
         }
         let page = SettingPage {
             page: gpui_kit::component::setting::SettingPage::new("")
@@ -210,203 +180,225 @@ impl ConduitApp {
             engine,
             false,
             None,
-            (services || self.settings_ui.group.is_some()).then(|| actions.into_any_element()),
+            services.then(|| actions.into_any_element()),
             view,
         ))
     }
 
-    fn settings_engines_content(
+    /// A short form keeps labels beside their task, with maintenance out of the way.
+    fn settings_connection_overview(
         &self,
         available_width: f32,
         disabled: bool,
         view: Entity<Self>,
     ) -> SettingsContent {
         let engine = self.connection_settings.engine;
-        let scale = self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
-        let split = available_width - settings_content_inset() * 2. >= 720. * scale;
-        let detail_only = !split && self.connection_settings.engine_detail_open;
-        let mut list = v_flex()
-            .id("settings-engine-list")
-            .debug_selector(|| "settings-engine-list".into())
+        let status_view = view.clone();
+        let status = SettingItem::render(move |_, _, cx| {
+            status_view
+                .read(cx)
+                .settings_cli_status(disabled, status_view.clone())
+        });
+        let actions_view = view.clone();
+        let actions = SettingItem::render(move |_, _, cx| {
+            actions_view
+                .read(cx)
+                .settings_connection_actions(disabled, actions_view.clone())
+        });
+        let saving = self.connection_settings.saving;
+        let page = settings_page("", FullIconName::Settings)
+            .group(
+                SettingGroup::new()
+                    .variant(GroupBoxVariant::Normal)
+                    .content_style(&settings_group_style().p_3().gap_0())
+                    .item(status),
+            )
+            .group(
+                self.settings_new_session_defaults_group(disabled, view.clone())
+                    .title(conduit::i18n::text_static(
+                        "settings.connections.conversation_setup",
+                    ))
+                    .item(actions)
+                    .footer(move |_, _| {
+                        settings_description(conduit::i18n::text_static(if saving {
+                            "settings.connections.saving_defaults"
+                        } else {
+                            "settings.services.new_sessions_only"
+                        }))
+                    }),
+            );
+        SettingsContent::new(div().size_full().child(settings_controls(
+            "connection-overview",
+            page.into_page(None, view.clone()),
+        )))
+        .with_toolbar(management_toolbar(
+            available_width,
+            engine,
+            false,
+            None,
+            None,
+            view,
+        ))
+    }
+
+    fn settings_cli_status(&self, disabled: bool, view: Entity<Self>) -> Div {
+        let engine = self.connection_settings.engine;
+        let available = cli::resolve(engine, &self.store.cli).is_ok();
+        let enabled = self.store.cli.enabled(engine);
+        let disabled = disabled || self.cli_installing();
+        let toggle = view.clone();
+        let choose = view;
+        v_flex()
             .w_full()
             .min_w_0()
-            .refine_style(&settings_group_style().p_0().border_0());
-        for (index, candidate) in Provider::ALL.into_iter().enumerate() {
-            let select = view.clone();
-            let enabled = self.store.cli.enabled(candidate);
-            list = list.child(
-                Button::new(("management-engine", index))
-                    .debug_selector(move || format!("settings-engine-{index}"))
-                    .accessibility_label(candidate.label())
-                    .tooltip(candidate.label())
-                    .ghost()
-                    .selected(candidate == engine)
-                    .w_full()
-                    .min_w_0()
-                    .h_auto()
-                    .px_2()
-                    .py_2()
-                    .rounded(px(4.))
-                    .border_b_1()
-                    .border_color(settings_group_border())
-                    .when(candidate == engine, |row| {
-                        row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
-                    })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .child(provider_icon(candidate))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_medium()
-                                            .text_size(ui_text_size(14.))
-                                            .child(candidate.label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(ui_text_size(12.))
-                                            .text_color(rgb(palette().muted))
-                                            .child(conduit::i18n::text_static(if enabled {
-                                                "settings.plugins.enabled"
-                                            } else {
-                                                "settings.plugins.disabled"
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .on_click(move |_, window, cx| {
-                        select.update(cx, |app, cx| {
-                            if app.connection_settings.engine != candidate {
-                                app.connection_settings
-                                    .engine_detail_scroll
-                                    .set_offset(point(px(0.), px(0.)));
-                            }
-                            app.select_settings_engine(candidate, window, cx);
-                            app.connection_settings.engine_detail_open = true;
-                            cx.notify();
-                        })
-                    }),
-            );
-        }
-        let back = view.clone();
-        let skills = view.clone();
-        let mcp = view.clone();
-        let body = settings_scroll_area("settings-engines-scroll")
-            .text_size(ui_text_size(14.))
-            .track_scroll(if detail_only {
-                &self.connection_settings.engine_detail_scroll
-            } else {
-                &self.connection_settings.engine_scroll
-            })
+            .gap_3()
             .child(
                 h_flex()
-                    .debug_selector(|| "engine-workbench".into())
                     .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap_4()
-                    .when(!detail_only, |row| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .flex_shrink_0()
-                                .when(split, |column| {
-                                    column
-                                        .w(ui_text_size(248.))
-                                        .pr_3()
-                                        .border_r_1()
-                                        .border_color(settings_group_border())
-                                })
-                                .when(!split, |column| column.w_full().max_w(ui_text_size(440.)))
-                                .child(list),
-                        )
-                    })
-                    .when(split || detail_only, |row| {
-                        row.child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .max_w(ui_text_size(680.))
-                                .gap_3()
-                                .when(detail_only, |detail| {
-                                    detail.child(
-                                        h_flex().child(
-                                            Button::new("engine-detail-back")
-                                                .debug_selector(|| "engine-detail-back".into())
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::ArrowLeft)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.cli.back_to_list",
-                                                ))
-                                                .on_click(move |_, _, cx| {
-                                                    back.update(cx, |app, cx| {
-                                                        app.connection_settings
-                                                            .engine_detail_open = false;
-                                                        cx.notify();
-                                                    })
-                                                }),
-                                        ),
-                                    )
-                                })
-                                .child(self.settings_provider_detail(
-                                    engine,
-                                    disabled,
-                                    view.clone(),
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(16.))
+                                    .font_semibold()
+                                    .child(engine.label()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "connection-cli-status".into())
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(conduit::i18n::text_static(if !enabled {
+                                        "settings.connections.disabled_status"
+                                    } else if available {
+                                        "settings.connections.ready"
+                                    } else {
+                                        "settings.connections.setup_needed"
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || {
+                                format!("connection-enabled-{}", engine as usize)
+                            })
+                            .child(
+                                gpui_kit::component::switch::Switch::new((
+                                    "connection-enabled",
+                                    engine as usize,
                                 ))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .flex_wrap()
-                                        .pt_2()
-                                        .border_t_1()
-                                        .border_color(settings_group_border())
-                                        .child(
-                                            Button::new("settings-view-extensions")
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::Blocks)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.connections.manage_skills",
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    skills.update(cx, |app, cx| {
-                                                        app.select_settings_engine(
-                                                            engine, window, cx,
-                                                        );
-                                                        app.select_settings_page(4, window, cx);
-                                                    })
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new("settings-view-mcp")
-                                                .settings_control()
-                                                .ghost()
-                                                .icon(FullIconName::Server)
-                                                .label(conduit::i18n::text_static(
-                                                    "settings.connections.manage_mcp",
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    mcp.update(cx, |app, cx| {
-                                                        app.select_settings_engine(
-                                                            engine, window, cx,
-                                                        );
-                                                        app.select_settings_page(9, window, cx);
-                                                    })
-                                                }),
-                                        ),
+                                .small()
+                                .checked(enabled)
+                                .label(conduit::i18n::text_static(
+                                    "settings.connections.enable_cli",
+                                ))
+                                .disabled(disabled)
+                                .on_click(
+                                    move |enabled, _, cx| {
+                                        toggle.update(cx, |app, cx| {
+                                            app.set_engine_enabled(engine, *enabled, cx)
+                                        })
+                                    },
                                 ),
+                            ),
+                    ),
+            )
+            .when(!available, |body| {
+                body.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("connection-setup")
+                                .settings_control()
+                                .primary()
+                                .label(conduit::i18n::text_static(
+                                    "settings.connections.install_guide",
+                                ))
+                                .on_click(move |_, _, cx| cx.open_url(engine.descriptor().guide)),
                         )
-                    }),
-            );
-        SettingsContent::new(body)
+                        .child(
+                            Button::new("connection-choose-cli")
+                                .debug_selector(|| "connection-choose-cli".into())
+                                .settings_control()
+                                .outline()
+                                .disabled(disabled)
+                                .label(conduit::i18n::text_static(
+                                    "settings.connections.choose_cli",
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    choose.update(cx, |app, cx| app.choose_cli(engine, window, cx))
+                                }),
+                        ),
+                )
+            })
+    }
+
+    fn settings_connection_actions(&self, disabled: bool, view: Entity<Self>) -> Div {
+        let engine = self.connection_settings.engine;
+        let channel = super::defaults::default_channel_for_display(
+            engine,
+            &self.default_selection(engine).channel,
+            &self.store.providers,
+        );
+        let provider_id = match channel {
+            ModelChannel::Provider(id) => Some(id),
+            _ => None,
+        };
+        let add = view.clone();
+        let edit = view.clone();
+        h_flex()
+            .w_full()
+            .gap_2()
+            .flex_wrap()
+            .when(engine.descriptor().capabilities.model_services, |actions| {
+                actions.child(
+                    Button::new("connection-add-service")
+                        .debug_selector(|| "settings-add-service".into())
+                        .settings_control()
+                        .outline()
+                        .icon(FullIconName::Plus)
+                        .label(conduit::i18n::text_static(
+                            "settings.connections.add_connection",
+                        ))
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            add.update(cx, |app, cx| app.open_provider_editor(None, window, cx))
+                        }),
+                )
+            })
+            .when_some(provider_id, |actions, id| {
+                actions.child(
+                    Button::new("connection-edit-service")
+                        .debug_selector(|| "connection-edit-service".into())
+                        .settings_control()
+                        .ghost()
+                        .label(conduit::i18n::text_static(
+                            "settings.connections.edit_connection",
+                        ))
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            edit.update(cx, |app, cx| {
+                                if app.connection_settings.engine != engine {
+                                    return;
+                                }
+                                if let Some(provider) = app
+                                    .store
+                                    .providers
+                                    .iter()
+                                    .find(|p| p.id == id && p.engine == engine)
+                                    .cloned()
+                                {
+                                    app.open_provider_editor(Some(provider), window, cx);
+                                }
+                            })
+                        }),
+                )
+            })
     }
 }

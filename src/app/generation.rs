@@ -1,6 +1,6 @@
 //! Independent engine/provider/model routes for background text generation.
 
-use super::settings::settings_dropdown;
+use super::settings::settings_choice;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -245,12 +245,12 @@ impl ConduitApp {
                     }),
             );
         }
-        let trigger = settings_dropdown(SharedString::from(format!("{scope}-trigger")))
+        settings_choice(SharedString::from(format!("{scope}-trigger")))
             .w(ui_text_size(192.))
             .tooltip(label.clone())
             .label(label)
             .disabled(disabled)
-            .when(!disabled, |b| b.cursor_pointer())
+            .menu_width(px(280.))
             .accessibility_label(match kind {
                 GenerationKind::Naming => {
                     conduit::i18n::text_static("generation.select_naming_provider")
@@ -258,44 +258,24 @@ impl ConduitApp {
                 GenerationKind::Git => {
                     conduit::i18n::text_static("generation.select_generation_provider")
                 }
-            });
-        Popover::new(SharedString::from(format!("{scope}-popover")))
-            .anchor(Anchor::BottomRight)
-            .offset(px(6.))
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                let mut list = v_flex()
-                    .id(SharedString::from(format!("{scope}-list")))
-                    .w(px(280.))
-                    .gap_1()
-                    .max_h(px(320.))
-                    .overflow_y_scroll();
-                for (index, (option, option_model, label)) in options.iter().enumerate() {
+            })
+            .choices(move |mut list, _, _| {
+                for (option, option_model, label) in options {
                     let selected = if let Some(option_native) = option_model
                         .as_deref()
                         .and_then(|id| id.split_once('/').map(|(p, _)| p))
                     {
                         !follow_session && native.as_deref() == Some(option_native)
                     } else {
-                        channel_override == *option
+                        channel_override == option
                             && (native.is_none() || (option.is_none() && follow_session))
                     };
                     let view = view.clone();
-                    let popover = popover.clone();
-                    let option = option.clone();
-                    let option_model = option_model.clone();
-                    list = list.child(
-                        Button::new((scope, index))
-                            .ghost()
-                            .h(px(32.))
-                            .w_full()
-                            .px_2()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .accessibility_label(format!("Provider {label}"))
-                            .when(selected, |b| b.bg(rgb(palette().surface_hover)))
-                            .on_click(move |_, window, cx| {
+                    list = list.item(
+                        ChoiceItem::new(label)
+                            .value(format!("{option:?}:{option_model:?}"))
+                            .checked(selected)
+                            .on_select(move |_, cx| {
                                 view.update(cx, |this, cx| {
                                     if !this.writable || this.closing {
                                         return;
@@ -309,26 +289,7 @@ impl ConduitApp {
                                     this.persist();
                                     cx.notify();
                                 });
-                                if let Some(popover) = popover.clone().upgrade() {
-                                    popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                }
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(ui_text_size(12.))
-                                            .child(label.clone()),
-                                    )
-                                    .when(selected, |r| {
-                                        r.child(Icon::new(IconName::Check).small())
-                                    }),
-                            ),
+                            }),
                     );
                 }
                 list

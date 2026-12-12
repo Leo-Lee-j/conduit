@@ -13,6 +13,9 @@ impl DesignState {
     /// Attach a fresh conversation or restore one of this project's previous ones.
     pub fn activate_conversation(&mut self, project_id: u64, session: u64) -> DesignResult<()> {
         valid_session(Some(session))?;
+        self.project(project_id)
+            .ok_or("Design project not found.")?
+            .ensure_supported()?;
         if self.projects.iter().any(|p| {
             (p.id != project_id && p.owns_conversation(session))
                 || p.binding_for_session(session).is_some()
@@ -37,17 +40,29 @@ impl DesignState {
         self.projects.iter_mut().find(|project| project.id == id)
     }
 
+    #[cfg(test)]
     pub fn create_project(
         &mut self,
         task: &crate::workflow::WorkItem,
         design_session: Option<u64>,
     ) -> DesignResult<u64> {
+        self.create_project_with_type(task, design_session, ProjectType::default())
+    }
+
+    pub(crate) fn create_project_with_type(
+        &mut self,
+        task: &crate::workflow::WorkItem,
+        design_session: Option<u64>,
+        project_type: ProjectType,
+    ) -> DesignResult<u64> {
+        project_type.handler()?;
         capture::validate_task(task)?;
         self.upsert_project(DesignProject {
             task_id: task.id,
             workspace: task.workspace.clone(),
             title: task.title.clone(),
             design_session,
+            project_type,
             ..Default::default()
         })
     }
@@ -58,6 +73,7 @@ impl DesignState {
         project.title = project.title.trim().to_owned();
         validate_project(&project, project.id == 0)?;
         if project.id == 0 {
+            project.ensure_supported()?;
             if project.design_session.is_some_and(|id| {
                 self.projects
                     .iter()
@@ -98,6 +114,9 @@ impl DesignState {
             if previous.task_id != project.task_id || previous.workspace != project.workspace {
                 return Err("A design project's task and workspace cannot be reassigned.".into());
             }
+            if previous.project_type != project.project_type {
+                return Err("A design project's type cannot be reassigned.".into());
+            }
             if previous.design_session != project.design_session
                 || previous.design_session_history != project.design_session_history
                 || previous.revisions != project.revisions
@@ -114,7 +133,9 @@ impl DesignState {
     }
 
     pub fn select_project(&mut self, id: u64) -> DesignResult<()> {
-        self.project(id).ok_or("Design project not found.")?;
+        self.project(id)
+            .ok_or("Design project not found.")?
+            .ensure_supported()?;
         self.selected_project = Some(id);
         Ok(())
     }
@@ -130,6 +151,10 @@ impl DesignState {
         if project.task_id != revision.task_id || project.workspace != revision.workspace {
             return Err("Revision task/workspace does not match the design project.".into());
         }
+        project.ensure_supported()?;
+        if revision.project_type()? != &project.project_type {
+            return Err("Design revision type does not match the project.".into());
+        }
         if project.revisions.iter().any(|r| r.id == revision.id) {
             return Err("A revision ID cannot be reused or overwritten.".into());
         }
@@ -143,6 +168,7 @@ impl DesignState {
         let project = self
             .project_mut(project_id)
             .ok_or("Design project not found.")?;
+        project.ensure_supported()?;
         project
             .revision(revision_id)
             .ok_or("Design revision not found.")?;
@@ -170,6 +196,7 @@ impl DesignState {
         if project.owns_conversation(coding_session) {
             return Err("Design and implementation must use separate sessions.".into());
         }
+        project.ensure_supported()?;
         project
             .revision(revision_id)
             .ok_or("Design revision not found.")?;
@@ -228,6 +255,20 @@ impl DesignState {
 }
 
 impl DesignProject {
+    /// Unsupported projects remain serializable and visible in the picker, but
+    /// cannot execute, preview, migrate, capture or adopt a differently typed baseline.
+    pub(crate) fn ensure_supported(&self) -> DesignResult<()> {
+        self.project_type.handler()?;
+        for revision in &self.revisions {
+            let project_type = revision.project_type()?;
+            project_type.handler()?;
+            if project_type != &self.project_type {
+                return Err("Design revision type does not match the project.".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn conversations(&self) -> impl Iterator<Item = u64> + '_ {
         self.design_session
             .into_iter()
@@ -301,6 +342,13 @@ fn validate_project(project: &DesignProject, creating: bool) -> DesignResult<()>
     let mut ids = HashSet::new();
     for revision in &project.revisions {
         capture::validate_revision(revision)?;
+        let revision_type = revision.project_type()?;
+        if project.project_type.handler().is_ok()
+            && revision_type.handler().is_ok()
+            && revision_type != &project.project_type
+        {
+            return Err("Design revision type does not match the project.".into());
+        }
         if revision.task_id != project.task_id
             || revision.workspace != project.workspace
             || !ids.insert(&revision.id)

@@ -37,6 +37,7 @@ fn setup<'a>(
                 vec![Criterion {
                     text: "Show total".into(),
                     done: false,
+                    ..Default::default()
                 }],
                 window,
                 cx,

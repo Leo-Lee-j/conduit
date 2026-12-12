@@ -76,6 +76,24 @@ impl PermissionLevel {
 
     pub fn description_for(self, provider: Provider) -> &'static str {
         match (provider, self) {
+            (Provider::Codex, Self::ReadOnly) => {
+                conduit::i18n::text_static("domain.codex_read_only_description")
+            }
+            (Provider::Claude, Self::ReadOnly) => {
+                conduit::i18n::text_static("domain.claude_read_only_description")
+            }
+            (Provider::OpenCode, Self::ReadOnly) => {
+                conduit::i18n::text_static("domain.opencode_read_only_description")
+            }
+            (Provider::Qoder, Self::ReadOnly) => {
+                conduit::i18n::text_static("qoder.permission_read_only")
+            }
+            (Provider::Qoder, Self::WorkspaceWrite) => {
+                conduit::i18n::text_static("qoder.permission_ask")
+            }
+            (Provider::Qoder, Self::FullAccess) => {
+                conduit::i18n::text_static("qoder.permission_full_access")
+            }
             (Provider::Gemini, Self::ReadOnly) => {
                 conduit::i18n::text_static("gemini.permission_read_only")
             }
@@ -292,6 +310,11 @@ impl Usage {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::review::execution::observation::Ledger::is_empty"
+    )]
+    pub command_observations: crate::review::execution::observation::Ledger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_list: Option<crate::task_list::Snapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

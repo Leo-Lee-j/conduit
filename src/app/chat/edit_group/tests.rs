@@ -167,3 +167,69 @@ fn group_status_keeps_failures_and_running_edits_visible() {
     items[1].status = "running".into();
     assert_eq!(status(&items), items[1].status);
 }
+
+#[gpui_kit::test]
+fn python_writes_have_chat_file_targets_without_a_synthetic_diff(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "python-write-chat");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.txt"), "current contents\n").unwrap();
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = false;
+            app.session_mut(1).unwrap().messages = vec![serde_json::from_value(serde_json::json!({
+                "key":"python-write", "kind":"Tool", "text":"exec_command", "status":"completed",
+                "input":serde_json::json!({"cmd":"@'\nfrom pathlib import Path\np = Path('src/a.txt')\nwith p.open('w') as f:\n    f.write('after')\n'@ | python -"}).to_string(),
+                "detail":serde_json::json!({"exitCode":0}).to_string()
+            })).unwrap()];
+            app.sync_chat_rows();
+            cx.notify();
+        });
+    });
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("edit-preview-1-0-0").is_some());
+    click(cx, "tool-title-1-0");
+    assert!(
+        cx.debug_bounds("command-write-targets-1-python-write")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("turn-diff-preview").is_none());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let item = app.session(1).unwrap().messages[0].clone();
+            let value = app.tool_analysis.get(&item, cx).unwrap();
+            assert!(value.files.is_empty());
+            assert_eq!(value.writes.as_ref().unwrap().paths, ["src/a.txt"]);
+        });
+    });
+    click(cx, "command-write-1-python-write-0-src/a.txt");
+    cx.update(|_, cx| {
+        assert!(app.read(cx).pane_file(Pane::Reference).is_some());
+        app.update(cx, |app, cx| {
+            let mut next = app.session(1).unwrap().messages[0].clone();
+            next.key = "python-write-next".into();
+            app.session_mut(1).unwrap().messages.push(next);
+            app.sync_chat_rows();
+            cx.notify();
+        });
+    });
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("edit-group-toggle-1-0").is_some());
+    assert!(cx.debug_bounds("edit-group-preview-1-0-0").is_some());
+    if cx.debug_bounds("edit-group-body-1-0").is_none() {
+        toggle(cx);
+    }
+    assert!(
+        cx.debug_bounds("command-write-targets-1-python-write")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("command-write-targets-1-python-write-next")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("turn-diff-preview").is_none());
+}

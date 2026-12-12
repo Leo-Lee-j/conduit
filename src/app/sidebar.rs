@@ -345,6 +345,28 @@ impl ConduitApp {
         self.focus_sidebar(window, cx);
     }
 
+    fn select_sidebar_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.store.workspaces.get(index) else {
+            return;
+        };
+        // Tree selection is independent of the active conversation and its composer.
+        self.sidebar.keyboard_row = self
+            .sidebar
+            .rows
+            .iter()
+            .find(
+                |row| matches!(row, cache::Row::Workspace { path, .. } if *path == workspace.path),
+            )
+            .cloned();
+        self.refresh_sidebar();
+        self.focus_sidebar(window, cx);
+    }
+
     fn activate_sidebar_workspace(
         &mut self,
         index: usize,
@@ -369,7 +391,7 @@ impl ConduitApp {
         }
     }
 
-    fn focus_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = &self.sidebar.focus {
             focus.focus(window, cx);
         }
@@ -543,29 +565,32 @@ impl ConduitApp {
         .gap_0();
         // Mirrors the conversation toolbar height so the two bottom bars read
         // as one strip.
-        sidebar = sidebar
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(list)
-                    .child(self.sticky_workspace_header(cx)),
-            )
-            .child(
-                StatusBar::new()
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .py_0()
-                    .bg(chrome_background(palette().sidebar_bg))
-                    .px_2()
-                    .gap_1()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(rgb(palette().border)),
-            );
+        sidebar = sidebar.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(list)
+                .child(self.sticky_workspace_header(cx)),
+        );
+        #[cfg(feature = "remote")]
+        {
+            sidebar = sidebar.child(self.remote_hosts_sidebar(cx));
+        }
+        sidebar = sidebar.child(
+            StatusBar::new()
+                .h(px(STATUS_BAR_HEIGHT))
+                .min_w_0()
+                .flex_shrink_0()
+                .py_0()
+                .bg(chrome_background(palette().sidebar_bg))
+                .px_2()
+                .gap_1()
+                .items_center()
+                .border_t_1()
+                .border_color(rgb(palette().border)),
+        );
         sidebar
             .when_some(self.sidebar.menu.clone(), |sidebar, menu| {
                 sidebar.child(deferred(div().absolute().top(px(36.)).left_2().child(menu)))
@@ -679,19 +704,10 @@ impl ConduitApp {
                             .workspace_colors
                             .get(&self.store.workspaces[index].path)
                             .copied();
-                        let active_background = workspace_tint(workspace_color, 0.28)
-                            .unwrap_or_else(|| {
-                                rgb(if palette().restrained_projects {
-                                    palette().highlight_bg
-                                } else {
-                                    palette().surface_hover
-                                })
-                            });
-                        let hover_background = if active {
-                            workspace_tint(workspace_color, 0.36)
-                                .unwrap_or_else(|| rgb(palette().surface_hover))
+                        let row_palette = if active {
+                            theme::sidebar_session_selected_palette(workspace_color)
                         } else {
-                            rgb(palette().surface_hover)
+                            palette()
                         };
                         h_flex()
                             .id(("session", id))
@@ -710,19 +726,23 @@ impl ConduitApp {
                             .items_center()
                             .rounded(px(8.))
                             .text_size(ui_text_size(13.))
-                            .text_color(rgb(if archived {
-                                palette().faint
-                            } else if active {
-                                palette().text
+                            .text_color(rgb(if active {
+                                row_palette.text
+                            } else if archived {
+                                row_palette.faint
                             } else {
                                 theme::sidebar_session_text_color()
                             }))
-                            .when(active, |row| row.bg(fading_background(active_background)))
+                            .when(active, |row| row.bg(rgb(row_palette.highlight_bg)))
                             .cursor_pointer()
                             .hover(move |style| {
-                                style
-                                    .bg(fading_background(hover_background))
-                                    .text_color(rgb(palette().text))
+                                if active {
+                                    style.bg(rgb(row_palette.highlight_bg))
+                                } else {
+                                    style
+                                        .bg(fading_background(rgb(row_palette.surface_hover)))
+                                        .text_color(rgb(row_palette.text))
+                                }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.switch_sidebar_session(id, window, cx)
@@ -759,6 +779,7 @@ impl ConduitApp {
                                             .min_w_0()
                                             .truncate()
                                             .line_height(px(16.))
+                                            .when(active, |title| title.font_weight(FontWeight::SEMIBOLD))
                                             .child(if session.title.is_empty() {
                                                 conduit::i18n::text_static("files.new_session").to_string()
                                             } else {
@@ -766,20 +787,20 @@ impl ConduitApp {
                                             }),
                                     )
                                     .when(self.session_control.namings.contains_key(&id), |row| {
-                                        row.child(Spinner::new().small().color(rgb(palette().muted).into()))
+                                        row.child(Spinner::new().small().color(rgb(row_palette.muted).into()))
                                     })
                                     .when(pinned, |row| {
                                         row.child(
                                             Icon::new(FullIconName::Pin)
                                                 .size(px(12.))
-                                                .text_color(rgb(palette().faint)),
+                                                .text_color(rgb(row_palette.faint)),
                                         )
                                     })
                                     .when(archived, |row| {
                                         row.child(
                                             div()
                                                 .text_size(ui_text_size(12.))
-                                                .text_color(rgb(palette().faint))
+                                                .text_color(rgb(row_palette.faint))
                                                 .child(conduit::i18n::text_static("search.archived")),
                                         )
                                     })
@@ -794,7 +815,7 @@ impl ConduitApp {
                                                 .whitespace_nowrap()
                                                 .line_height(px(16.))
                                                 .text_size(ui_text_size(12.))
-                                                .text_color(rgb(palette().faint))
+                                                .text_color(rgb(row_palette.faint))
                                                 .child(age),
                                         )
                                     }),
@@ -1379,7 +1400,10 @@ impl ConduitApp {
         let workspace = &self.store.workspaces[index];
         let app_entity = cx.entity();
         let can_edit = self.writable && !self.closing;
-        let workspace_selected = self.selected_workspace == Some(index);
+        let workspace_selected = match self.sidebar.keyboard_row.as_ref() {
+            Some(cache::Row::Workspace { path, .. }) => *path == workspace.path,
+            _ => self.selected_workspace == Some(index),
+        };
         let nested = self.sidebar.projects.parent(&workspace.path).is_some();
         let collapsed = self.workspace_collapsed(&workspace.path);
         let importing = self.history_loading.contains(&workspace.path);
@@ -1497,8 +1521,14 @@ impl ConduitApp {
                     },
                 ))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.activate_sidebar_workspace(index, last, window, cx)))
-            .child(self.sidebar_workspace_icon(index, collapsed, can_edit, cx))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.activate_sidebar_workspace(index, last, window, cx);
+                } else if event.click_count() <= 1 {
+                    this.select_sidebar_workspace(index, window, cx);
+                }
+            }))
+            .child(self.sidebar_workspace_icon(index, last, collapsed, can_edit, cx))
             .child(div().debug_selector(move || format!("workspace-name-{index}")).flex_1().min_w_0().font_semibold().truncate().child(workspace.name()))
             .when(pinned, |row| {
                 row.child(
@@ -1628,6 +1658,7 @@ impl ConduitApp {
     fn sidebar_workspace_icon(
         &self,
         index: usize,
+        session: Option<u64>,
         collapsed: bool,
         can_edit: bool,
         cx: &mut Context<Self>,
@@ -1669,9 +1700,13 @@ impl ConduitApp {
                 } else {
                     conduit::i18n::text_static("sidebar.collapse_workspace")
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_sidebar_workspace(&path, window, cx);
+                    if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_)) {
+                        this.activate_sidebar_workspace(index, session, window, cx);
+                    } else if event.click_count() <= 1 {
+                        this.select_sidebar_workspace(index, window, cx);
+                    }
                 }))
                 .into_any_element();
         }

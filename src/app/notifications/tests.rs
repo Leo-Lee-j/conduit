@@ -396,6 +396,26 @@ fn empty_session_cleanup_records_one_notification_per_nonempty_cleanup(cx: &mut 
                 workspace.sessions[0].created_at = created_at;
             }
 
+            // The undo window owns the content even though the queue is empty.
+            for id in [1, 2] {
+                app.queued_messages.insert(
+                    id,
+                    crate::store::QueuedMessage {
+                        text: "keep until undo expires".into(),
+                        references: vec![],
+                        paused: None,
+                    },
+                );
+                app.remove_queued_message(id, cx);
+            }
+            app.cleanup_stale_empty_sessions(cx);
+            assert!(app.session(1).is_some() && app.session(2).is_some());
+            assert!(app.notifications.center.records().is_empty());
+            for id in [1, 2] {
+                app.undo_queue_removal(id, cx);
+                assert!(app.queued_messages[&id].paused.is_some());
+                app.queued_messages.remove(&id);
+            }
             app.cleanup_stale_empty_sessions(cx);
 
             assert!(

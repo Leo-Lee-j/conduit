@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const apiPath = "/api/remote/v1";
 const stateLabels = {
-  idle: "空闲", busy: "原生会话正在其他标签运行", pending_save: "正在保存消息",
+  idle: "空闲", busy: "原生会话正在其他标签运行", pending_save: "正在保存",
   running: "运行中", waiting_input: "等待回答", waiting_approval: "等待审批",
   cancelling: "正在停止", cleanup_blocked: "电脑正在重新清理进程",
   external_running: "外部会话运行中", external_unknown: "外部状态待确认",
@@ -17,11 +17,15 @@ const sessionStateLabels = {
 const model = {
   auth: null, ready: false, system: null, workspace: null, workspaces: [], session: null, approval: null, archived: false,
   sessions: [], history: [], latest: [], earlierCursor: null, nextSession: null,
+  liveRevision: 0, liveUpdates: new Map(),
   eventSource: null, timer: null, updating: false, again: false, online: false,
   pending: null, checking: false, metadata: null, generation: 0,
   authRetry: true, sessionPages: 1, loadingOlder: false,
   sessionFresh: false, models: null, statusRequest: null,
-  lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null,
+  permissions: null, permissionsStale: false, permissionSequence: 0,
+  settings: null, settingsVersion: null, defaultModels: null, defaultSequence: 0,
+  providers: [], providerDraft: null, providerSequence: 0,
+  lastStatusAt: 0, browserOpen: false, resumeChat: true, restoredWorkspace: null, workspaceChoiceRequired: false,
 };
 let pairSecret = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.hash) history.replaceState(null, "", location.pathname);
@@ -70,8 +74,9 @@ function online(value) {
   if (!value) model.sessionFresh = false;
   $("connection").dataset.online = String(value);
   const instance = model.system?.desktop_profile === "development" ? "开发版" : "桌面端";
-  $("connection").textContent = value ? `${instance}已连接` : "电脑未连接";
-  $("connection").title = model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "";
+  $("connection").textContent = value ? `${instance}已连接${model.system?.device_permissions?.control === false ? " · 只读" : ""}` : "电脑未连接";
+  const scope = model.system?.workspace_scope?.kind === "selected" ? " · 仅限指定工作空间" : "";
+  $("connection").title = (model.system?.desktop_pid ? `Conduit ${model.system.desktop_version || ""} · ${instance} · PID ${model.system.desktop_pid}` : "") + scope;
   $("instance").textContent = model.system?.desktop_pid
     ? [model.system.desktop_version && `v${model.system.desktop_version}`, `PID ${model.system.desktop_pid}`].filter(Boolean).join(" · ") : "";
   renderSessionStatus();
@@ -99,18 +104,38 @@ function controls() {
   const session = model.session;
   const blocked = !model.online || !model.ready || !model.system?.writable;
   $("new-session").disabled = blocked || !model.workspace || !!model.pending;
+  $("open-settings").disabled = !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
   $("manage").disabled = blocked || !session || !!model.pending;
+  $("create-save").disabled = $("new-session").disabled;
+  $("manage-save").disabled = $("manage").disabled;
   $("send").disabled = blocked || !model.sessionFresh || !!model.pending || !session || session.archived || session.state !== "idle" || !model.chatReady || session.queued || !$("draft").value.trim();
   $("choose-model").disabled = blocked || !model.sessionFresh || !session || session.state !== "idle" || session.queued || !!model.pending;
   $("model-save").disabled = $("choose-model").disabled || !model.models?.can_change || model.models.session_id !== session?.id;
+  const reasoning = modelReasoning();
+  if (model.models?.reasoning_effort !== undefined && (!reasoning || !reasoning.includes($("model-reasoning").value))) $("model-save").disabled = true;
+  for (const id of ["model-channel", "model-name", "model-reasoning"]) $(id).disabled = $("choose-model").disabled || !model.models?.can_change;
+  $("choose-permission").hidden = model.system?.session_permissions?.version !== 1;
+  $("choose-permission").disabled = $("choose-model").disabled || !!session?.archived || $("choose-permission").hidden;
+  const permission = model.permissions;
+  const permissionBlocked = $("choose-permission").disabled || !permission?.can_change || permission.confined
+    || permission.session_id !== session?.id || permission.engine !== session?.engine
+    || permission.epoch !== model.system?.host_epoch || model.permissionsStale;
+  $("permission-level").disabled = permissionBlocked;
+  $("permission-save").disabled = permissionBlocked || !permission?.choices.includes($("permission-level").value)
+    || $("permission-level").value === permission?.permission;
+  if (model.permissionsStale || (permission && permission.epoch !== model.system?.host_epoch))
+    $("permission-hint").textContent = "设置或连接已变化，请重新打开执行权限后再保存。";
   $("stop").hidden = !session?.run_id || ["cancelling", "cleanup_blocked"].includes(session.state);
   $("stop").disabled = blocked;
   $("more-sessions").disabled = !model.online || model.updating;
   $("older").disabled = !model.online || model.updating || model.loadingOlder;
-  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息"
+  $("hint").textContent = model.pending?.kind === "send" ? "正在确认保存结果…" : model.system?.device_permissions?.control === false ? "此设备为只读，可查看历史和实时回复。请在被控电脑允许控制后再操作。" : session?.archived ? "取消归档后可发送" : session?.queued ? "电脑上有待发消息"
     : session?.state === "external_running" ? "会话在其他实例运行，请在原窗口处理。此处显示已保存内容。"
     : session?.state === "external_unknown" ? "尚无法确认原生会话状态，暂不可发送。请检查电脑上的原窗口。" : "";
   syncApprovalControls();
+  if (model.settings) syncSettingsControls();
+  if (model.providerDraft) syncProviderControls();
 }
 
 function syncApprovalControls() {
@@ -136,27 +161,38 @@ function events() {
   const stream = new EventSource(apiPath + `/events?session=${session}`);
   model.eventSource = stream;
   stream.addEventListener("refresh", refreshSoon);
-  stream.addEventListener("live", liveMessage);
+  stream.addEventListener("live", event => { if (model.eventSource === stream) liveMessage(event); });
   stream.onerror = () => { online(false); refreshSoon(); };
 }
 
 function liveMessage(event) {
   const data = JSON.parse(event.data);
   if (data.session_id !== String(model.session?.id)) return;
-  model.latest = [{
+  const item = {
     id: data.id,
     kind: data.kind,
     text_preview: data.text_preview,
     content_truncated: data.content_truncated,
-  }];
+  };
+  model.liveUpdates.set(item.id, {item, revision: ++model.liveRevision});
+  upsertLiveMessage(item);
   renderMessages("ready");
   model.chatReady = true;
 }
 
+function upsertLiveMessage(item) {
+  const page = model.history.some(message => message.id === item.id) ? model.history : model.latest;
+  const index = page.findIndex(message => message.id === item.id);
+  if (index < 0) page.push(item);
+  else page[index] = { ...page[index], ...item };
+}
+
 function desktopRestarted() {
   model.generation++;
-  model.restoredWorkspace = model.workspace?.name || null;
+  model.liveUpdates.clear();
+  model.restoredWorkspace = model.workspace ? {id: model.workspace.id, name: model.workspace.name} : null;
   model.auth = null;
+  model.authRetry = true;
   model.system = null;
   model.workspace = null;
   model.ready = false;
@@ -239,6 +275,7 @@ function switchWorkspace(id) {
   const workspace = model.workspaces.find(item => item.id === id);
   if (!workspace || workspace.id === model.workspace?.id) return;
   model.workspace = workspace;
+  model.workspaceChoiceRequired = false;
   stored("conduit-workspace", id);
   model.sessionFresh = false;
   exitChat();
@@ -322,12 +359,20 @@ async function refresh() {
       model.system = { ...system, local_time: Math.floor(Date.now() / 1000) };
       model.workspaces = workspaces;
       const selected = model.workspace?.id || stored("conduit-workspace");
-      // Workspace IDs change with each desktop launch; keep the same workspace by name.
+      // Current desktops use persistent identities. Older desktops may change IDs;
+      // only restore by name when it is unambiguous.
       const restored = model.restoredWorkspace;
       model.restoredWorkspace = null;
-      model.workspace = workspaces.find(item => item.id === selected)
-        || (restored && workspaces.find(item => item.name === restored))
-        || workspaces[0] || null;
+      const matches = restored ? workspaces.filter(item => item.name === restored.name) : [];
+      model.workspace = workspaces.find(item => item.id === selected || item.id === restored?.id)
+        || (matches.length === 1 ? matches[0] : null)
+        || (restored || model.workspaceChoiceRequired ? null : workspaces[0]) || null;
+      if (restored && !model.workspace) {
+        model.workspaceChoiceRequired = true;
+        model.resumeChat = false;
+        model.sessions = [];
+        notice("无法唯一确定之前的工作区，请重新选择。");
+      }
       if (model.workspace) stored("conduit-workspace", model.workspace.id);
       model.ready = true;
       renderWorkspaces();
@@ -343,11 +388,13 @@ async function refresh() {
       await refreshSessionStatus(generation);
       if (generation !== model.generation) return;
       if (model.loadingOlder) return;
+      const liveRevision = model.liveRevision;
+      const previous = [...model.history, ...model.latest];
       const [messages, approvals] = await Promise.all([
         api(`/sessions/${id}/messages`), api(`/sessions/${id}/approvals`),
       ]);
       if (generation !== model.generation) return;
-      const transcript = await mergeMessages(id, messages, generation);
+      const transcript = await mergeMessages(id, messages, generation, previous);
       if (generation !== model.generation) return;
       model.approval = approvals.items[0] || null;
       model.chatReady = messages.transcript_state === "ready";
@@ -355,6 +402,12 @@ async function refresh() {
         model.history = transcript.history;
         model.latest = messages.items;
         model.earlierCursor = transcript.cursor;
+        // HTTP may finish after a newer SSE update. Apply only events received
+        // during this snapshot, preserving chronological position and metadata.
+        for (const [key, update] of model.liveUpdates) {
+          if (update.revision > liveRevision) upsertLiveMessage(update.item);
+          else model.liveUpdates.delete(key);
+        }
       }
       renderSessionStatus();
       renderMessages(messages.transcript_state);
@@ -404,9 +457,8 @@ async function refreshSessionList(generation) {
   }
 }
 
-async function mergeMessages(id, messages, generation) {
+async function mergeMessages(id, messages, generation, previous = [...model.history, ...model.latest]) {
   if (messages.transcript_state !== "ready") return null;
-  const previous = [...model.history, ...model.latest];
   const known = new Set(previous.map(({id}) => id));
   let incoming = messages.items;
   let cursor = messages.next_cursor;
@@ -588,22 +640,28 @@ function errorContent(error) {
   return parts;
 }
 
+const messageVersions = new WeakMap();
 function renderMessages(transcript, forceBottom = false) {
   const scroll = $("messages-scroll");
   const bottom = forceBottom || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 70;
   const combined = new Map([...model.history, ...model.latest].map((item) => [item.id, item]));
-  // Only the last item is editable while generating. Keep stable items; cheaper and preserves selection.
-  const needSync = JSON.stringify([transcript, model.earlierCursor, [...combined.keys()]]);
-  if ($("messages").dataset.needSync !== needSync) {
-    $("messages").dataset.needSync = needSync;
-    $("messages").replaceChildren(...[...combined.values()].map(messageCard));
-  } else {
-    const last = $("messages").lastElementChild;
-    if (last && last.dataset.id === model.latest[0]?.id) {
-      const updated = messageCard(model.latest[0]);
-      updated.dataset.id = model.latest[0].id;
-      last.replaceWith(updated);
+  const container = $("messages");
+  const existing = new Map([...container.children].map(node => [node.dataset.id, node]));
+  for (const node of [...container.children]) {
+    if (!combined.has(node.dataset.id)) node.remove();
+  }
+  let index = 0;
+  for (const item of combined.values()) {
+    const version = JSON.stringify([item.kind, item.text_preview, !!item.content_truncated, item.error]);
+    let node = existing.get(item.id);
+    if (!node || messageVersions.get(node) !== version) {
+      const updated = messageCard(item);
+      messageVersions.set(updated, version);
+      if (node) node.replaceWith(updated);
+      node = updated;
     }
+    if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
+    index++;
   }
   if (!$("messages").children.length) {
     const empty = document.createElement("div");
@@ -805,10 +863,12 @@ function openChat(session) {
   stored(`conduit-last-session-${session.workspace_id || model.workspace?.id}`, session.id);
   model.sessionFresh = false;
   model.models = null;
+  model.permissions = null;
   model.approval = null;
   model.chatReady = false;
   model.history = [];
   model.latest = [];
+  model.liveUpdates.clear();
   model.earlierCursor = null;
   model.eventSource?.close();
   model.eventSource = null;
@@ -829,6 +889,7 @@ function exitChat() {
   model.resumeChat = false;
   model.sessionFresh = false;
   model.models = null;
+  model.permissions = null;
   model.approval = null;
   model.sessions = [];
   model.sessionPages = 1;
@@ -883,7 +944,10 @@ function submit(request) {
 }
 
 async function startRequest(request) {
-  if (model.pending) return;
+  const allowed = ["settings", "defaults", "provider-create", "provider-save", "provider-delete"].includes(request.kind)
+    ? model.system?.device_permissions?.configure === true
+    : model.system?.writable === true;
+  if (model.pending || !model.online || !model.ready || !allowed) return;
   notice();
   remember(request);
   await checkPending(true);
@@ -914,6 +978,12 @@ async function checkPending(first = false) {
       operation = await api(`/operations/${request.id}`);
     }
     if (operation.state === "failed") {
+      if (request.kind === "permission") model.permissionsStale = true;
+      if (request.kind === "defaults" && [409, 412].includes(operation.error?.http_status)) {
+        model.defaultModels = null;
+        $("default-model-hint").textContent = "默认配置已变化。关闭并重新打开设置后再保存。";
+        syncSettingsControls();
+      }
       remember(null);
       notice(operation.error.message);
     } else if (operation.state === "succeeded") {
@@ -943,11 +1013,65 @@ async function checkPending(first = false) {
         }
         notice("已提交审批", 3000);
       }
+      else if (request.kind === "model") {
+        if (operation.result?.saved !== true) throw new Error("保存结果尚未确认");
+        if (model.session?.id === request.session) $("model-dialog").close();
+        notice("模型与推理设置已保存，对下一条消息生效", 3000);
+      }
+      else if (request.kind === "permission") {
+        if (operation.result?.saved !== true || operation.result.session_id !== request.session
+          || operation.host_epoch !== request.epoch || operation.id !== request.id) throw new Error("保存结果尚未确认");
+        if (model.session?.id === request.session) $("permission-dialog").close();
+        model.permissionsStale = true;
+        notice("执行权限已保存，对下一条消息生效", 3000);
+      }
+      else if (request.kind === "settings") {
+        if (operation.result?.saved !== true || operation.result?.settings !== true
+          || operation.host_epoch !== request.epoch || operation.id !== request.id) {
+          throw new Error("设置保存结果尚未确认");
+        }
+        $("settings-dialog").close();
+        model.settings = null;
+        notice("应用设置已保存", 3000);
+      }
+      else if (request.kind === "defaults") {
+        const engine = request.path.split("/").at(-1);
+        if (operation.result?.saved !== true || operation.result?.defaults !== true
+          || operation.result?.engine !== engine || operation.host_epoch !== request.epoch
+          || operation.id !== request.id) throw new Error("新会话默认保存结果尚未确认");
+        if (model.defaultModels?.engine === engine) {
+          try {
+            await loadDefaultModels(engine, model.generation);
+          } catch (error) {
+            model.defaultModels = null;
+            $("default-model-hint").textContent = error.message;
+          }
+        }
+        notice("新会话默认模型已保存", 3000);
+      }
+      else if (["provider-create", "provider-save", "provider-delete"].includes(request.kind)) {
+        if (operation.result?.saved !== true || operation.host_epoch !== request.epoch || operation.id !== request.id) throw new Error("模型服务保存结果尚未确认");
+        $("provider-key").value = "";
+        model.providerDraft = null;
+        try {
+          await loadProviders(model.generation);
+          if (model.defaultModels?.engine) await loadDefaultModels(model.defaultModels.engine, model.generation);
+        } catch (error) {
+          $("provider-hint").textContent = error.message;
+        }
+        notice(request.kind === "provider-delete" ? "模型服务已删除" : "模型服务已保存", 3000);
+      }
       else notice("已保存", 3000);
       remember(null);
     }
   } catch (error) {
     if ([400, 403, 409, 410, 412, 413, 422, 428].includes(error.status)) {
+      if (request.kind === "permission") model.permissionsStale = true;
+      if (request.kind === "defaults" && [409, 412].includes(error.status)) {
+        model.defaultModels = null;
+        $("default-model-hint").textContent = "默认配置已变化。关闭并重新打开设置后再保存。";
+        syncSettingsControls();
+      }
       remember(null);
       notice(error.message);
     } else {
@@ -1065,16 +1189,19 @@ $("stop").addEventListener("click", async () => {
   finally { controls(); refreshSoon(); }
 });
 $("new-session").addEventListener("click", () => {
+  if ($("new-session").disabled) return;
   const options = model.system.engines.map(({id, name}) => new Option(name, id));
   $("engine").replaceChildren(...options);
   $("create-dialog").showModal();
 });
 $("create-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if ($("create-save").disabled) return;
   $("create-dialog").close();
   void startRequest(requestInfo("/sessions", "create", {workspace_id: model.workspace.id, engine: $("engine").value}));
 });
 $("manage").addEventListener("click", async () => {
+  if ($("manage").disabled) return;
   try {
     const id = model.session.id;
     const metadata = await api(`/sessions/${id}/metadata`);
@@ -1088,6 +1215,7 @@ $("manage").addEventListener("click", async () => {
 });
 $("manage-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if ($("manage-save").disabled) return;
   const original = model.metadata;
   const patch = {};
   if ($("session-title").value.trim() !== original.title) patch.title = $("session-title").value.trim();
@@ -1097,7 +1225,35 @@ $("manage-form").addEventListener("submit", (event) => {
   if (Object.keys(patch).length) void startRequest(requestInfo(`/sessions/${original.session_id}/metadata`, "metadata", patch, original.version, "PATCH"));
 });
 
-function renderModelOptions() {
+const reasoningLabels = {default:"跟随默认", none:"不推理", minimal:"最低", low:"低", medium:"中", high:"高", xhigh:"很高", max:"最高", ultra:"Ultra"};
+
+function modelReasoning() {
+  const catalog = model.models;
+  if (catalog?.reasoning_effort === undefined) return null; // Older hosts keep model-only editing.
+  const channel = catalog.channels[Number($("model-channel").value)];
+  const selected = $("model-name").value;
+  const capabilities = (selected ? channel?.models.find(item => item.id === selected) : channel)?.reasoning;
+  if (!capabilities || !Array.isArray(capabilities.levels)
+      || capabilities.levels.length > 8
+      || capabilities.levels.some(level => level === "default" || !Object.hasOwn(reasoningLabels, level))
+      || new Set(capabilities.levels).size !== capabilities.levels.length) return null;
+  return ["default", ...capabilities.levels];
+}
+
+function renderReasoning(preferred = $("model-reasoning").value) {
+  const choices = modelReasoning();
+  const supported = model.models?.reasoning_effort !== undefined;
+  $("model-reasoning").hidden = $("model-reasoning-label").hidden = !supported;
+  $("model-reasoning-hint").hidden = !supported;
+  $("model-reasoning").replaceChildren(...(choices || []).map(level => new Option(reasoningLabels[level], level)));
+  $("model-reasoning").value = choices?.includes(preferred) ? preferred : "default";
+  $("model-reasoning-hint").textContent = !choices ? "推理档位信息不完整，请重新打开模型面板。"
+    : choices.length === 1 ? "此模型没有已确认可调整的推理档位，保持跟随默认。"
+    : "保存后对下一条消息生效，不修改正在运行的任务。";
+  controls();
+}
+
+function renderModelOptions(preferred) {
   const catalog = model.models;
   if (!catalog) return;
   const channel = catalog.channels[Number($("model-channel").value)];
@@ -1105,7 +1261,7 @@ function renderModelOptions() {
   $("model-name").replaceChildren(...options);
   $("model-name").value = JSON.stringify(channel?.id) === JSON.stringify(catalog.channel) ? (catalog.model || "") : "";
   $("model-hint").textContent = catalog.can_change ? "" : "当前会话正在运行或保存，请结束后再切换。";
-  controls();
+  renderReasoning(typeof preferred === "string" ? preferred : $("model-reasoning").value);
 }
 $("choose-model").addEventListener("click", async () => {
   if ($("choose-model").disabled) return;
@@ -1117,22 +1273,423 @@ $("choose-model").addEventListener("click", async () => {
     model.models = catalog;
     $("model-channel").replaceChildren(...catalog.channels.map((item, index) => new Option(item.name, String(index))));
     $("model-channel").value = String(Math.max(0, catalog.channels.findIndex(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel))));
-    renderModelOptions();
+    renderModelOptions(catalog.reasoning_effort || "default");
     $("model-dialog").showModal();
   } catch (error) { notice(error.message); }
 });
 $("model-channel").addEventListener("change", renderModelOptions);
+$("model-name").addEventListener("change", () => renderReasoning());
+$("model-reasoning").addEventListener("change", controls);
 $("model-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if ($("model-save").disabled) return;
   const catalog = model.models;
   const channel = catalog.channels[Number($("model-channel").value)];
   if (!channel || catalog.session_id !== model.session?.id) return;
-  $("model-dialog").close();
-  void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", {
+  const body = {
     channel: channel.id, model: $("model-name").value || null,
-  }, catalog.version, "PATCH"));
+  };
+  if (catalog.reasoning_effort !== undefined) {
+    if (!modelReasoning()?.includes($("model-reasoning").value)) return;
+    body.reasoning_effort = $("model-reasoning").value;
+  }
+  void startRequest(requestInfo(`/sessions/${catalog.session_id}/models`, "model", body, catalog.version, "PATCH"));
 });
+const permissionLabels = {read_only:"只读", workspace_write:"工作区写入", full_access:"完全访问"};
+
+function validPermissions(state, id) {
+  const choices = state?.confined ? ["workspace_write"] : Object.keys(permissionLabels);
+  return state?.session_id === id && typeof state.version === "string" && state.version.length >= 3
+    && state.version.length <= 128 && !/[\x00-\x1f\x7f]/.test(state.version)
+    && ["claude","codex","opencode","qoder","gemini"].includes(state.engine)
+    && typeof state.can_change === "boolean" && typeof state.confined === "boolean"
+    && (!state.confined || !state.can_change) && Array.isArray(state.choices)
+    && state.choices.length === choices.length && choices.every(level => state.choices.includes(level))
+    && state.choices.includes(state.permission)
+    && choices.every(level => typeof state.descriptions?.[level] === "string" && state.descriptions[level].length <= 2048);
+}
+
+function renderPermission() {
+  const state = model.permissions;
+  $("permission-description").textContent = state?.descriptions?.[$("permission-level").value] || "";
+  $("permission-hint").textContent = model.permissionsStale ? "设置已变化或保存未完成，请重新打开执行权限后再保存。"
+    : state?.confined ? "设计会话固定使用工作区权限。"
+    : !state?.can_change ? "会话正在运行、排队或保存，请结束后再修改。" : "保存成功后对下一条消息生效。";
+  controls();
+}
+
+$("choose-permission").addEventListener("click", async () => {
+  controls();
+  if ($("choose-permission").disabled) return;
+  const id = model.session.id, generation = model.generation, epoch = model.system.host_epoch;
+  const sequence = ++model.permissionSequence;
+  try {
+    const state = await api(`/sessions/${id}/permission`);
+    if (model.session?.id !== id || generation !== model.generation || epoch !== model.system?.host_epoch
+      || sequence !== model.permissionSequence) return;
+    if (!validPermissions(state, id) || state.engine !== model.session.engine) throw new Error("执行权限信息不完整，请刷新后重试。");
+    model.permissions = {...state, epoch};
+    model.permissionsStale = false;
+    $("permission-level").replaceChildren(...state.choices.map(level => new Option(permissionLabels[level], level)));
+    $("permission-level").value = state.permission;
+    renderPermission();
+    $("manage-dialog").close();
+    $("permission-dialog").showModal();
+  } catch (error) { notice([404,405].includes(error.status) ? "此电脑尚不支持远程执行权限设置。" : error.message); }
+});
+$("permission-level").addEventListener("change", renderPermission);
+$("permission-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  controls();
+  if ($("permission-save").disabled) return;
+  const state = model.permissions;
+  void startRequest(requestInfo(`/sessions/${state.session_id}/permission`, "permission",
+    {permission:$("permission-level").value}, state.version, "PATCH"));
+});
+
+function settingsDraft() {
+  return {
+    language: $("app-language").value,
+    auto_rename: $("app-auto-rename").checked,
+    default_session_permission: $("app-default-permission").value,
+  };
+}
+
+function syncSettingsControls() {
+  const disabled = !model.settings || !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
+  const draft = settingsDraft();
+  const original = model.settings;
+  $("settings-save").disabled = disabled || !["read_only", "workspace_write", "full_access"].includes(draft.default_session_permission)
+    || (draft.language === original?.language && draft.auto_rename === original?.auto_rename
+      && draft.default_session_permission === original?.default_session_permission);
+  for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) $(id).disabled = disabled;
+  const defaultsDisabled = !model.defaultModels || !model.online || !model.ready
+    || model.system?.device_permissions?.configure !== true || !!model.pending;
+  for (const id of ["app-default-engine", "app-default-channel", "app-default-model"])
+    $(id).disabled = defaultsDisabled;
+  $("default-model-save").disabled = defaultsDisabled || !sessionDefaultsChanged();
+}
+
+function providerDraftValues() {
+  return {
+    name: $("provider-name").value.trim(),
+    base_url: $("provider-url").value.trim(),
+    models: $("provider-models").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
+  };
+}
+
+function providerCredential() {
+  const action = $("provider-credential-mode").value;
+  if (action === "set") return {action, value: $("provider-key").value};
+  if (action === "use_env") return {action, name: $("provider-env").value.trim()};
+  return {action};
+}
+
+function selectedProvider() {
+  const id = $("provider-select").value;
+  return model.providers.find(provider => provider.id === id) || null;
+}
+
+function providerEngineOptions() {
+  return (model.system?.engines || []).filter(engine => engine.model_services === true);
+}
+
+function syncProviderControls() {
+  const draft = model.providerDraft;
+  const configure = model.online && model.ready && model.system?.device_permissions?.configure === true && !model.pending;
+  const readOnly = !!draft?.provider?.read_only;
+  const creating = !!draft?.creating;
+  const fields = ["provider-name", "provider-url", "provider-models", "provider-credential-mode", "provider-key", "provider-env"];
+  for (const id of fields) $(id).disabled = !configure || (!creating && readOnly) || !!model.pending;
+  $("provider-engine").disabled = !configure || !creating || !!model.pending;
+  $("provider-select").disabled = !configure || !!model.pending;
+  $("provider-new").disabled = !configure || !!model.pending;
+  $("provider-refresh").disabled = !configure || !!model.pending;
+  $("provider-delete").disabled = !configure || creating || readOnly || !!model.pending;
+  const values = providerDraftValues();
+  const mode = $("provider-credential-mode").value;
+  $("provider-key").hidden = mode !== "set";
+  $("provider-env").hidden = mode !== "use_env";
+  const changed = creating || !draft?.provider || values.name !== draft.provider.name
+    || values.base_url !== draft.provider.base_url
+    || JSON.stringify(values.models) !== JSON.stringify(draft.provider.models)
+    || mode !== "keep";
+  $("provider-save").disabled = !configure || readOnly || !draft || !values.name || !values.base_url
+    || values.models.length === 0 || (creating && mode === "keep")
+    || (mode === "set" && !$("provider-key").value.trim())
+    || (mode === "use_env" && !$("provider-env").value.trim()) || !changed;
+  const credential = draft?.provider?.credential;
+  $("provider-hint").textContent = readOnly
+    ? (draft.provider.read_only_reason || "此服务由原来源管理，只能查看。")
+    : credential?.configured
+      ? (credential.mode === "environment" ? "凭据已配置（环境变量 " + credential.environment_name + "），不会显示原值。" : "凭据已配置，不会显示原值。")
+      : "API Key 只会发送到被控电脑，并不会保存到浏览器。";
+}
+
+function renderProviders() {
+  const list = model.providers;
+  const select = $("provider-select");
+  const previous = select.value;
+  select.replaceChildren(...list.map(provider => new Option(provider.name + " · " + provider.engine, provider.id)));
+  const selected = list.some(provider => provider.id === previous) ? previous : list[0]?.id || "";
+  select.value = selected;
+  if (selected) {
+    const provider = list.find(item => item.id === selected);
+    model.providerDraft = {provider, creating: false};
+    $("provider-engine").value = provider.engine;
+    $("provider-name").value = provider.name;
+    $("provider-url").value = provider.base_url;
+    $("provider-models").value = provider.models.join("\n");
+    $("provider-credential-mode").value = "keep";
+    $("provider-key").value = "";
+    $("provider-env").value = provider.credential.environment_name || "";
+  } else {
+    providerNewDraft();
+  }
+  syncProviderControls();
+}
+
+function providerNewDraft() {
+  const engine = providerEngineOptions()[0]?.id || "";
+  model.providerDraft = {creating: true, provider: null};
+  $("provider-engine").value = engine;
+  $("provider-name").value = "";
+  $("provider-url").value = "";
+  $("provider-models").value = "";
+  $("provider-credential-mode").value = "set";
+  $("provider-key").value = "";
+  $("provider-env").value = "";
+  syncProviderControls();
+}
+
+async function loadProviders(generation) {
+  const sequence = ++model.providerSequence;
+  const items = [];
+  let cursor;
+  do {
+    const path = "/providers?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+    const page = await api(path);
+    if (generation !== model.generation || sequence !== model.providerSequence) return;
+    if (!Array.isArray(page?.items) || page.items.length > 100) throw new Error("桌面返回的模型服务目录不完整，请刷新后重试。");
+    items.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  if (items.length > 256 || items.some(item => !item || typeof item.id !== "string" || typeof item.version !== "string"
+    || typeof item.engine !== "string" || typeof item.name !== "string" || typeof item.base_url !== "string"
+    || !Array.isArray(item.models) || !item.credential || typeof item.credential.mode !== "string")) {
+    throw new Error("桌面返回的模型服务目录不完整，请刷新后重试。");
+  }
+  model.providers = items;
+  renderProviders();
+}
+
+function selectedDefaultModel() {
+  const catalog = model.defaultModels;
+  if (!catalog) return null;
+  const channel = catalog.channels[Number($("app-default-channel").value)];
+  if (!channel) return null;
+  return {channel:channel.id, model:$("app-default-model").value || null};
+}
+
+function sessionDefaultsChanged() {
+  const catalog = model.defaultModels;
+  const selected = selectedDefaultModel();
+  return !!catalog && !!selected
+    && (JSON.stringify(selected.channel) !== JSON.stringify(catalog.channel)
+      || selected.model !== catalog.model);
+}
+
+function renderDefaultModelModels(preferred) {
+  const catalog = model.defaultModels;
+  const channel = catalog?.channels[Number($("app-default-channel").value)];
+  if (!channel) {
+    $("app-default-model").replaceChildren();
+    syncSettingsControls();
+    return;
+  }
+  const options = [new Option("使用服务默认模型", ""),
+    ...channel.models.map(item => new Option(item.name + (item.name === item.id ? "" : " · " + item.id), item.id))];
+  $("app-default-model").replaceChildren(...options);
+  const sameChannel = JSON.stringify(channel.id) === JSON.stringify(catalog.channel);
+  const selected = preferred === undefined ? (sameChannel ? catalog.model || "" : "") : preferred;
+  $("app-default-model").value = options.some(option => option.value === selected) ? selected : "";
+  syncSettingsControls();
+}
+
+function renderDefaultModelControls() {
+  const catalog = model.defaultModels;
+  if (!catalog) return;
+  const channelIndex = catalog.channels.findIndex(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel));
+  if (channelIndex < 0) throw new Error("默认服务不在桌面返回的目录中。");
+  $("app-default-channel").replaceChildren(...catalog.channels.map((item, index) => new Option(item.name, String(index))));
+  $("app-default-channel").value = String(channelIndex);
+  renderDefaultModelModels(catalog.model || "");
+  $("default-model-hint").textContent = "只影响之后创建的新会话；凭据留在被控电脑。";
+}
+
+function validDefaultChannel(channel) {
+  return !!channel && typeof channel === "object" && !Array.isArray(channel)
+    && ((channel.kind === "cli" && Object.keys(channel).length === 1)
+      || (channel.kind === "provider" && typeof channel.provider_id === "string"
+        && channel.provider_id.length > 0 && channel.provider_id.length <= 512
+        && Object.keys(channel).length === 2));
+}
+
+async function loadDefaultModels(engine, generation) {
+  const sequence = ++model.defaultSequence;
+  model.defaultModels = null;
+  $("default-model-hint").textContent = "正在读取已配置服务和模型…";
+  syncSettingsControls();
+  const catalog = await api("/settings/defaults/" + encodeURIComponent(engine));
+  if (generation !== model.generation || sequence !== model.defaultSequence
+    || !model.ready || model.system?.device_permissions?.configure !== true) return;
+  const choices = Array.isArray(catalog?.channels) ? catalog.channels : [];
+  const totalModels = choices.reduce((sum, item) => sum + (Array.isArray(item?.models) ? item.models.length : 0), 0);
+  if (!catalog || catalog.engine !== engine || typeof catalog.version !== "string"
+    || !catalog.version || catalog.version.length > 128
+    || (catalog.model !== null && (typeof catalog.model !== "string" || !catalog.model || catalog.model.length > 512))
+    || choices.length < 1 || choices.length > 128 || totalModels > 4096
+    || !validDefaultChannel(catalog.channel)
+    || !choices.some(item => JSON.stringify(item?.id) === JSON.stringify(catalog.channel))
+    || choices.some(item => !item || !validDefaultChannel(item.id)
+      || typeof item.name !== "string" || !item.name || item.name.length > 1024
+      || !Array.isArray(item.models) || item.models.length > 4096
+      || item.models.some(entry => typeof entry?.id !== "string" || !entry.id || entry.id.length > 512
+        || typeof entry.name !== "string" || !entry.name || entry.name.length > 1024))
+    || choices.some((item, index) => choices.slice(0, index)
+      .some(previous => JSON.stringify(previous.id) === JSON.stringify(item.id)))) {
+    throw new Error("桌面返回的新会话模型目录不完整，请刷新后重试。");
+  }
+  const current = choices.find(item => JSON.stringify(item.id) === JSON.stringify(catalog.channel));
+  if (catalog.model && !current.models.some(entry => entry.id === catalog.model)) {
+    throw new Error("当前默认模型不在桌面返回的模型目录中，请先在电脑确认模型配置。");
+  }
+  model.defaultModels = catalog;
+  renderDefaultModelControls();
+}
+
+$("open-settings").addEventListener("click", async () => {
+  controls();
+  if ($("open-settings").disabled) return;
+  const generation = model.generation, epoch = model.system?.host_epoch;
+  try {
+    const state = await api("/settings");
+    if (generation !== model.generation || epoch !== model.system?.host_epoch
+      || !model.ready || model.system?.device_permissions?.configure !== true) return;
+    if (typeof state.version !== "string" || typeof state.language !== "string"
+      || typeof state.auto_rename !== "boolean"
+      || !["read_only", "workspace_write", "full_access"].includes(state.default_session_permission)
+      || !Array.isArray(state.languages) || !state.languages.some(item => item?.id === state.language)) {
+      throw new Error("桌面返回的设置不完整，请刷新后重试。");
+    }
+    model.settings = {language:state.language, auto_rename:state.auto_rename, default_session_permission:state.default_session_permission};
+    model.settingsVersion = state.version;
+    $("app-language").replaceChildren(...state.languages.map(item => new Option(item.name, item.id)));
+    $("app-language").value = state.language;
+    $("app-auto-rename").checked = state.auto_rename;
+    $("app-default-permission").value = state.default_session_permission;
+    $("settings-hint").textContent = "语言与会话偏好会同步到被控电脑。";
+    const engines = model.system?.engines || [];
+    $("app-default-engine").replaceChildren(...engines.map(engine => new Option(engine.name, engine.id)));
+    $("default-model-settings").hidden = engines.length === 0;
+    const serviceEngines = providerEngineOptions();
+    $("provider-engine").replaceChildren(...serviceEngines.map(engine => new Option(engine.name, engine.id)));
+    $("provider-settings").hidden = serviceEngines.length === 0;
+    model.defaultModels = null;
+    if (engines.length) {
+      $("app-default-engine").value = engines[0].id;
+      try {
+        await loadDefaultModels(engines[0].id, generation);
+      } catch (error) {
+        model.defaultModels = null;
+        $("default-model-settings").hidden = [404, 405].includes(error.status);
+        $("default-model-hint").textContent = [404, 405].includes(error.status)
+          ? "此电脑暂不支持远程修改新会话默认模型。" : error.message;
+      }
+    }
+    model.providers = [];
+    model.providerDraft = null;
+    if (serviceEngines.length) {
+      try {
+        await loadProviders(generation);
+      } catch (error) {
+        $("provider-hint").textContent = error.message;
+      }
+    }
+    syncSettingsControls();
+    $("settings-dialog").showModal();
+  } catch (error) { notice([404, 405].includes(error.status) ? "此电脑尚不支持远程应用设置。" : error.message); }
+});
+for (const id of ["app-language", "app-auto-rename", "app-default-permission"]) {
+  $(id).addEventListener("change", syncSettingsControls);
+}
+$("app-default-engine").addEventListener("change", () => {
+  const generation = model.generation;
+  void loadDefaultModels($("app-default-engine").value, generation).catch(error => {
+    if (![404, 405].includes(error.status)) $("default-model-hint").textContent = error.message;
+    model.defaultModels = null;
+    syncSettingsControls();
+  });
+});
+$("app-default-channel").addEventListener("change", () => renderDefaultModelModels(""));
+$("app-default-model").addEventListener("change", syncSettingsControls);
+$("default-model-save").addEventListener("click", () => {
+  syncSettingsControls();
+  const catalog = model.defaultModels, selection = selectedDefaultModel();
+  if (!catalog || !selection || $("default-model-save").disabled) return;
+  void startRequest(requestInfo(
+    "/settings/defaults/" + encodeURIComponent(catalog.engine),
+    "defaults", selection, catalog.version, "PATCH"));
+});
+$("provider-select").addEventListener("change", () => renderProviders());
+$("provider-new").addEventListener("click", providerNewDraft);
+$("provider-refresh").addEventListener("click", () => {
+  void loadProviders(model.generation).catch(error => { $("provider-hint").textContent = error.message; });
+});
+for (const id of ["provider-engine", "provider-name", "provider-url", "provider-models", "provider-credential-mode", "provider-key", "provider-env"]) {
+  $(id).addEventListener("input", syncProviderControls);
+  $(id).addEventListener("change", syncProviderControls);
+}
+$("provider-save").addEventListener("click", () => {
+  syncProviderControls();
+  const draft = model.providerDraft;
+  if (!draft || $("provider-save").disabled) return;
+  const values = providerDraftValues();
+  const credential = providerCredential();
+  if (draft.creating) {
+    const body = {engine:$("provider-engine").value, ...values, credential};
+    const request = requestInfo("/providers", "provider-create", body, undefined, "POST");
+    if (credential.action === "set") request.sensitive = true;
+    void startRequest(request);
+    return;
+  }
+  const before = draft.provider;
+  const patch = {};
+  if (values.name !== before.name) patch.name = values.name;
+  if (values.base_url !== before.base_url) patch.base_url = values.base_url;
+  if (JSON.stringify(values.models) !== JSON.stringify(before.models)) patch.models = values.models;
+  if (credential.action !== "keep") patch.credential = credential;
+  if (!Object.keys(patch).length) return;
+  const request = requestInfo("/providers/" + encodeURIComponent(before.id), "provider-save", patch, before.version, "PATCH");
+  if (credential.action === "set") request.sensitive = true;
+  void startRequest(request);
+});
+$("provider-delete").addEventListener("click", () => {
+  const provider = selectedProvider();
+  if (!provider || $("provider-delete").disabled) return;
+  if (!window.confirm("删除模型服务“" + provider.name + "”？")) return;
+  const request = requestInfo("/providers/" + encodeURIComponent(provider.id), "provider-delete", undefined, provider.version, "DELETE");
+  void startRequest(request);
+});
+$("settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  syncSettingsControls();
+  if ($("settings-save").disabled || !model.settingsVersion) return;
+  const draft = settingsDraft();
+  void startRequest(requestInfo("/settings", "settings", draft, model.settingsVersion, "PATCH"));
+});
+
 for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => button.closest("dialog").close());
 }
@@ -1163,5 +1720,10 @@ async function boot() {
   show();
   resizeViewport();
   await refresh();
+}
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/service-worker.js", {scope: "/", updateViaCache: "none"}).catch(() => {});
+  }, {once: true});
 }
 void boot();

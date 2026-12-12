@@ -12,6 +12,25 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/component/src/setting/group.rs` and `setting/item.rs`: optional per-item
+  surfaces and leading icons let Conduit use compact individual settings cards.
+  Group headings remain outside the cards; search, reset, disabled states and
+  field identities continue through the existing renderers. Other groups retain
+  their original appearance unless they opt into the new styling.
+
+- `crates/base/src/global_state.rs`, `crates/base/src/popover.rs` and
+  `crates/component/src/combobox.rs`: record deferred popup surface bounds per
+  window. Pressing a dropdown option beyond a parent popover's bounds does not
+  dismiss that parent. Actual outside presses still close the popover.
+
+- `crates/base/src/combobox.rs` and `crates/component/src/combobox.rs`: forward
+  accessible names and committed selection values to the native control, and
+  allow a stable component ID when migrating single-value selectors from Select.
+  Selection changes compare values across filtered rows; reselecting the current
+  single value closes the popup without emitting a spurious Change.
+  Reopening clears the prior search and restores the cursor by committed value;
+  programmatic selection also updates the cursor after catalog replacement.
+
 - `crates/component/src/window_ext.rs`: exposes the active dialog count so a
   settings dialog can distinguish itself from a nested editor or confirmation.
 - `crates/component/src/dialog/dialog.rs`: centers dialogs by default and fades
@@ -52,7 +71,8 @@ checkout without changing Cargo's cache or running a preparation script.
 - `crates/component/src/setting/item.rs`: exposes the existing field renderer
   for use without group borders inside an accordion.
 - `crates/component/src/setting/group.rs`: optional style for the shared content
-  surface, leaving the group heading and footer outside it.
+  surface, optional in-surface group heading, and consistent setting-row
+  separators; default upstream heading placement remains unchanged.
 - `crates/component/src/setting/settings.rs`: omits the resizable sidebar and
   its divider when the host sets the sidebar width to zero.
 - `crates/component/src/icon.rs`: applies the runtime icon scale to SVG paint

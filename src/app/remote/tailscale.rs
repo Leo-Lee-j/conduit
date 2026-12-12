@@ -87,6 +87,7 @@ impl ConduitApp {
     }
 
     pub(super) fn remote_setup_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote.pairing_qr = None;
         let active = self
             .remote
             .server
@@ -100,10 +101,17 @@ impl ConduitApp {
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
+            let closing = view.clone();
             let input = input.clone();
             dialog
                 .w(px(460.))
                 .title(remote_dialog_title())
+                .on_close(move |_, _, cx| {
+                    closing.update(cx, |app, cx| {
+                        app.remote.pairing_qr = None;
+                        cx.notify();
+                    })
+                })
                 .content(move |content, window, cx| {
                     let app = view.read(cx);
                     let server = app
@@ -114,11 +122,12 @@ impl ConduitApp {
                     let task = app.remote.tailscale_task.is_some();
                     let mut body = v_flex()
                         .id("remote-setup-body")
+                        .debug_selector(|| "remote-setup-body".into())
                         .max_h((window.viewport_size().height - px(150.)).max(px(120.)))
                         .overflow_y_scroll()
                         .gap_2()
                         .text_sm()
-                        .child(remote_workspace_tag())
+                        .child(app.remote_pairing_scope_panel(view.clone()))
                         .child(
                             div()
                                 .id("remote-instance")
@@ -135,10 +144,13 @@ impl ConduitApp {
                                     env!("CARGO_PKG_VERSION"),
                                     std::process::id()
                                 )),
-                        );
+                        )
+                        .child(app.remote_pairing_permission_panel(view.clone()));
                     if let Some(server) = server {
                         let copy_view = view.clone();
                         let stop_view = view.clone();
+                        let copy_epoch = server.host.epoch().to_owned();
+                        let stop_epoch = copy_epoch.clone();
                         body = body
                             .child(
                                 div()
@@ -148,9 +160,6 @@ impl ConduitApp {
                                     .whitespace_normal()
                                     .child(server.host.origin().to_owned()),
                             )
-                            .when_some(app.remote.error.clone(), |body, message| {
-                                body.child(message)
-                            })
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -160,8 +169,16 @@ impl ConduitApp {
                                             .primary()
                                             .label(app.remote_settings_text("copy_pair"))
                                             .on_click(move |_, _, cx| {
-                                                copy_view
-                                                    .update(cx, |app, cx| app.copy_remote_pair(cx))
+                                                copy_view.update(cx, |app, cx| {
+                                                    if app.remote.server.as_ref().is_some_and(
+                                                        |server| {
+                                                            server.host.active()
+                                                                && server.host.epoch() == copy_epoch
+                                                        },
+                                                    ) {
+                                                        app.copy_remote_pair(cx);
+                                                    }
+                                                })
                                             }),
                                     )
                                     .child(
@@ -170,13 +187,24 @@ impl ConduitApp {
                                             .label(app.remote_settings_text("stop"))
                                             .on_click(move |_, window, cx| {
                                                 stop_view.update(cx, |app, cx| {
+                                                    if !app.remote.server.as_ref().is_some_and(
+                                                        |server| server.host.epoch() == stop_epoch,
+                                                    ) {
+                                                        return;
+                                                    }
                                                     app.remote.revoke();
                                                     cx.notify();
                                                 });
                                                 window.close_dialog(cx);
                                             }),
                                     ),
-                            );
+                            )
+                            .child(app.remote_pairing_panel(&server.host, view.clone()))
+                            .child(app.remote_devices_panel(&server.host, view.clone()))
+                            // Feedback must not move a device action out from under the pointer.
+                            .when_some(app.remote.error.clone(), |body, message| {
+                                body.child(message)
+                            });
                     } else {
                         let enable_view = view.clone();
                         let check_view = view.clone();

@@ -548,3 +548,104 @@ fn message_handoff_preserves_task_and_preset_drafts(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui_kit::test]
+fn structured_handoff_uses_both_entry_points_and_creates_only_an_editable_draft(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::scoped("en");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "structured-handoff");
+    let panel = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.persistence.flush();
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.startup = None;
+            app.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
+                {"key":"request","kind":"User","text":"Preserve public APIs"},
+                {"key":"answer","kind":"Assistant","text":"Review cancellation next"}
+            ]))
+            .unwrap();
+            app.store.workflow.tasks.push(crate::workflow::WorkItem {
+                id: 12,
+                workspace: root.clone(),
+                title: "Linked task".into(),
+                goal: "Preserve drafts".into(),
+                branch: None,
+                sessions: vec![1],
+                criteria: vec![],
+                status: crate::workflow::TaskStatus::Active,
+                archived: false,
+                created_at: 1,
+                origin: None,
+                check_source: None,
+                acceptance_revision: 1,
+                acceptance_history: vec![],
+            });
+            app.input
+                .update(cx, |input, cx| input.set_value("source draft", window, cx));
+            app.open_handoff_at(1, 1, window, cx);
+            let panel = app.workflow_panels[&root].clone();
+            assert!(
+                panel
+                    .read(cx)
+                    .context
+                    .read(cx)
+                    .value()
+                    .contains("Preserve drafts")
+            );
+            panel
+        })
+    });
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel
+                .through
+                .update(cx, |input, cx| input.set_value("1", window, cx));
+            panel.prepare_handoff(window, cx);
+            let historical = panel.context.read(cx).value();
+            assert!(historical.contains("historical message boundary"));
+            assert!(!historical.contains("Preserve drafts"));
+            panel
+                .through
+                .update(cx, |input, cx| input.set_value("2", window, cx));
+            panel.prepare_handoff(window, cx);
+            assert!(panel.context.read(cx).value().contains("Preserve drafts"));
+            let prepared = panel.context.read(cx).value().to_string();
+            let host = panel.host().unwrap();
+            host.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[0].text =
+                    "x".repeat(crate::workflow::MAX_CONTEXT_BYTES);
+            });
+            panel.prepare_handoff(window, cx);
+            assert!(panel.error.is_some());
+            assert_eq!(panel.context.read(cx).value().as_ref(), prepared);
+            host.update(cx, |app, _| {
+                app.session_mut(1).unwrap().messages[0].text = "Preserve public APIs".into();
+            });
+            panel.prepare_handoff(window, cx);
+            let edited = format!(
+                "{}\nUser addition: run focused checks",
+                panel.context.read(cx).value()
+            );
+            panel
+                .context
+                .update(cx, |input, cx| input.set_value(edited, window, cx));
+            panel.send_handoff(Provider::Claude, window, cx);
+            assert!(panel.error.is_none(), "{:?}", panel.error);
+        });
+        app.update(cx, |app, cx| {
+            app.persistence.flush();
+            app.writable = false;
+            assert_ne!(app.selected_session, Some(1));
+            assert!(
+                app.input
+                    .read(cx)
+                    .value()
+                    .contains("User addition: run focused checks")
+            );
+            assert_eq!(app.drafts.get(&1).map(String::as_str), Some("source draft"));
+            assert!(app.session_control.runs.is_empty());
+            assert_eq!(app.session(1).unwrap().messages.len(), 2);
+        });
+    });
+}

@@ -111,8 +111,10 @@ impl ConduitApp {
     /// A deduplicated image can be shared by drafts and sent messages across
     /// workspaces. Rebuild reachability only when attachments are discarded.
     pub(super) fn cleanup_attachments(&mut self, cx: &mut Context<Self>) {
-        if !self.writable
-            || self.persistence.busy()
+        if !self.writable {
+            return;
+        }
+        if self.persistence.busy()
             || self.persistence.error.is_some()
             || self.dirty
             || self
@@ -126,14 +128,30 @@ impl ConduitApp {
                 .exists()
             || Store::path().with_file_name("draft-recovery.json").exists()
         {
+            // Startup can dirty navigation or enqueue a save before collection.
+            // Retry after persistence completes instead of losing this request.
+            self.attachments_cleanup_pending = true;
             return;
         }
+        self.attachments_cleanup_pending = false;
         let mut referenced = self
             .composer_files
             .values()
             .flat_map(|files| files.references.iter().map(|file| file.path.clone()))
             .collect::<Vec<_>>();
         referenced.extend(self.child_attachment_paths());
+        referenced.extend(
+            self.session_control
+                .queue_removals
+                .values()
+                .flat_map(|removal| {
+                    removal
+                        .message
+                        .references
+                        .iter()
+                        .map(|file| file.path.clone())
+                }),
+        );
         referenced.extend(
             self.queued_messages
                 .values()
@@ -444,13 +462,14 @@ impl ConduitApp {
                 .enumerate()
                 .map(|(index, reference)| {
                     let path = reference.path.clone();
+                    let remove_path = path.clone();
                     let full_path = display_path(&path);
                     let name = path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    h_flex()
+                    let chip = h_flex()
                         .id(("composer-file", index))
                         .debug_selector(|| format!("composer-file-{index}"))
                         .max_w(px(220.))
@@ -501,10 +520,15 @@ impl ConduitApp {
                                     cx,
                                     move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.remove_file(&path, window, cx);
+                                        this.remove_file(&remove_path, window, cx);
                                     },
                                 )),
-                        )
+                        );
+                    chat::image_attachment_hover_card(
+                        SharedString::from(format!("composer-file-preview-{index}")),
+                        path,
+                        chip,
+                    )
                 });
             tray = tray.child(
                 h_flex()

@@ -264,7 +264,8 @@ impl Render for ConduitApp {
         if self.startup.is_some() {
             return self.startup_page();
         }
-        if self.design_ui.mode != design_mode::WorkMode::Coding && !self.settings_ui.open {
+        // Settings is a dialog over the current workspace, not a Coding route.
+        if self.design_ui.mode != design_mode::WorkMode::Coding {
             return self.render_lifecycle(window, cx);
         }
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
@@ -446,17 +447,19 @@ impl Render for ConduitApp {
             if let Some(id) = self.selected_session {
                 conversation = conversation.children(self.render_chat_approval(id, window, cx));
             }
-            let composer = {
+            if self.selected_workspace.is_some() || selected.is_some() {
+                let composer = {
+                    #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
+                    let _span = chat::profiling::host_span("composer_build");
+                    self.render_composer(ChatLayout::Coding, window, cx)
+                };
                 #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
-                let _span = chat::profiling::host_span("composer_build");
-                self.render_composer(ChatLayout::Coding, window, cx)
-            };
-            #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
-            let composer = chat::profiling::host_element(
-                composer,
-                ["composer_layout", "composer_prepaint", "composer_paint"],
-            );
-            conversation = conversation.child(composer);
+                let composer = chat::profiling::host_element(
+                    composer,
+                    ["composer_layout", "composer_prepaint", "composer_paint"],
+                );
+                conversation = conversation.child(composer);
+            }
             conversation
         };
         conversation = conversation.child(self.notification_banner(cx));

@@ -19,6 +19,17 @@ fn all_workspaces_use_stable_ids_and_removed_sessions_are_unavailable(cx: &mut T
             assert_eq!(list["items"].as_array().unwrap().len(), 2);
             assert_eq!(list["items"][1]["running_count"], 1);
             let second = list["items"][1]["id"].as_str().unwrap().to_owned();
+            let (restarted, _requests) = Host::start("", None).unwrap();
+            assert_ne!(host.epoch(), restarted.epoch());
+            assert_eq!(
+                workspace_id(&restarted, &app.store.workspaces[1].path),
+                second
+            );
+            assert_ne!(
+                workspace_id(&restarted, PathBuf::from("C:/one/conduit").as_path()),
+                workspace_id(&restarted, PathBuf::from("C:/two/conduit").as_path())
+            );
+            restarted.stop();
             let sessions = app
                 .remote_read(
                     &host,
@@ -97,7 +108,7 @@ fn remote_create_and_chat_target_another_workspace_without_switching_desktop(
             )
             .unwrap();
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert!(
                 app.store.workspaces[1]
                     .sessions
@@ -159,6 +170,7 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
                     Read::Messages {
                         session: 2,
                         before: None,
+                        tools: false,
                     },
                     cx,
                 )
@@ -191,6 +203,12 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
             let done = app.remote_read(&host, Read::Session(2), cx).unwrap();
             assert_eq!(done["state"], "idle");
             assert!(done["run_id"].is_null());
+            let system = app.remote_read(&host, Read::System, cx).unwrap();
+            let completion = &system["notifications"]["items"][0];
+            assert_eq!(completion["session"], "2");
+            assert_eq!(completion["run"], live["run_id"]);
+            assert_eq!(completion["outcome"], "completed");
+            assert_eq!(completion["created_at"], done["created_at"]);
         })
     });
     host.stop();
@@ -264,6 +282,7 @@ fn external_native_activity_blocks_writes_and_local_runtime_takes_precedence(
                     version: model_version(&host, app.session(2).unwrap()),
                     channel: ModelChannel::Cli,
                     model: None,
+                    reasoning_effort: None,
                 };
                 assert_eq!(
                     app.remote_write(&host, "external-model", model, cx)
@@ -366,12 +385,14 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
             let catalog = app.remote_read(&host, Read::Models(2), cx).unwrap();
             assert!(!catalog.to_string().contains("api_key"));
             assert!(!catalog.to_string().contains("base_url"));
+            crate::remote::client::models::Catalog::parse(catalog.clone(), "2").unwrap();
             let expected = catalog["version"].as_str().unwrap().to_owned();
             let change = |version: String, model: &str| Write::Model {
                 session: 2,
                 version,
                 channel: ModelChannel::Provider("phone-service".into()),
                 model: Some(model.into()),
+                reasoning_effort: None,
             };
             app.session_mut(2).unwrap().provider = Provider::Codex;
             assert_eq!(
@@ -409,7 +430,7 @@ fn remote_models_validate_version_catalog_and_busy_state_and_save_to_target(
             app.remote_write(&host, "model", change(expected.clone(), "model-b"), cx)
                 .unwrap();
             app.persistence.flush();
-            app.poll_remote(cx);
+            app.poll_remote(window, cx);
             assert_eq!(app.session(2).unwrap().model.as_deref(), Some("model-b"));
             assert_eq!(app.selected_session, Some(1));
             assert_eq!(app.input.read(cx).value().as_ref(), "keep draft");
@@ -431,7 +452,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "remote-model-rollback");
     let (host, _requests) = Host::start("", None).unwrap();
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             add_model_service(app);
             for later in [false, true] {
@@ -447,6 +468,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
                         version: expected,
                         channel: ModelChannel::Provider("phone-service".into()),
                         model: Some("model-b".into()),
+                        reasoning_effort: None,
                     },
                     cx,
                 )
@@ -455,7 +477,7 @@ fn remote_model_save_failure_rolls_back_without_overwriting_later_desktop_choice
                     app.session_mut(2).unwrap().model = Some("model-a".into());
                 }
                 app.persistence.flush();
-                app.poll_remote(cx);
+                app.poll_remote(window, cx);
                 assert_eq!(
                     app.session(2).unwrap().model,
                     if later {

@@ -586,8 +586,12 @@ impl ConduitApp {
                     .child(
                         div()
                             .debug_selector(move || format!("engine-enabled-{index}"))
+                            .h(ui_text_size(28.))
+                            .flex()
+                            .items_center()
                             .child(
                                 Switch::new(("engine-enabled", index))
+                                    .small()
                                     .checked(enabled)
                                     .label(conduit::i18n::text_static("settings.cli.enable_engine"))
                                     .accessibility_label(format!(
@@ -658,7 +662,7 @@ impl ConduitApp {
                     .gap_2()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(palette().border))
+                    .border_color(settings_group_border())
                     .child(
                         h_flex()
                             .w_full()

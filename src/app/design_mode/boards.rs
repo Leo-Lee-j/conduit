@@ -10,6 +10,7 @@ impl ConduitApp {
             && !self.closing
             && self.design_project().is_some_and(|p| {
                 p.id == project
+                    && p.ensure_supported().is_ok()
                     && p.design_session == self.selected_session
                     && self
                         .selected_workspace_path()
@@ -160,6 +161,10 @@ impl ConduitApp {
             return prompt;
         };
         let boards = project.artboards();
+        let Ok(handler) = project.project_type.handler() else {
+            return prompt;
+        };
+        let preferred_entry = handler.preferred_entry();
         let selected = project.selected_artboard();
         let Ok(execution) = project.working_directory(Store::path().parent().unwrap()) else {
             return prompt;
@@ -172,9 +177,10 @@ impl ConduitApp {
         let mut context = serde_json::json!({
             "source_workspace": project.workspace,
             "execution_directory": execution,
-            "selected_working_artboard": board.map(|b| b.name.as_str()).unwrap_or("index.html"),
+            "project_type": project.project_type,
+            "selected_working_artboard": board.map(|b| b.name.as_str()).unwrap_or(preferred_entry),
             "working_directory": board.map(|b| b.root.as_path()).unwrap_or(&execution),
-            "entry": board.map(|b| b.entry.as_path()).unwrap_or(Path::new("index.html")),
+            "entry": board.map(|b| b.entry.as_path()).unwrap_or(Path::new(preferred_entry)),
             "other_artboards": others,
         });
         if let Some(revision) = project.viewed() {
@@ -206,9 +212,10 @@ impl ConduitApp {
         };
         format!(
             "Conduit design context for this turn (current selection supersedes older working-copy locations):\n{context}\n\n\
-             This session runs in the application-managed execution_directory. Save all generated files there. \
-             The source_workspace is reference context only; do not write product code there during Design. \
-             For a new prototype, write index.html and relative assets in working_directory; the canvas discovers it automatically. \
+             This session runs in the application-managed execution_directory, where you have full working access. Save all generated files there. \
+             The source_workspace is read-only reference context: you may read it, but never create, modify, move or delete anything there during Design. \
+             Writes outside the execution_directory are rejected; do not try to work around this with shell commands. \
+             For a new design, write {preferred_entry} and relative assets in working_directory; the canvas discovers it automatically. \
              When the user asks for new A/B variants, create their HTML files only inside the selected working_directory. \
              After writing the files, add their relative HTML paths to .conduit-artboards.json in that same directory \
              so they appear on the canvas. Preserve existing entries. Example: {{\"entries\":[\"A.html\",\"B.html\"]}}.\n\n{prompt}"

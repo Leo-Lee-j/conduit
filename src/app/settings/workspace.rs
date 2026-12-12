@@ -14,8 +14,9 @@ impl ConduitApp {
             let margin = if viewport.width < px(700.) { 12. } else { 24. };
             let app = view.read(cx);
             let scale = (app.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE).max(1.);
-            let width = (f32::from(viewport.width) - margin * 2.).clamp(0., 1000. * scale);
-            let height = (f32::from(viewport.height) - margin * 2.).clamp(0., 680. * scale);
+            let (max_width, max_height) = (1120., 760.);
+            let width = (f32::from(viewport.width) - margin * 2.).clamp(0., max_width * scale);
+            let height = (f32::from(viewport.height) - margin * 2.).clamp(0., max_height * scale);
             if initial_focus.replace(false) {
                 let view = view.downgrade();
                 // Wait until this instance has a focus tree. A closing dialog
@@ -157,7 +158,7 @@ impl ConduitApp {
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
-                    .px_4()
+                    .px(settings_content_inset())
                     .py_3()
                     .gap_3()
                     .border_b_1()
@@ -231,9 +232,6 @@ impl ConduitApp {
         content: SettingsContent,
         view: Entity<Self>,
     ) -> impl IntoElement {
-        let route =
-            SettingsRoute::from_index(self.settings_ui.page).unwrap_or(SettingsRoute::General);
-        let (_, title, _) = navigation::PAGES[route.navigation_index()];
         v_flex()
             .flex_1()
             .min_w_0()
@@ -243,59 +241,29 @@ impl ConduitApp {
                     div()
                         .id("settings-category-bar")
                         .debug_selector(|| "settings-category-bar".into())
-                        .px_4()
+                        .px(settings_content_inset())
                         .py_2()
                         .border_b_1()
                         .border_color(rgb(palette().border))
                         .flex_shrink_0()
-                        .child(self.settings_category_selector(view)),
+                        .child(self.settings_category_selector(view.clone())),
                 )
             })
-            .when(!compact || searching, |pane| {
-                pane.child(
-                    v_flex()
-                        .id("settings-page-heading")
-                        .debug_selector(|| "settings-page-heading".into())
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .px_4()
-                        .pt_4()
-                        .pb_3()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(ui_text_size(20.))
-                                .line_height(relative(1.3))
-                                .font_semibold()
-                                .child(if searching {
-                                    conduit::i18n::text_static("settings.workspace.search_results")
-                                } else {
-                                    conduit::i18n::source(title)
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .line_height(relative(1.5))
-                                .text_color(rgb(palette().muted))
-                                .child(if searching {
-                                    conduit::i18n::text_static(
-                                        "settings.workspace.search_description",
-                                    )
-                                } else {
-                                    route.description()
-                                }),
-                        ),
-                )
-            })
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(settings_content_inset())
+                    .py_2()
+                    .child(self.settings_breadcrumbs(searching, view)),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .w_full()
-                    .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
                     .child(content.into_element()),
             )
     }
@@ -313,17 +281,12 @@ impl ConduitApp {
                     .value()
                     .is_empty()
                     || self.settings_ui.appearance_modified_only
-                    || self.settings_ui.appearance_group.is_some()
-                    || self.settings_ui.group.is_some())
+                    || self.settings_ui.appearance_group.is_some())
             {
                 self.clear_appearance_filters(window, cx);
                 return;
             }
-            if self.settings_ui.page == 3 && self.connection_settings.engine_detail_open {
-                self.connection_settings.engine_detail_open = false;
-                self.settings_ui.focus.focus(window, cx);
-                cx.notify();
-            } else if self.settings_ui.page == 8 && self.connection_settings.service_detail_open {
+            if self.settings_ui.page == 8 && self.connection_settings.service_detail_open {
                 self.connection_settings.service_detail_open = false;
                 self.settings_ui.focus.focus(window, cx);
                 cx.notify();
@@ -374,7 +337,7 @@ impl ConduitApp {
             .debug_selector(|| "settings-workspace-footer".into())
             .flex_shrink_0()
             .min_h(px(32.))
-            .px_4()
+            .px(settings_content_inset())
             .py_1()
             .gap_2()
             .flex_wrap()

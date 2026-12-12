@@ -7,17 +7,20 @@ use serde_json::{Value, json};
 mod automation;
 mod claude_blocks;
 mod claude_commands;
+mod claude_continuation;
 mod claude_tasks;
 mod codex_async_input;
 mod codex_commands;
 mod codex_fork;
 mod codex_items;
 mod codex_model_switch;
+mod codex_provider_resume;
 #[cfg(windows)]
 mod codex_windows;
 #[cfg(all(test, windows))]
 #[path = "protocol/codex_windows/integration_tests.rs"]
 mod codex_windows_integration_tests;
+mod design_confinement;
 pub(crate) mod file_proposals;
 mod notifications;
 mod opencode;
@@ -229,12 +232,15 @@ pub struct Protocol {
     model: Option<String>,
     permission: PermissionLevel,
     tool_policy: ToolPolicy,
+    /// Design conversation: writes stay inside `cwd`; see design_confinement.
+    design_confined: bool,
     codex_automation_config_pending: bool,
     reasoning_effort: crate::providers::ReasoningEffort,
     codex_reasoning: reasoning::CodexReasoning,
     codex_async_input: Option<codex_async_input::PendingInput>,
     codex_fork_id: Option<String>,
     codex_model_switch: codex_model_switch::Recovery,
+    codex_provider_resume_retried: bool,
     agents: subagents::Agents,
     route: crate::providers::RuntimeRoute,
     text_only: bool,
@@ -249,6 +255,7 @@ pub struct Protocol {
     claude_text_blocks: claude_blocks::Blocks,
     claude_thinking_blocks: claude_blocks::Blocks,
     claude_task_list: crate::task_list::claude::Tracker,
+    claude_continuation: claude_continuation::Continuation,
     tool_inputs: std::collections::HashMap<String, Value>,
     presentation: presentation::Presentation,
     #[cfg(test)]
@@ -323,10 +330,12 @@ impl Protocol {
             codex_async_input: None,
             codex_fork_id: None,
             codex_model_switch: Default::default(),
+            codex_provider_resume_retried: false,
             agents: Default::default(),
             route: Default::default(),
             permission: PermissionLevel::default(),
             tool_policy: ToolPolicy::default(),
+            design_confined: false,
             codex_automation_config_pending: false,
             text_only: false,
             thread_id: None,
@@ -340,6 +349,7 @@ impl Protocol {
             claude_text_blocks: Default::default(),
             claude_thinking_blocks: Default::default(),
             claude_task_list: Default::default(),
+            claude_continuation: Default::default(),
             tool_inputs: Default::default(),
             presentation: Default::default(),
             #[cfg(test)]
@@ -363,13 +373,27 @@ impl Protocol {
         self.provider
     }
     pub fn with_permission(mut self, permission: PermissionLevel) -> Self {
-        self.permission = self.tool_policy.permission(permission);
+        self.permission = self.confined_permission(self.tool_policy.permission(permission));
         self
     }
     pub fn with_tool_policy(mut self, tool_policy: ToolPolicy) -> Self {
         self.tool_policy = tool_policy;
-        self.permission = tool_policy.permission(self.permission);
+        self.permission = self.confined_permission(tool_policy.permission(self.permission));
         self
+    }
+    /// Design conversations work at workspace scope inside their managed
+    /// directory, whatever the session selected, and never escalate.
+    pub fn with_design_confinement(mut self, confined: bool) -> Self {
+        self.design_confined = confined;
+        self.permission = self.confined_permission(self.permission);
+        self
+    }
+    fn confined_permission(&self, permission: PermissionLevel) -> PermissionLevel {
+        if self.design_confined && self.tool_policy != ToolPolicy::Automation {
+            PermissionLevel::WorkspaceWrite
+        } else {
+            permission
+        }
     }
     pub fn with_additional_directories(mut self, directories: Vec<std::path::PathBuf>) -> Self {
         self.additional_directories = directories;
@@ -393,7 +417,7 @@ impl Protocol {
     /// An explicit full-access selection may also authorize the current turn's
     /// approval gates. It does not pretend to reconfigure a running CLI sandbox.
     pub fn enable_full_access(&mut self) {
-        if !self.text_only && self.tool_policy != ToolPolicy::Automation {
+        if !self.text_only && !self.design_confined && self.tool_policy != ToolPolicy::Automation {
             self.permission = PermissionLevel::FullAccess;
         }
     }
@@ -410,6 +434,10 @@ impl Protocol {
             )
         } else if self.permission == PermissionLevel::ReadOnly {
             Some(false)
+        } else if self.design_confined && self.provider == Provider::Claude {
+            // Claude has no native write sandbox: settle path-checkable tools
+            // here and leave unverifiable commands to the user.
+            design_confinement::claude_decision(&self.cwd, approval)
         } else if self.permission == PermissionLevel::WorkspaceWrite
             && self.provider == Provider::Codex
         {
@@ -494,6 +522,7 @@ impl Protocol {
         if !self.text_only
             && self.tool_policy == ToolPolicy::Chat
             && self.permission == PermissionLevel::WorkspaceWrite
+            && !self.design_confined
         {
             for directory in &self.additional_directories {
                 if directory.is_absolute() {
@@ -623,6 +652,7 @@ impl Protocol {
                 if !self.text_only
                     && self.tool_policy == ToolPolicy::Chat
                     && self.permission != PermissionLevel::ReadOnly
+                    && !self.design_confined
                 {
                     for directory in &self.additional_directories {
                         if directory.is_absolute() {
@@ -793,14 +823,24 @@ impl Protocol {
             }
             Provider::OpenCode => self.text_only && value["type"] == "text",
         };
+        let continuation =
+            (self.provider == Provider::Claude).then(|| claude_continuation::Frame::of(&value));
         let mut step = match self.provider {
             Provider::Qoder | Provider::Gemini => unreachable!("Engine uses its own CliAdapter"),
             Provider::Codex => self.codex(value),
+            // Synthetic timer frame: never parsed as CLI output.
+            Provider::Claude if continuation.as_ref().is_some_and(|frame| frame.tick) => {
+                Step::new()
+            }
             Provider::Claude => self.claude(value),
             Provider::OpenCode => self.opencode(value),
         };
         if self.provider != Provider::OpenCode {
             self.agents.publish(&mut step);
+        }
+        if let Some(frame) = &continuation {
+            self.track_claude_continuation(frame);
+            self.hold_for_claude_continuation(&mut step);
         }
         if self.provider != Provider::OpenCode
             && step.done
@@ -809,7 +849,8 @@ impl Protocol {
         {
             self.agents.main_done = true;
             step.done = false;
-        } else if self.agents.main_done && !self.agents.active() {
+        } else if self.agents.main_done && !self.agents.active() && !self.claude_continuation.queued
+        {
             step.done = true;
         }
         step
@@ -830,6 +871,9 @@ impl Protocol {
         if let Some(error) = v.get("error")
             && v.get("id").is_some()
         {
+            if self.retry_codex_resume_provider(&v, &mut step) {
+                return step;
+            }
             step.done = true;
             step.error = Some(pretty(error));
             return step;

@@ -2,7 +2,8 @@
 use super::plugin_ui::right::{RightBody, RightView};
 use super::*;
 use crate::notifications::{
-    Center, Level, Lifecycle, Notice, Presentation, Record, Source, Target, history::History,
+    ApprovalCategory, Center, Level, Lifecycle, Notice, Presentation, Record, Source, Target,
+    history::History,
 };
 use conduit::plugins::{builtins, ids::ViewId, state::ViewInstanceKey};
 use gpui::Anchor;
@@ -442,6 +443,85 @@ impl ConduitApp {
             .child(body);
         RightBody::Content(content.into_any_element()).into()
     }
+    fn notification_approval_stats(&self) -> Option<AnyElement> {
+        let target = self
+            .selected_session
+            .and_then(|session| self.session_notice_target(session))?;
+        let since = unix_now().saturating_sub(30 * 24 * 60 * 60);
+        let rows: Vec<_> = [
+            ApprovalCategory::Command,
+            ApprovalCategory::NetworkAccess,
+            ApprovalCategory::FileChange,
+            ApprovalCategory::PermissionExpansion,
+            ApprovalCategory::Tool,
+        ]
+        .into_iter()
+        .filter_map(|category| {
+            let stats = self
+                .notifications
+                .center
+                .approval_stats(&target, category, since);
+            let total = stats.total();
+            (total > 0).then(|| {
+                conduit::i18n::format(
+                    "notifications.approvals.stats_rate",
+                    &[
+                        ("category", category.label().to_owned()),
+                        ("allowed", stats.allowed.to_string()),
+                        ("total", total.to_string()),
+                        (
+                            "rate",
+                            (u64::from(stats.allowed) * 100 / u64::from(total)).to_string(),
+                        ),
+                    ],
+                )
+            })
+        })
+        .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let heading = conduit::i18n::text_static("notifications.approvals.stats_heading");
+        Some(
+            v_flex()
+                .id("notification-approval-stats")
+                .debug_selector(|| "notification-approval-stats".into())
+                .role(Role::Group)
+                .aria_label(heading)
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .border_t_1()
+                .border_color(rgb(palette().border))
+                .child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .font_medium()
+                        .child(heading),
+                )
+                .children(rows.into_iter().map(|row| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(ui_text_size(11.))
+                        .child(row)
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(ui_text_size(10.))
+                        .text_color(rgb(palette().muted))
+                        .child(conduit::i18n::text_static(
+                            "notifications.approvals.stats_note",
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn notification_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.notifications.sync_list();
         let unread_only = self.notifications.unread_only;
@@ -575,6 +655,9 @@ impl ConduitApp {
                             })),
                     ),
             )
+            .when_some(self.notification_approval_stats(), |body, stats| {
+                body.child(stats)
+            })
             .when_some(self.notifications.history.error.clone(), |body, error| {
                 // The pinned Alert has no accessible-name builder. Name its
                 // group so the persistent diagnostic can be read on Windows.
@@ -954,7 +1037,12 @@ impl ConduitApp {
         self.dismiss_read_toasts(window, cx);
         self.refresh_notifications(cx);
     }
-    fn open_notification(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_notification(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.closing {
             return;
         }
@@ -965,7 +1053,19 @@ impl ConduitApp {
             .and_then(|record| record.target.clone());
         self.read_notification(id, window, cx);
         self.notifications.target_error = None;
+        let remote_target = matches!(&target, Some(Target::RemoteSession { .. }));
         let valid = match target {
+            Some(target @ Target::RemoteSession { .. }) => {
+                #[cfg(feature = "remote")]
+                {
+                    self.open_remote_notification(&target, window, cx)
+                }
+                #[cfg(not(feature = "remote"))]
+                {
+                    let _ = target;
+                    false
+                }
+            }
             Some(target @ Target::Session { session, .. }) => {
                 let index = self.notification_session_index(&target);
                 if let Some(index) = index {
@@ -1020,7 +1120,12 @@ impl ConduitApp {
         if !valid {
             self.notifications.target_error = Some((
                 id,
-                conduit::i18n::text_static("notifications.target_no_longer_exists").into(),
+                conduit::i18n::text_static(if remote_target {
+                    "remote_desktop.notice_unavailable"
+                } else {
+                    "notifications.target_no_longer_exists"
+                })
+                .into(),
             ));
             self.open_right_view(&ViewId::new(builtins::NOTIFICATIONS).unwrap(), window, cx);
         }

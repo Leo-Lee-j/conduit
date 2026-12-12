@@ -1,7 +1,15 @@
 //! Loopback HTTP transport. The desktop entity owns all workspace state.
 pub(crate) mod access;
 pub(crate) mod activity;
+pub(crate) mod client;
+pub(crate) mod diff;
+pub(crate) mod discovery;
+pub(crate) mod host_store;
+pub(crate) mod hosts;
+pub(crate) mod notices;
+pub(crate) mod scope;
 mod server;
+pub(crate) mod settings;
 pub(crate) mod tailscale;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +21,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub(crate) use server::{Host, LiveMessage};
+pub(crate) use server::{Host, LiveMessage, PairedDevice, PairingLink};
 
 pub(crate) const PORT: u16 = 47831;
 pub(crate) const MAX_TEXT: usize = 256 * 1024;
@@ -26,7 +34,7 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-fn secret() -> std::io::Result<String> {
+pub(crate) fn secret() -> std::io::Result<String> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -93,6 +101,16 @@ pub(crate) type Reply = Result<Value, Fault>;
 
 pub(crate) enum Read {
     System,
+    Catalog {
+        full: bool,
+    },
+    Settings,
+    SessionDefaults(crate::domain::Provider),
+    Providers {
+        offset: usize,
+        limit: usize,
+    },
+    Provider(String),
     Workspaces {
         offset: usize,
     },
@@ -103,12 +121,15 @@ pub(crate) enum Read {
     },
     Session(u64),
     Models(u64),
+    Permission(u64),
     Metadata(u64),
     Approvals(u64),
     Messages {
         session: u64,
         before: Option<usize>,
+        tools: bool,
     },
+    ToolDiff(diff::Target),
 }
 
 #[derive(Deserialize)]
@@ -120,6 +141,25 @@ pub(crate) struct MetadataPatch {
 }
 
 pub(crate) enum Write {
+    Settings {
+        version: String,
+        patch: settings::SettingsPatch,
+    },
+    SessionDefaults {
+        engine: crate::domain::Provider,
+        version: String,
+        patch: settings::DefaultsPatch,
+    },
+    CreateProvider(settings::CreateProvider),
+    PatchProvider {
+        id: String,
+        version: String,
+        patch: settings::ProviderPatch,
+    },
+    DeleteProvider {
+        id: String,
+        version: String,
+    },
     Create {
         workspace: String,
         engine: String,
@@ -143,6 +183,12 @@ pub(crate) enum Write {
         version: String,
         channel: crate::providers::ModelChannel,
         model: Option<String>,
+        reasoning_effort: Option<crate::providers::ReasoningEffort>,
+    },
+    Permission {
+        session: u64,
+        version: String,
+        permission: crate::domain::PermissionLevel,
     },
     Approval {
         session: u64,
@@ -150,6 +196,25 @@ pub(crate) enum Write {
         ticket: String,
         action: ApprovalAction,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capability {
+    Control,
+    Configure,
+}
+
+impl Write {
+    pub(crate) fn capability(&self) -> Capability {
+        match self {
+            Self::Settings { .. }
+            | Self::SessionDefaults { .. }
+            | Self::CreateProvider(_)
+            | Self::PatchProvider { .. }
+            | Self::DeleteProvider { .. } => Capability::Configure,
+            _ => Capability::Control,
+        }
+    }
 }
 
 pub(crate) enum ApprovalAction {

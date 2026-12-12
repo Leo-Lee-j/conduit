@@ -25,28 +25,10 @@ impl SettingPage {
     fn into_page(
         self,
         group: Option<usize>,
-        view: Entity<ConduitApp>,
+        _view: Entity<ConduitApp>,
     ) -> gpui_kit::component::setting::SettingPage {
         if let Some(group) = group.and_then(|index| self.groups.get(index)).cloned() {
-            self.page
-                .group(group)
-                .title("")
-                .header_style(&settings_actions_style())
-                .title_suffix(move |_, _| {
-                    let view = view.clone();
-                    Button::new("settings-show-full-page")
-                        .debug_selector(|| "settings-show-full-page".into())
-                        .small()
-                        .ghost()
-                        .label(conduit::i18n::text_static(
-                            "settings.connections.view_full_page",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |app, cx| {
-                                app.select_settings_page(app.settings_ui.page, window, cx);
-                            })
-                        })
-                })
+            self.page.group(group)
         } else {
             self.page.groups(self.groups)
         }
@@ -66,21 +48,9 @@ fn settings_page(title: &'static str, icon: FullIconName) -> SettingPage {
 }
 
 /// Horizontal inset for content rendered directly in the settings workspace.
-/// This matches the inset used by the shared `SettingPage` component.
-pub(super) fn settings_content_inset() -> f32 {
-    16.
-}
-
-/// Wider windows add breathing room, not larger forms or controls.
-pub(super) const SETTINGS_CONTENT_MAX_WIDTH: f32 = 1120.;
-
-fn settings_actions_style() -> StyleRefinement {
-    StyleRefinement::default()
-        .px(px(settings_content_inset()))
-        .py(px(8.))
-        .border_0()
-        .flex_shrink_0()
-        .bg(chrome_background(palette().canvas))
+/// Scales with the UI font, matching the shared `SettingPage` component.
+pub(super) fn settings_content_inset() -> Rems {
+    ui_text_size(16.)
 }
 
 /// A route supplies its body and any persistent controls. The workspace owns
@@ -128,7 +98,7 @@ impl SettingsContent {
 
 mod controls;
 pub(in crate::app) use controls::{
-    SettingsControl, settings_dropdown, settings_input, settings_textarea,
+    SettingsControl, settings_choice, settings_input, settings_textarea,
 };
 
 fn settings_controls(
@@ -152,16 +122,18 @@ fn settings_scroll_area(id: &'static str) -> Stateful<Div> {
         .min_h_0()
         .min_w_0()
         .overflow_y_scroll()
-        .p_4()
+        .py_4()
+        .px(settings_content_inset())
         .gap_3()
 }
 
 fn settings_group_style() -> StyleRefinement {
     StyleRefinement::default()
         .min_w_0()
-        .rounded(px(8.))
+        .rounded(px(6.))
         .border_1()
         .border_color(settings_group_border())
+        .bg(rgb(palette().surface))
         .p_3()
 }
 
@@ -207,23 +179,25 @@ fn accordion_fields(
     )
 }
 
+/// The same compact surface frames standard rows and custom settings content.
+fn settings_row_style() -> StyleRefinement {
+    settings_group_style()
+        .min_h(ui_text_size(60.))
+        .justify_center()
+        .px_4()
+        .py_3()
+}
+
 pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
     SettingGroup::new()
         .variant(GroupBoxVariant::Normal)
         .title(title)
         .gap_2()
         .text_size(ui_text_size(14.))
-        .font_semibold()
-        .content_style(
-            &settings_group_style()
-                .rounded_none()
-                .border_0()
-                .border_t_1()
-                .px_0()
-                .py_2()
-                .gap_2()
-                .font_normal(),
-        )
+        .font_medium()
+        .item_style(&settings_row_style())
+        .item_icon(FullIconName::Settings)
+        .content_style(&StyleRefinement::default().gap_1().font_normal())
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.
@@ -584,9 +558,10 @@ mod general;
 mod management;
 mod model_management;
 mod services;
-use management::{management_badge, management_toolbar};
+use management::{management_badge, management_body, management_toolbar};
 #[path = "settings/models.rs"]
 mod model_sync;
+mod review_experiences;
 pub(super) use connections::ConnectionsUi;
 #[path = "settings/extensions.rs"]
 mod extensions_view;
@@ -670,10 +645,24 @@ impl ConduitApp {
         self.settings_ui
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        // Root restores the trigger when it survives. A startup opening may
-        // have no trigger, so keep workbench shortcuts reachable in that case.
-        if window.focused(cx).is_none() {
-            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        // Keep Root's restored focus when it still belongs to the visible host.
+        // Home and the compact artwork pane have no mounted composer/sidebar.
+        if self.design_ui.mode != design_mode::WorkMode::Coding {
+            if let Some(focus) = &self.design_ui.lifecycle_focus
+                && !focus.contains_focused(window, cx)
+            {
+                focus.focus(window, cx);
+            }
+        } else if window.focused(cx).is_none()
+            || self.settings_ui.focus.contains_focused(window, cx)
+        {
+            if self.selected_workspace.is_some() || self.selected_session.is_some() {
+                self.input.read(cx).focus_handle(cx).focus(window, cx);
+            } else {
+                // The empty workbench has no composer mounted in its focus tree.
+                // Focusing its retained input would leave global shortcuts unreachable.
+                self.focus_sidebar(window, cx);
+            }
         }
         cx.notify();
     }

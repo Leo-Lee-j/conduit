@@ -66,6 +66,7 @@ pub(super) fn import_artwork(
     Ok(final_path)
 }
 
+#[cfg(test)]
 pub fn capture_revision(
     root: &Path,
     entry: &Path,
@@ -79,6 +80,7 @@ pub fn capture_revision(
 /// destination is a private snapshot library outside the selected artwork tree.
 /// Files and a manifest are flushed in a sibling staging directory, then renamed
 /// together. Nothing in DesignState is changed, including on any failure.
+#[cfg(test)]
 pub fn capture_revision_with_limits(
     root: &Path,
     entry: &Path,
@@ -86,7 +88,37 @@ pub fn capture_revision_with_limits(
     task: &crate::workflow::WorkItem,
     limits: CaptureLimits,
 ) -> DesignResult<DesignRevision> {
-    capture_inner(root, entry, destination, task, limits, || {})
+    capture_inner(
+        root,
+        entry,
+        destination,
+        task,
+        limits,
+        Some(ProjectType::default()),
+        || {},
+    )
+}
+
+pub(crate) fn capture_project_revision(
+    project: &DesignProject,
+    root: &Path,
+    entry: &Path,
+    destination: &Path,
+    task: &crate::workflow::WorkItem,
+) -> DesignResult<DesignRevision> {
+    project.ensure_supported()?;
+    if project.task_id != task.id || project.workspace != task.workspace {
+        return Err("Design project and capture task do not match.".into());
+    }
+    capture_inner(
+        root,
+        entry,
+        destination,
+        task,
+        CaptureLimits::default(),
+        Some(project.project_type.clone()),
+        || {},
+    )
 }
 
 fn capture_inner(
@@ -95,8 +127,12 @@ fn capture_inner(
     destination: &Path,
     task: &crate::workflow::WorkItem,
     limits: CaptureLimits,
+    project_type: Option<ProjectType>,
     after_copy: impl FnOnce(),
 ) -> DesignResult<DesignRevision> {
+    if let Some(project_type) = &project_type {
+        project_type.handler()?;
+    }
     validate_task(task)?;
     validate_limits(limits)?;
     let entry = relative(entry)?;
@@ -153,7 +189,8 @@ fn capture_inner(
         files: first.files.clone(),
         requirements: task.into(),
         limits,
-        format_version: 1,
+        format_version: if project_type.is_some() { 2 } else { 1 },
+        project_type,
         publication: None,
     };
     revision.sha256 = revision_hash(&revision)?;
@@ -201,6 +238,7 @@ pub fn load_revision(snapshot_root: &Path) -> DesignResult<DesignRevision> {
         serde_json::from_slice(&bytes).map_err(|e| format!("Invalid design manifest: {e}"))?;
     revision.snapshot_root = root.path.clone();
     validate_revision(&revision)?;
+    revision.project_type()?.handler()?;
     let content = root.path.join("files");
     let content_guard = directory(&content, false)?;
     let captured = scan(&content_guard.path, revision.limits, false, None)?;
@@ -213,6 +251,7 @@ pub fn load_revision(snapshot_root: &Path) -> DesignResult<DesignRevision> {
 
 pub fn verify_revision(revision: &DesignRevision) -> DesignResult<()> {
     validate_revision(revision)?;
+    revision.project_type()?.handler()?;
     let loaded = load_revision(&revision.snapshot_root)?;
     let mut expected = revision.clone();
     expected.snapshot_root = directory(&revision.snapshot_root, false)?.path;
@@ -422,8 +461,8 @@ fn validate_limits(limits: CaptureLimits) -> DesignResult<()> {
 }
 
 pub(super) fn validate_revision(revision: &DesignRevision) -> DesignResult<()> {
-    if revision.format_version != 1
-        || revision.id.is_empty()
+    revision.project_type()?;
+    if revision.id.is_empty()
         || revision.id.len() > 128
         || !revision
             .id
@@ -478,22 +517,39 @@ pub(super) fn validate_revision(revision: &DesignRevision) -> DesignResult<()> {
     Ok(())
 }
 
-fn revision_hash(revision: &DesignRevision) -> DesignResult<String> {
+pub(super) fn revision_hash(revision: &DesignRevision) -> DesignResult<String> {
     // snapshot_root is excluded so an immutable snapshot library can be restored
     // from backup at a different location without changing content identity.
-    let encoded = serde_json::to_vec(&(
-        "conduit-design-v1",
-        &revision.id,
-        revision.task_id,
-        &revision.workspace,
-        &revision.source_root,
-        &revision.entry,
-        revision.created_at,
-        &revision.files,
-        &revision.requirements,
-        revision.limits,
-        revision.format_version,
-    ))
+    let encoded = if revision.format_version == 1 {
+        serde_json::to_vec(&(
+            "conduit-design-v1",
+            &revision.id,
+            revision.task_id,
+            &revision.workspace,
+            &revision.source_root,
+            &revision.entry,
+            revision.created_at,
+            &revision.files,
+            &revision.requirements,
+            revision.limits,
+            revision.format_version,
+        ))
+    } else {
+        serde_json::to_vec(&(
+            "conduit-design-v2",
+            &revision.id,
+            revision.task_id,
+            &revision.workspace,
+            &revision.source_root,
+            &revision.entry,
+            revision.created_at,
+            &revision.files,
+            &revision.requirements,
+            revision.limits,
+            revision.format_version,
+            &revision.project_type,
+        ))
+    }
     .map_err(|e| e.to_string())?;
     Ok(format!("{:x}", Sha256::digest(encoded)))
 }
@@ -634,6 +690,24 @@ fn publish(_stage: &Path, _destination: &Path) -> DesignResult<()> {
 }
 
 #[cfg(test)]
+pub(super) fn capture_legacy_revision(
+    root: &Path,
+    entry: &Path,
+    destination: &Path,
+    task: &crate::workflow::WorkItem,
+) -> DesignResult<DesignRevision> {
+    capture_inner(
+        root,
+        entry,
+        destination,
+        task,
+        CaptureLimits::default(),
+        None,
+        || {},
+    )
+}
+
+#[cfg(test)]
 pub(super) fn capture_with_hook(
     root: &Path,
     entry: &Path,
@@ -647,6 +721,7 @@ pub(super) fn capture_with_hook(
         destination,
         task,
         CaptureLimits::default(),
+        Some(ProjectType::default()),
         hook,
     )
 }

@@ -215,6 +215,15 @@ impl Render for TurnDiffPreview {
         let selected = self.selected;
         let edit = &self.edits[self.selected];
         let mode = self.state.read(cx).mode();
+        let risk_details = (!self.parse_failed)
+            .then(|| {
+                crate::review::risk::Assessment::from_files(
+                    self.state.read(cx).files(),
+                    edit.truncated,
+                )
+                .details()
+            })
+            .flatten();
         let mut toolbar = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -444,6 +453,21 @@ impl Render for TurnDiffPreview {
                         )
                     }),
             )
+            .when_some(risk_details, |view, details| {
+                view.child(
+                    div()
+                        .id("turn-diff-risk-hint")
+                        .debug_selector(|| "turn-diff-risk-hint".into())
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .text_size(ui_text_size(11.))
+                        .text_color(rgb(palette().muted))
+                        .border_b_1()
+                        .border_color(rgb(palette().border))
+                        .child(details),
+                )
+            })
             .when(mode == DiffMode::Split && !self.parse_failed, |view| {
                 view.child(
                     h_flex()

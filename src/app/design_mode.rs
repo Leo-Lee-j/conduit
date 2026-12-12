@@ -16,6 +16,9 @@ mod startup;
 mod storage;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
+mod type_picker;
+#[cfg(all(test, feature = "ui-tests"))]
+mod type_tests;
 mod views;
 mod working_copy;
 
@@ -30,6 +33,7 @@ pub(crate) enum WorkMode {
 #[derive(Default)]
 pub(super) struct DesignUi {
     pub mode: WorkMode,
+    pub(in crate::app) lifecycle_focus: Option<FocusHandle>,
     home_reason: Option<&'static str>,
     preview: Option<preview::Preview>,
     // An explicit close or a failed open stays closed until the view changes or
@@ -47,6 +51,7 @@ pub(super) struct DesignUi {
     storage_attempt: Option<(u64, u64)>,
     discovery_pending: bool,
     discovery_at: Option<std::time::Instant>,
+    brief_panel_visible: bool,
 }
 
 struct PendingSave {
@@ -56,10 +61,10 @@ struct PendingSave {
     created: Option<CreatedSession>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct NavigationTarget {
-    pub(super) workspace: PathBuf,
-    pub(super) session: Option<u64>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NavigationTarget {
+    pub(crate) workspace: PathBuf,
+    pub(crate) session: Option<u64>,
 }
 
 struct CreatedSession {
@@ -108,6 +113,22 @@ impl ConduitApp {
         })
     }
 
+    pub(super) fn remember_coding_target(&mut self) {
+        if self.design_ui.mode != WorkMode::Coding {
+            return;
+        }
+        let Some(target) = self.design_navigation_target() else {
+            return;
+        };
+        if self.store.ui.last_coding_target.as_ref() != Some(&target)
+            || self.store.ui.last_work_mode != WorkMode::Coding
+        {
+            self.store.ui.last_coding_target = Some(target);
+            self.store.ui.last_work_mode = WorkMode::Coding;
+            self.dirty = true;
+        }
+    }
+
     fn restore_design_navigation(
         &mut self,
         target: NavigationTarget,
@@ -145,6 +166,9 @@ impl ConduitApp {
         // The ordinary exit recovery owns edited drafts. A crash immediately
         // after handoff can recover the initial draft from the durable binding.
         for project in &self.store.design.projects {
+            if project.ensure_supported().is_err() {
+                continue;
+            }
             for binding in project
                 .implementation
                 .iter()

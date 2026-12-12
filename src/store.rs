@@ -64,6 +64,9 @@ pub struct UiSettings {
     pub remember_work_mode: bool,
     #[serde(default)]
     pub last_work_mode: crate::app::design_mode::WorkMode,
+    /// Durable coding location, independent of one-shot draft recovery files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_coding_target: Option<crate::app::design_mode::NavigationTarget>,
     /// Installed data plugins stay enabled unless explicitly disabled.
     #[serde(default)]
     pub plugins: conduit::plugin_packages::Preferences,
@@ -324,6 +327,7 @@ impl Default for UiSettings {
         Self {
             remember_work_mode: false,
             last_work_mode: Default::default(),
+            last_coding_target: None,
             plugins: Default::default(),
             encourager: Default::default(),
             run_configs_enabled: false,
@@ -605,7 +609,7 @@ pub struct Store {
     >,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDefaults {
     #[serde(default)]
     pub channel: crate::providers::ModelChannel,
@@ -924,6 +928,13 @@ impl Store {
             .map(|path| usage_path_aliases.get(&path).cloned().unwrap_or(path))
             .filter(|path| paths.contains(path))
             .collect();
+        // Bookmarks must follow the same registered path migration, including
+        // Windows short names. Do not resolve an unrelated stale bookmark.
+        if let Some(target) = &mut state.ui.last_coding_target
+            && let Some(path) = usage_path_aliases.get(&target.workspace)
+        {
+            target.workspace.clone_from(path);
+        }
         for workspace in state
             .usage_ledger
             .observations
@@ -1533,6 +1544,7 @@ mod tests {
         };
         store.save_to(&path).unwrap();
         store.workspaces[0].sessions.push(SessionRecord {
+            command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),
             is_subagent: false,
@@ -1923,16 +1935,27 @@ mod tests {
         let value = serde_json::json!({
             "version": 2,
             "workspaces": [{"path": alias, "sessions": []}],
-            "ui": {"pinned_workspaces": [alias, missing]}
+            "ui": {
+                "pinned_workspaces": [alias, missing],
+                "last_coding_target": {"workspace": alias, "session": null}
+            }
         });
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let restored = Store::load_from(&path).unwrap();
         let canonical = directory.canonicalize().unwrap();
         assert_eq!(restored.workspaces[0].path, canonical);
+        assert_eq!(
+            restored.ui.last_coding_target.as_ref().unwrap().workspace,
+            canonical
+        );
         assert_eq!(restored.ui.pinned_workspaces, HashSet::from([canonical]));
         restored.save_to(&path).unwrap();
         let reloaded = Store::load_from(&path).unwrap();
         assert_eq!(reloaded.ui.pinned_workspaces, restored.ui.pinned_workspaces);
+        assert_eq!(
+            reloaded.ui.last_coding_target,
+            restored.ui.last_coding_target
+        );
         fs::remove_file(path).unwrap();
         fs::remove_dir(directory.join("child")).unwrap();
         // Empty workspaces create no transcript blobs.

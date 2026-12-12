@@ -41,6 +41,7 @@ pub(super) struct PluginUi {
     context: ContextTracker,
     snapshot: PluginContext,
     state: WorkbenchState,
+    right_preference: Option<(ViewId, bool)>,
     renderers: BTreeMap<String, NavigationAdapter>,
     right_renderers: BTreeMap<String, right::RightAdapter>,
     session_data: BTreeMap<SessionKey, Entity<session_data::Sections>>,
@@ -141,6 +142,7 @@ impl PluginUi {
             context,
             snapshot,
             state,
+            right_preference: None,
             renderers,
             right_renderers: right::core_renderers(),
             session_data: BTreeMap::new(),
@@ -238,16 +240,19 @@ impl PluginUi {
         self.state
             .reconcile(&self.registry, &self.snapshot)
             .expect("core fallbacks remain registered");
-        // Open the inspector once on entering a conversation. Streaming/context
-        // updates must respect a panel the user closed or selected manually.
-        if session_changed
-            && self.snapshot.input().session.is_some()
-            && let Ok(request) = self.registry.prepare_view(
-                &ViewId::new(builtins::SESSION_DATA).unwrap(),
-                &self.snapshot,
-            )
-        {
-            let _ = self.state.open(&self.registry, &request, &self.snapshot);
+        // Choose the inspector only on first entry. Retain the user's view and
+        // open/closed preference even when it is temporarily unavailable.
+        if session_changed && self.snapshot.input().session.is_some() {
+            let (view, open) = self
+                .right_preference
+                .get_or_insert_with(|| (ViewId::new(builtins::SESSION_DATA).unwrap(), true))
+                .clone();
+            if let Ok(request) = self.registry.prepare_view(&view, &self.snapshot) {
+                let _ = self.state.open(&self.registry, &request, &self.snapshot);
+                if !open {
+                    self.state.close_right();
+                }
+            }
         }
         self.commands
             .retain(|_, binding| self.registry.is_registered(&binding.registration));
@@ -701,9 +706,8 @@ impl ConduitApp {
         if let Some(branch) = current_branch {
             button = button.child(
                 div()
-                    .max_w(px(120.))
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(ui_text_size(12.))
                     .child(branch),
             );

@@ -210,16 +210,11 @@ impl ConduitApp {
         let discover = self.extensions_ui.discovery[index].discover;
         let installed_view = view.clone();
         let discover_view = view.clone();
-        let tabs = h_flex()
-            .debug_selector(|| "extension-mode-tabs".into())
-            .gap_1()
-            .flex_shrink_0()
+        let tabs = super::management::management_mode_tabs("extension-mode-tabs", discover)
             .child(
-                resource_button("extensions-installed-tab")
-                    .small()
-                    .ghost()
+                Tab::new()
+                    .debug_selector(|| "extensions-installed-tab".into())
                     .label(text("installed"))
-                    .selected(!discover)
                     .on_click(move |_, _, cx| {
                         installed_view.update(cx, |app, cx| {
                             app.extensions_ui.discovery[index].discover = false;
@@ -229,12 +224,9 @@ impl ConduitApp {
                     }),
             )
             .child(
-                resource_button("extensions-discover-tab")
-                    .small()
-                    .ghost()
+                Tab::new()
                     .debug_selector(|| "extensions-discover-tab".into())
                     .label(text("discover"))
-                    .selected(discover)
                     .on_click(move |_, window, cx| {
                         discover_view.update(cx, |app, cx| {
                             app.show_extension_discovery(index, window, cx)
@@ -487,8 +479,8 @@ impl ConduitApp {
             .collect();
         let mut body = v_flex().size_full().min_w_0().min_h_0().child(
             v_flex()
-                .px(px(settings_content_inset()))
-                .pt_2()
+                .px(settings_content_inset())
+                .pt_3()
                 .gap_2()
                 .flex_shrink_0()
                 .child(
@@ -496,10 +488,10 @@ impl ConduitApp {
                         .gap_2()
                         .flex_wrap()
                         .child(
-                            settings_dropdown("catalog-source")
+                            settings_choice("catalog-source")
                                 .min_w(ui_text_size(32.))
                                 .label(state.source.label())
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .choices(move |mut menu, _, _| {
                                     let sources = if index == 1 {
                                         vec![Source::McpRegistry]
                                     } else {
@@ -508,8 +500,8 @@ impl ConduitApp {
                                     for source in sources {
                                         let view = source_view.clone();
                                         menu =
-                                            menu.item(PopupMenuItem::new(source.label()).on_click(
-                                                move |_, window, cx| {
+                                            menu.item(ChoiceItem::new(source.label()).on_select(
+                                                move |window, cx| {
                                                     view.update(cx, |app, cx| {
                                                         let state =
                                                             &mut app.extensions_ui.discovery[index];
@@ -540,27 +532,34 @@ impl ConduitApp {
                                 }),
                         )
                         .child(
-                            settings_dropdown("catalog-scope")
+                            settings_choice("catalog-scope")
                                 .debug_selector(|| "catalog-scope".into())
                                 .min_w(ui_text_size(32.))
                                 .max_w(px(280.))
                                 .accessibility_label(scope.clone())
                                 .tooltip(scope.clone())
-                                .child(div().min_w_0().truncate().child(scope))
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .label(scope)
+                                .choices(move |mut menu, _, cx| {
                                     for (path, name) in &choices {
                                         let path = path.clone();
                                         let view = scope_view.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                                move |_, window, cx| {
+                                        menu = menu.item(
+                                            ChoiceItem::new(name.clone())
+                                                .value(format!("{path:?}"))
+                                                .checked(
+                                                    path == scope_view
+                                                        .read(cx)
+                                                        .extensions_ui
+                                                        .workspace,
+                                                )
+                                                .on_select(move |window, cx| {
                                                     view.update(cx, |app, cx| {
                                                         app.extensions_ui.workspace = path.clone();
                                                         app.ensure_extensions(window, cx, false);
                                                         cx.notify();
                                                     });
-                                                },
-                                            ));
+                                                }),
+                                        );
                                     }
                                     menu
                                 }),
@@ -685,7 +684,7 @@ impl ConduitApp {
                     )
                 }),
         );
-        let mut entries = settings_scroll_area("extension-catalog-list");
+        let mut entries = management_body("extension-catalog-list");
         let mut resources = resource_list();
         if state.entries.is_empty() && !state.loading && state.feedback.is_none() {
             entries = entries.child(note(text("empty")));

@@ -3,6 +3,7 @@ use super::*;
 use crate::usage_ledger::ApiRequestOutcome;
 impl ConduitApp {
     pub(super) fn poll_streams(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let poll_started = Instant::now();
         self.maintain_file_proposals(cx);
         self.poll_child_controls(window, cx);
         self.poll_child_histories(cx);
@@ -15,7 +16,8 @@ impl ConduitApp {
             cx.notify();
         }
         let follow = self.at_bottom && !self.timeline.read(cx).wheel_pending(self);
-        // A global fair budget limits both concurrent streams and large events.
+        // This budget bounds dequeueing, not event application or postprocessing.
+        let drain_started = Instant::now();
         let mut incoming = Vec::new();
         let mut ids = self
             .session_control
@@ -51,6 +53,7 @@ impl ConduitApp {
                 }
             }
         }
+        let drain_elapsed = drain_started.elapsed();
         if self.store.ui.performance_monitor {
             self.performance
                 .update(cx, |monitor, _| monitor.record_events(incoming.len()));
@@ -398,6 +401,19 @@ impl ConduitApp {
                         );
                     }
                     let finished_run = self.session_control.runs.remove(&id);
+                    #[cfg(feature = "remote")]
+                    if let Some(run) = &finished_run
+                        && matches!(run.intent, crate::commands::RequestIntent::Message)
+                        && let Some(created_at) = self.session(id).map(|session| session.created_at)
+                    {
+                        self.remote.completions.record(
+                            id,
+                            created_at,
+                            &run.usage_key,
+                            error.is_some(),
+                            cancelled || run.runtime.is_cancelled(),
+                        );
+                    }
                     let fork = finished_run.as_ref().is_some_and(|run| {
                         matches!(run.intent, crate::commands::RequestIntent::Fork(_))
                     });
@@ -792,6 +808,7 @@ impl ConduitApp {
                         .runs
                         .get(&id)
                         .map(|run| run.worktree.clone());
+                    let mut observed_command = None;
                     if let Some(session) = self.session_mut(id) {
                         let old_len = session.messages.len();
                         let shape = |item: &ChatItem| {
@@ -811,6 +828,10 @@ impl ConduitApp {
                         {
                             files_changed = true;
                         }
+                        let observation_key = match &other {
+                            Event::Tool { key, .. } => Some(format!("{prefix}-{key}")),
+                            _ => None,
+                        };
                         let previous_shape = match &other {
                             Event::Delta { key, .. }
                             | Event::Text { key, .. }
@@ -823,6 +844,7 @@ impl ConduitApp {
                         if let Some(changed_index) =
                             apply_event_indexed(session, &prefix, other, &mut index)
                         {
+                            observed_command = observation_key;
                             if session.messages[changed_index].kind == ItemKind::Tool
                                 && let Some(root) = &file_root
                             {
@@ -858,6 +880,9 @@ impl ConduitApp {
                     }
                     if let Some(run) = self.session_control.runs.get_mut(&id) {
                         run.message_index = index;
+                    }
+                    if let Some(key) = observed_command {
+                        self.observe_review_command(id, &key, cx);
                     }
                 }
             }
@@ -922,6 +947,12 @@ impl ConduitApp {
         }
         for id in completed_turns {
             self.dispatch_queued_message(id, cx);
+        }
+        if self.store.ui.performance_monitor && !ids.is_empty() {
+            let elapsed = poll_started.elapsed();
+            self.performance.update(cx, |monitor, _| {
+                monitor.record_stream_poll(elapsed, drain_elapsed)
+            });
         }
     }
 }
