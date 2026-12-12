@@ -111,8 +111,13 @@ fn workspace_row_opens_remote_reader_without_stacking_dialogs_or_touching_local_
     cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     cx.update(|window, cx| {
-        assert_eq!(window.active_dialog_count(cx), 1);
+        // The management dialog closes; the session opens as a main-area tab.
+        assert_eq!(window.active_dialog_count(cx), 0);
         let app = app.read(cx);
+        assert!(matches!(
+            app.active_document(),
+            Some(crate::app::files::DocumentTab::Remote(_))
+        ));
         assert!(app.remote.desktop.readers.contains_key(&RemoteSessionId {
             host: HostId("navigation-host".into()),
             session: "42".into()

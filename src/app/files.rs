@@ -51,6 +51,8 @@ pub(super) enum DocumentTab {
     Chat(u64),
     File(u64),
     Diff(u64),
+    /// A session on another Conduit, shown as a full-page document over Main.
+    Remote(u64),
 }
 impl DocumentTab {
     pub(super) fn chat(self) -> Option<u64> {
@@ -478,6 +480,7 @@ impl ConduitApp {
             .active
             .map(DocumentTab::Usage)
             .or_else(|| self.github_ui.active.map(DocumentTab::PullRequest))
+            .or_else(|| self.active_remote.map(DocumentTab::Remote))
             .or_else(|| self.active_diff.map(DocumentTab::Diff))
             .or_else(|| self.active_file.map(DocumentTab::File))
             .or_else(|| self.selected_session.map(DocumentTab::Chat))
@@ -498,7 +501,10 @@ impl ConduitApp {
         {
             return;
         }
-        let overlay = matches!(tab, DocumentTab::Usage(_) | DocumentTab::PullRequest(_));
+        let overlay = matches!(
+            tab,
+            DocumentTab::Usage(_) | DocumentTab::PullRequest(_) | DocumentTab::Remote(_)
+        );
         let overlay_return = self.content_overlay_return();
         if overlay {
             self.remember_content_overlay();
@@ -518,6 +524,10 @@ impl ConduitApp {
         if !matches!(tab, DocumentTab::Settings) {
             self.usage_ui.active = None;
             self.github_ui.active = None;
+            if self.active_remote.take().is_some() && !matches!(tab, DocumentTab::Remote(_)) {
+                // Hidden remote tabs stop polling until shown again.
+                self.activate_remote_document(None, cx);
+            }
         }
         if !matches!(tab, DocumentTab::Settings) && self.settings_ui.open {
             self.close_settings(window, cx);
@@ -545,6 +555,17 @@ impl ConduitApp {
             self.focus_main_pane();
         }
         match tab {
+            DocumentTab::Remote(id) => {
+                if self.remote_document_view(id).is_none() {
+                    return;
+                }
+                // Remote sessions never change the local workspace or session.
+                self.active_file = None;
+                self.active_diff = None;
+                self.active_remote = Some(id);
+                self.activate_remote_document(Some(id), cx);
+                cx.notify();
+            }
             DocumentTab::PullRequest(id) => {
                 let Some(panel) = self.github_ui.panels.get(&id).cloned() else {
                     return;
@@ -775,6 +796,12 @@ impl ConduitApp {
             if let DocumentTab::Diff(id) = tab {
                 self.files.diffs.remove(id);
             }
+            if let DocumentTab::Remote(id) = tab {
+                self.close_remote_document(*id, cx);
+                if self.active_remote == Some(*id) {
+                    self.active_remote = None;
+                }
+            }
             if let DocumentTab::File(id) = tab {
                 if let Some(document) = self.files.documents.remove(id)
                     && let Some(image) = document.image
@@ -794,7 +821,9 @@ impl ConduitApp {
         // own return route instead of skipping straight back to the chat.
         if closing_settings
             && closing_active
-            && (self.usage_ui.active.is_some() || self.github_ui.active.is_some())
+            && (self.usage_ui.active.is_some()
+                || self.github_ui.active.is_some()
+                || self.active_remote.is_some())
             && let Some(previous) = self
                 .active_document()
                 .filter(|tab| self.open_tabs.contains(tab))
@@ -805,7 +834,12 @@ impl ConduitApp {
         if closing_active
             && matches!(
                 active,
-                Some(DocumentTab::Settings | DocumentTab::Usage(_) | DocumentTab::PullRequest(_))
+                Some(
+                    DocumentTab::Settings
+                        | DocumentTab::Usage(_)
+                        | DocumentTab::PullRequest(_)
+                        | DocumentTab::Remote(_)
+                )
             )
             && let Some(previous) = overlay_return.filter(|tab| !tabs.contains(tab))
         {
@@ -2350,7 +2384,7 @@ impl ConduitApp {
 
     fn tab_workspace(&self, tab: &DocumentTab) -> Option<PathBuf> {
         match *tab {
-            DocumentTab::Settings => None,
+            DocumentTab::Settings | DocumentTab::Remote(_) => None,
             DocumentTab::PullRequest(id) => self.github_ui.roots.get(&id).cloned(),
             DocumentTab::Usage(id) => self.usage_ui.roots.get(&id).cloned(),
             DocumentTab::Chat(id) => self
@@ -2408,6 +2442,17 @@ impl ConduitApp {
         let mut previous_workspace = None;
         for tab in tabs.iter().copied() {
             let (title, tooltip, icon, running, unread, selector) = match tab {
+                DocumentTab::Remote(id) => {
+                    let (title, host) = self.remote_document_label(id, cx);
+                    (
+                        title,
+                        host,
+                        Icon::new(FullIconName::Network).small().into_any_element(),
+                        false,
+                        false,
+                        format!("remote-tab-{id}"),
+                    )
+                }
                 DocumentTab::PullRequest(id) => (
                     self.github_ui
                         .panels
@@ -2547,6 +2592,7 @@ impl ConduitApp {
                 DocumentTab::Settings => "settings-tab-close".to_owned(),
                 DocumentTab::Usage(id) => format!("usage-tab-close-{id}"),
                 DocumentTab::PullRequest(id) => format!("pr-tab-close-{id}"),
+                DocumentTab::Remote(id) => format!("remote-tab-close-{id}"),
                 DocumentTab::Chat(id) => format!("session-tab-close-{id}"),
                 DocumentTab::File(id) => format!("file-tab-close-{id}"),
                 DocumentTab::Diff(id) => format!("diff-tab-close-{id}"),
@@ -5309,7 +5355,7 @@ mod navigation_tests {
         use DocumentTab::*;
         let opened = vec![Chat(2), File(1), Settings, Chat(1), Diff(2), File(2)];
         let grouped = grouped_tabs(&opened, |tab| match tab {
-            Settings => None,
+            Settings | Remote(_) => None,
             Chat(id) | File(id) | Diff(id) | Usage(id) | PullRequest(id) => {
                 Some(PathBuf::from(format!("workspace-{id}")))
             }

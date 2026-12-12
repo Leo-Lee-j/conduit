@@ -160,6 +160,16 @@ impl RemoteReader {
         self.input.read(cx).value().to_string()
     }
 
+    /// The remote session's title once its metadata has loaded.
+    pub(super) fn title(&self) -> Option<String> {
+        self.session
+            .as_ref()?
+            .get("title")?
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_owned)
+    }
+
     pub(super) fn new(
         saved: SavedHost,
         id: String,
@@ -385,8 +395,11 @@ impl Render for RemoteReader {
         let mut body = v_flex()
             .id("remote-session-reader")
             .debug_selector(|| "remote-session-reader".into())
-            .h((window.viewport_size().height - px(200.)).clamp(px(160.), px(700.)))
+            // Fills the main area like a local conversation document.
+            .size_full()
+            .min_h_0()
             .min_w_0()
+            .p_4()
             .gap_2()
             .text_sm()
             .child(

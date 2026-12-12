@@ -1045,6 +1045,7 @@ impl ConduitApp {
         }
         self.usage_ui.active = None;
         self.github_ui.active = None;
+        self.active_remote = None;
         self.active_file = None;
         self.active_diff = None;
         self.selected_workspace = None;
@@ -1133,6 +1134,7 @@ impl ConduitApp {
         }
         self.usage_ui.active = None;
         self.github_ui.active = None;
+        self.active_remote = None;
         self.active_file = None;
         self.active_diff = None;
         self.selected_workspace = Some(workspace);
@@ -1970,6 +1972,7 @@ impl ConduitApp {
         self.selected_workspace = Some(index);
         self.usage_ui.active = None;
         self.github_ui.active = None;
+        self.active_remote = None;
         self.active_file = None;
         self.active_diff = None;
         self.selected_session = Some(id);

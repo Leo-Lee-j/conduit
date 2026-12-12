@@ -105,6 +105,8 @@ mod project_files;
 mod queue;
 #[cfg(feature = "remote")]
 mod remote;
+#[cfg(not(feature = "remote"))]
+mod remote_tabs_disabled;
 mod runtime;
 mod search;
 mod search_worker;
@@ -228,6 +230,8 @@ pub struct ConduitApp {
     open_tabs: Vec<DocumentTab>,
     active_file: Option<u64>,
     active_diff: Option<u64>,
+    /// Open remote-session document; its reader lives in `remote.desktop`.
+    active_remote: Option<u64>,
     usage_ui: usage::UsageUi,
     github_ui: github::GithubUi,
     files: files::FileBrowser,
@@ -965,6 +969,7 @@ impl ConduitApp {
                 .collect(),
             active_file: None,
             active_diff: None,
+            active_remote: None,
             usage_ui: usage::UsageUi::default(),
             github_ui: github::GithubUi::default(),
             files: files::FileBrowser::default(),

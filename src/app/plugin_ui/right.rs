@@ -237,6 +237,7 @@ impl ConduitApp {
             && self.active_diff.is_none()
             && self.usage_ui.active.is_none()
             && self.github_ui.active.is_none()
+            && self.active_remote.is_none()
     }
 
     pub(in crate::app) fn right_view_visible(&self) -> bool {

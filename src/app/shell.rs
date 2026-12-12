@@ -285,6 +285,8 @@ impl Render for ConduitApp {
         let message_count = selected.as_ref().map_or(0, |session| session.message_count);
         let content_route = if let Some(id) = self.github_ui.active {
             format!("github:{id}")
+        } else if let Some(id) = self.active_remote {
+            format!("remote:{id}")
         } else if let Some(id) = self.usage_ui.active {
             format!("usage:{id}")
         } else if let Some(id) = self.active_diff {
@@ -322,8 +324,7 @@ impl Render for ConduitApp {
         self.sync_chat_rows();
         if self.store.ui.performance_monitor {
             let timeline_visible = message_count > 0
-                && self.usage_ui.active.is_none()
-                && self.github_ui.active.is_none()
+                && !self.content_overlay_open()
                 && self.active_diff.is_none()
                 && self.active_file.is_none();
             self.performance.update(cx, |monitor, _| {
@@ -400,6 +401,17 @@ impl Render for ConduitApp {
                 .h_full()
                 .child(self.session_tab_bar(cx))
                 .child(panel)
+        } else if let Some(reader) = self
+            .active_remote
+            .and_then(|id| self.remote_document_view(id))
+        {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .child(self.session_tab_bar(cx))
+                .child(div().flex_1().min_h_0().child(reader))
         } else if let Some(panel) = self
             .usage_ui
             .active
@@ -471,15 +483,12 @@ impl Render for ConduitApp {
         );
         let title_bar = self.render_workbench_title_bar(cx);
         let conversation = self.render_content_panes(conversation.into_any_element(), cx);
-        let conversation = if self.usage_ui.active.is_some() || self.github_ui.active.is_some() {
+        let conversation = if self.content_overlay_open() {
             conversation
         } else {
             self.with_terminal_panel(conversation, window, cx)
         };
-        let conversation = if self.branch_navigation_open()
-            && self.usage_ui.active.is_none()
-            && self.github_ui.active.is_none()
-        {
+        let conversation = if self.branch_navigation_open() && !self.content_overlay_open() {
             let state =
                 window.use_keyed_state("branch-split", cx, |_, _| ResizableState::default());
             let height = (f32::from(window.viewport_size().height) / 3.).clamp(180., 800.);
@@ -520,10 +529,12 @@ impl Render for ConduitApp {
         } else {
             content.into_any_element()
         };
-        let conversation = v_flex().flex_1().min_w_0().h_full().child(content).when(
-            self.usage_ui.active.is_none() && self.github_ui.active.is_none(),
-            |layout| layout.child(toolbar),
-        );
+        let conversation = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(content)
+            .when(!self.content_overlay_open(), |layout| layout.child(toolbar));
         // Both sidebars use the same resizable panels and overlay handles.
         // A nested group keeps the right sidebar independent of left navigation.
         let (detail_panel, overlay) = self.render_detail_dock(window, cx);

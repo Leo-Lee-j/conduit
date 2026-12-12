@@ -28,6 +28,10 @@ pub(super) struct DesktopRemote {
     readers: HashMap<RemoteSessionId, Entity<reader::RemoteReader>>,
     workspaces: HashMap<(HostId, String), Entity<workspace::WorkspaceView>>,
     notices: remote::notices::Tracker,
+    /// Main-area tabs: document ID to remote session, and back.
+    documents: HashMap<u64, RemoteSessionId>,
+    document_ids: HashMap<RemoteSessionId, u64>,
+    next_document: u64,
 }
 
 fn text(key: &str) -> String {
@@ -617,6 +621,8 @@ impl ConduitApp {
         body.into_any_element()
     }
 
+    /// Opens a remote session as a main-area tab. Local selection and drafts
+    /// are untouched; only the reader for the shown tab keeps polling.
     pub(in crate::app) fn open_remote_session(
         &mut self,
         target: &RemoteSessionId,
@@ -634,33 +640,86 @@ impl ConduitApp {
         else {
             return;
         };
-        let name = saved.profile.name.clone();
-        let session = target.session.clone();
         for view in self.remote.desktop.workspaces.values() {
             view.update(cx, |view, cx| view.suspend(cx));
         }
-        for (id, reader) in &self.remote.desktop.readers {
-            if id != target {
+        let session = target.session.clone();
+        let desktop = &mut self.remote.desktop;
+        desktop
+            .readers
+            .entry(target.clone())
+            .or_insert_with(|| cx.new(|cx| reader::RemoteReader::new(saved, session, window, cx)));
+        let id = match desktop.document_ids.get(target) {
+            Some(id) => *id,
+            None => {
+                desktop.next_document += 1;
+                let id = desktop.next_document;
+                desktop.documents.insert(id, target.clone());
+                desktop.document_ids.insert(target.clone(), id);
+                id
+            }
+        };
+        let tab = files::DocumentTab::Remote(id);
+        if !self.open_tabs.contains(&tab) {
+            self.open_tabs.push(tab);
+        }
+        self.select_document(tab, window, cx);
+    }
+
+    fn remote_document_reader(&self, id: u64) -> Option<&Entity<reader::RemoteReader>> {
+        let target = self.remote.desktop.documents.get(&id)?;
+        self.remote.desktop.readers.get(target)
+    }
+
+    /// Shows one remote tab and pauses every other reader's polling.
+    pub(in crate::app) fn activate_remote_document(
+        &mut self,
+        id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = id.and_then(|id| self.remote.desktop.documents.get(&id).cloned());
+        for (target, reader) in &self.remote.desktop.readers {
+            if Some(target) == shown.as_ref() {
+                reader.update(cx, |reader, cx| reader.refresh(cx));
+            } else {
                 reader.update(cx, |reader, cx| reader.suspend(cx));
             }
         }
-        let reader = self
+    }
+
+    pub(in crate::app) fn remote_document_view(&self, id: u64) -> Option<AnyElement> {
+        self.remote_document_reader(id)
+            .map(|reader| reader.clone().into_any_element())
+    }
+
+    /// Tab title and tooltip: session title, then host name.
+    pub(in crate::app) fn remote_document_label(&self, id: u64, cx: &App) -> (String, String) {
+        let Some(target) = self.remote.desktop.documents.get(&id) else {
+            return (text("remote_session"), String::new());
+        };
+        let host = self
             .remote
-            .desktop
-            .readers
-            .entry(target.clone())
-            .or_insert_with(|| cx.new(|cx| reader::RemoteReader::new(saved, session, window, cx)))
-            .clone();
-        reader.update(cx, |reader, cx| reader.refresh(cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let reader = reader.clone();
-            let closing = reader.clone();
-            dialog
-                .title(format!("{} · {name}", text("remote_session")))
-                .w(px(900.))
-                .on_close(move |_, _, cx| closing.update(cx, |reader, cx| reader.suspend(cx)))
-                .content(move |content, _, _| content.child(reader.clone()))
-        });
+            .hosts
+            .hosts
+            .get(&target.host)
+            .map(|host| host.profile.name.clone())
+            .unwrap_or_else(|| target.host.0.clone());
+        let title = self
+            .remote_document_reader(id)
+            .and_then(|reader| reader.read(cx).title())
+            .unwrap_or_else(|| target.session.clone());
+        (title, host)
+    }
+
+    pub(in crate::app) fn close_remote_document(&mut self, id: u64, cx: &mut Context<Self>) {
+        let desktop = &mut self.remote.desktop;
+        let Some(target) = desktop.documents.remove(&id) else {
+            return;
+        };
+        desktop.document_ids.remove(&target);
+        if let Some(reader) = desktop.readers.remove(&target) {
+            reader.update(cx, |reader, cx| reader.disconnect(cx));
+        }
     }
 }
 
@@ -749,8 +808,13 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
-            assert!(window.has_active_dialog(cx));
+            // Opens in the main area as a tab, not a dialog.
+            assert!(!window.has_active_dialog(cx));
             let app = app.read(cx);
+            assert_eq!(
+                app.active_document(),
+                Some(crate::app::files::DocumentTab::Remote(1))
+            );
             assert_eq!(app.selected_session, Some(1));
             assert_eq!(app.selected_workspace, Some(0));
             assert_eq!(app.input.read(cx).value().as_str(), "local unsent draft");
@@ -768,16 +832,44 @@ mod tests {
             original.update(cx, |reader, cx| {
                 reader.set_test_draft("remote draft", window, cx)
             });
-            window.close_all_dialogs(cx);
-            app.update(cx, |app, cx| app.open_remote_session(&target, window, cx));
-            let reopened = app.read(cx).remote.desktop.readers[&target].clone();
+            // Leave for the local chat, then reopen: same tab, reader and draft.
+            app.update(cx, |app, cx| {
+                app.select_document(crate::app::files::DocumentTab::Chat(1), window, cx);
+                assert_eq!(app.active_remote, None);
+                app.open_remote_session(&target, window, cx);
+            });
+            let app_ref = app.read(cx);
+            let reopened = app_ref.remote.desktop.readers[&target].clone();
             assert_eq!(original.entity_id(), reopened.entity_id());
             assert_eq!(reopened.read(cx).test_draft(cx), "remote draft");
             assert_eq!(
-                app.read(cx).input.read(cx).value().as_str(),
+                app_ref
+                    .open_tabs
+                    .iter()
+                    .filter(|tab| matches!(tab, crate::app::files::DocumentTab::Remote(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                app_ref.input.read(cx).value().as_str(),
                 "local unsent draft"
             );
-            window.close_all_dialogs(cx);
+            assert!(!window.has_active_dialog(cx));
+            // Closing the tab releases its reader and returns to the local chat.
+            let tab = crate::app::files::DocumentTab::Remote(1);
+            app.update(cx, |app, cx| app.close_documents(&[tab], window, cx));
+            let app_ref = app.read(cx);
+            assert!(!app_ref.remote.desktop.readers.contains_key(&target));
+            assert!(!app_ref.open_tabs.contains(&tab));
+            assert_eq!(app_ref.active_remote, None);
+            assert_eq!(
+                app_ref.active_document(),
+                Some(crate::app::files::DocumentTab::Chat(1))
+            );
+            assert_eq!(
+                app_ref.input.read(cx).value().as_str(),
+                "local unsent draft"
+            );
         });
     }
 }

@@ -38,7 +38,9 @@ pub(super) struct State {
 
 impl ConduitApp {
     pub(in crate::app) fn content_overlay_open(&self) -> bool {
-        self.usage_ui.active.is_some() || self.github_ui.active.is_some()
+        self.usage_ui.active.is_some()
+            || self.github_ui.active.is_some()
+            || self.active_remote.is_some()
     }
 
     pub(in crate::app) fn remember_content_overlay(&mut self) {
@@ -433,6 +435,7 @@ impl ConduitApp {
                                         DocumentTab::Settings
                                             | DocumentTab::Usage(_)
                                             | DocumentTab::PullRequest(_)
+                                            | DocumentTab::Remote(_)
                                     )
                             })
                         })

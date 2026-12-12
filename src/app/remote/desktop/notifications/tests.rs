@@ -32,7 +32,8 @@ fn remote_notification_opens_only_its_host_session_and_preserves_local_draft(
             let target = record.target.unwrap();
             // Exercise the same central router used by the toast and notification center.
             app.open_notification(record.id, window, cx);
-            assert!(window.has_active_dialog(cx));
+            assert!(!window.has_active_dialog(cx));
+            assert!(matches!(app.active_document(), Some(crate::app::files::DocumentTab::Remote(_))));
             assert!(app.remote.desktop.readers.contains_key(&RemoteSessionId { host: profile.id.clone(), session: "1".into() }));
             assert_eq!((app.selected_workspace, app.selected_session), local);
             assert_eq!(app.input.read(cx).value().as_str(), "local draft");
