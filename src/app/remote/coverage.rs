@@ -162,6 +162,11 @@ fn remote_status_and_streaming_follow_desktop_start_activity_and_completion(
             app.poll_streams(window, cx);
             let live = app.remote_read(&host, Read::Session(2), cx).unwrap();
             assert_eq!(live["state"], "running");
+            // Controllers sort remote workspaces in their sidebar by this.
+            assert_eq!(
+                live["last_activity_at"].as_u64(),
+                Some(app.session(2).unwrap().last_activity_at())
+            );
             assert!(live["run_id"].is_string());
             assert!(live["elapsed_seconds"].is_number());
             let messages = app

@@ -6,9 +6,12 @@ use gpui_kit::component::status_bar::StatusBar;
 
 mod cache;
 mod keyboard;
+pub(in crate::app) use cache::{RemoteSessionRow, RemoteWorkspaceRows};
 #[cfg(all(test, feature = "ui-tests"))]
 mod pin_tests;
 mod projects;
+#[cfg(feature = "remote")]
+mod remote_rows;
 mod sticky;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
@@ -574,10 +577,6 @@ impl ConduitApp {
                 .child(list)
                 .child(self.sticky_workspace_header(cx)),
         );
-        #[cfg(feature = "remote")]
-        {
-            sidebar = sidebar.child(self.remote_hosts_sidebar(cx));
-        }
         sidebar = sidebar.child(
             StatusBar::new()
                 .h(px(STATUS_BAR_HEIGHT))
@@ -611,6 +610,11 @@ impl ConduitApp {
             .set(self.sidebar.rendered_rows.get() + 1);
         let last_child = row.is_last_child(next);
         let list_height = row.list_height(next);
+        // Remote rows have no local workspace index; they draw their own guides.
+        #[cfg(feature = "remote")]
+        if row.is_remote() {
+            return self.render_remote_sidebar_row(row, last_child, list_height, cx);
+        }
         let app_entity = cx.entity();
         let workspace_index = row
             .path()
@@ -1128,6 +1132,26 @@ impl ConduitApp {
                                 this.open_search_dialog(window, cx)
                             })),
                     )
+                    .when(cfg!(feature = "remote"), |row| {
+                        row.child(
+                            Button::new("remote-hosts-add")
+                                .cursor_pointer()
+                                .debug_selector(|| "remote-hosts-add".into())
+                                .icon(FullIconName::Network)
+                                .small()
+                                .ghost()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .p_0()
+                                .rounded(px(8.))
+                                .tooltip(conduit::i18n::text("remote_desktop.add_host"))
+                                .accessibility_label(conduit::i18n::text("remote_desktop.add_host"))
+                                .disabled(!can_edit)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_remote_hosts(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("add-workspace")
                             .cursor_pointer()

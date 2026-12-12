@@ -1327,7 +1327,7 @@ impl ConduitApp {
             })
             .map(|request| json!({"ticket": request.id}));
         json!({"id": id.to_string(), "workspace_id": workspace, "title": shortened(&session.title, 512).0,
-            "created_at": session.created_at, "pending_request": pending_request,
+            "created_at": session.created_at, "last_activity_at": session.last_activity_at(), "pending_request": pending_request,
             "version": version(host, id, self.session_control.revision(id)), "engine": engine_id(session.provider),
             "archived": session.archived, "pinned": session.pinned, "state": state,
             "runtime_source": if active.is_none() && state != "busy" && self.remote_external_state(session).is_some() {"native_history"} else {"desktop"},

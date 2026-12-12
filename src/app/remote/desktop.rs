@@ -24,10 +24,11 @@ pub(super) struct DesktopRemote {
     discovered: Vec<remote::discovery::DiscoveredHost>,
     discovery_error: Option<String>,
     error: Option<String>,
-    expanded: HashSet<String>,
     readers: HashMap<RemoteSessionId, Entity<reader::RemoteReader>>,
     workspaces: HashMap<(HostId, String), Entity<workspace::WorkspaceView>>,
     notices: remote::notices::Tracker,
+    /// Sidebar rows default to expanded, like local workspaces.
+    collapsed: HashSet<String>,
     /// Main-area tabs: document ID to remote session, and back.
     documents: HashMap<u64, RemoteSessionId>,
     document_ids: HashMap<RemoteSessionId, u64>,
@@ -54,6 +55,50 @@ fn status_text(status: &HostStatus) -> String {
         HostStatus::Stale => "stale",
         HostStatus::Failed(_) => "failed",
     })
+}
+
+pub(in crate::app) struct RemoteHostSummary {
+    pub name: String,
+    pub online: bool,
+    pub status: String,
+    /// Last error, or the host address while healthy.
+    pub detail: String,
+}
+
+pub(in crate::app) struct RemoteSessionSummary {
+    pub title: String,
+    pub provider: Option<Provider>,
+    pub running: bool,
+    pub waiting: bool,
+    pub pinned: bool,
+    pub activity: u64,
+}
+
+fn remote_workspace_key(host: &HostId, workspace: &str) -> PathBuf {
+    PathBuf::from(format!("remote://{}/{workspace}", host.0))
+}
+
+/// States in which the remote session is doing work or waiting on the user.
+fn session_running(session: &Value) -> bool {
+    matches!(
+        session["state"].as_str(),
+        Some(
+            "running"
+                | "waiting_approval"
+                | "waiting_input"
+                | "cancelling"
+                | "pending_save"
+                | "external_running"
+        )
+    )
+}
+
+/// Older hosts omit `last_activity_at`; fall back to creation time.
+fn session_activity(session: &Value) -> u64 {
+    session["last_activity_at"]
+        .as_u64()
+        .or_else(|| session["created_at"].as_u64())
+        .unwrap_or(0)
 }
 
 impl ConduitApp {
@@ -143,11 +188,6 @@ impl ConduitApp {
                         self.remote.hosts.remove(&id);
                     }
                     for saved in &store.hosts {
-                        if !self.remote.hosts.hosts.contains_key(&saved.profile.id) {
-                            desktop
-                                .expanded
-                                .insert(format!("host:{}", saved.profile.id.0));
-                        }
                         self.remote.hosts.add(saved.profile.clone());
                     }
                     desktop.store = store;
@@ -254,7 +294,11 @@ impl ConduitApp {
         self.notify_remote_desktop(cx);
     }
 
-    fn remote_desktop_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn remote_desktop_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.poll_remote_desktop(cx);
         self.scan_remote_lan(cx);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(text("name")));
@@ -416,209 +460,192 @@ impl ConduitApp {
         });
     }
 
-    pub(in crate::app) fn remote_hosts_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut body = v_flex()
-            .id("remote-hosts-sidebar")
-            .debug_selector(|| "remote-hosts-sidebar".into())
-            .flex_shrink_0()
-            .min_w_0()
-            .border_t_1()
-            .border_color(rgb(palette().border))
-            .px_2()
-            .py_1()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().text_sm().font_semibold().child(text("hosts")))
-                    .child(
-                        Button::new("remote-hosts-add")
-                            .debug_selector(|| "remote-hosts-add".into())
-                            .icon(IconName::Plus)
-                            .small()
-                            .ghost()
-                            .tooltip(text("add_host"))
-                            .accessibility_label(text("add_host"))
-                            .disabled(!self.writable || self.closing)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.remote_desktop_dialog(window, cx)
-                            })),
-                    ),
-            );
-        let mut list = v_flex()
-            .id("remote-hosts-list")
-            .max_h(px(260.))
-            .overflow_y_scroll()
-            .gap_1();
+    /// Sidebar projection of every synced remote workspace. Hosts without a
+    /// listed workspace keep one placeholder row so their status stays visible.
+    pub(in crate::app) fn remote_sidebar_rows(&self) -> Vec<sidebar::RemoteWorkspaceRows> {
+        let mut result = Vec::new();
         for (id, host) in &self.remote.hosts.hosts {
-            let host_key = format!("host:{}", id.0);
-            let expanded = self.remote.desktop.expanded.contains(&host_key);
-            let toggle_key = host_key.clone();
-            let refresh_id = id.clone();
-            list = list.child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new(SharedString::from(host_key))
-                            .ghost()
-                            .small()
-                            .label(format!(
-                                "{} · {}",
-                                host.profile.name,
-                                status_text(&host.status)
-                            ))
-                            .selected(expanded)
-                            .flex_1()
-                            .min_w_0()
-                            .tooltip(
-                                host.error
-                                    .clone()
-                                    .unwrap_or_else(|| host.profile.origin.clone()),
-                            )
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if !app.remote.desktop.expanded.remove(&toggle_key) {
-                                    app.remote.desktop.expanded.insert(toggle_key.clone());
-                                }
-                                app.notify_remote_desktop(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("refresh-{}", id.0)))
-                            .small()
-                            .ghost()
-                            .label(text("refresh"))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(saved) = app
-                                    .remote
-                                    .desktop
-                                    .store
-                                    .hosts
-                                    .iter()
-                                    .find(|h| h.profile.id == refresh_id)
-                                {
-                                    app.remote.hosts.start_sync(saved);
-                                    app.notify_remote_desktop(cx);
-                                }
-                            })),
-                    ),
-            );
-            if !expanded {
-                continue;
-            }
-            if host.snapshot.workspaces.is_empty() {
-                list = list.child(
-                    div()
-                        .pl_3()
-                        .text_xs()
-                        .text_color(rgb(palette().muted))
-                        .child(text("no_workspaces")),
-                );
-            }
+            let mut listed = false;
             for workspace in &host.snapshot.workspaces {
                 let Some(wid) = workspace["id"].as_str() else {
                     continue;
                 };
-                let key = format!("workspace:{}:{wid}", id.0);
-                let selector = format!("remote-workspace-{}-{wid}", id.0);
-                let open = self.remote.desktop.expanded.contains(&key);
-                let toggle_key = key.clone();
-                list = list.child(
-                    div().pl_2().child(
-                        Button::new(SharedString::from(key))
-                            .debug_selector(move || selector.clone())
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .label(workspace["name"].as_str().unwrap_or(wid).to_owned())
-                            .selected(open)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if !app.remote.desktop.expanded.remove(&toggle_key) {
-                                    app.remote.desktop.expanded.insert(toggle_key.clone());
-                                }
-                                app.notify_remote_desktop(cx);
-                            })),
-                    ),
-                );
-                if !open {
-                    continue;
-                }
-                let manage_host = id.clone();
-                let manage_workspace = wid.to_owned();
-                let manage_name = workspace["name"].as_str().unwrap_or(wid).to_owned();
-                list = list.child(
-                    div().pl_4().child(
-                        Button::new(SharedString::from(format!("remote-manage-{}-{wid}", id.0)))
-                            .small()
-                            .ghost()
-                            .label(text("manage_sessions"))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.open_remote_workspace(
-                                    &manage_host,
-                                    manage_workspace.clone(),
-                                    manage_name.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-                );
+                listed = true;
                 let sessions = host
                     .snapshot
                     .sessions
                     .get(wid)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                if sessions.is_empty() {
-                    list = list.child(
-                        div()
-                            .pl_4()
-                            .text_xs()
-                            .text_color(rgb(palette().muted))
-                            .child(text("no_sessions")),
-                    );
-                }
-                for session in sessions {
-                    let Some(sid) = session["id"].as_str() else {
-                        continue;
-                    };
-                    let target = RemoteSessionId {
-                        host: id.clone(),
-                        session: sid.to_owned(),
-                    };
-                    let title = session["title"].as_str().unwrap_or(sid).to_owned();
-                    let selector = format!("remote-session-{}-{sid}", id.0);
-                    let state = reader::session_state(session);
-                    list = list.child(
-                        div().pl_4().child(
-                            Button::new(SharedString::from(format!(
-                                "remote-session-{}-{sid}",
-                                id.0
-                            )))
-                            .debug_selector(move || selector.clone())
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .label(format!("{title} · {state}"))
-                            .tooltip(title)
-                            .on_click(cx.listener(
-                                move |app, _, window, cx| {
-                                    app.open_remote_session(&target, window, cx);
-                                },
-                            )),
-                        ),
-                    );
-                }
+                let visible = sessions
+                    .iter()
+                    .filter(|session| session["archived"] != true);
+                result.push(sidebar::RemoteWorkspaceRows {
+                    key: remote_workspace_key(id, wid),
+                    host: id.0.clone(),
+                    workspace: Some(wid.to_owned()),
+                    collapsed: self
+                        .remote
+                        .desktop
+                        .collapsed
+                        .contains(&remote_workspace_key(id, wid).to_string_lossy().into_owned()),
+                    running: visible.clone().any(session_running),
+                    activity: visible.clone().map(session_activity).max().unwrap_or(0),
+                    sessions: visible
+                        .filter_map(|session| {
+                            let sid = session["id"].as_str()?;
+                            Some(sidebar::RemoteSessionRow {
+                                id: sid.to_owned(),
+                                title: session["title"].as_str().unwrap_or(sid).to_owned(),
+                                pinned: session["pinned"] == true,
+                            })
+                        })
+                        .collect(),
+                });
+            }
+            if !listed {
+                result.push(sidebar::RemoteWorkspaceRows {
+                    key: PathBuf::from(format!("remote://{}", id.0)),
+                    host: id.0.clone(),
+                    workspace: None,
+                    collapsed: false,
+                    running: false,
+                    activity: 0,
+                    sessions: Vec::new(),
+                });
             }
         }
-        if let Some(error) = &self.remote.desktop.error {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(palette().danger_text))
-                    .child(error.clone()),
-            );
+        result
+    }
+
+    pub(in crate::app) fn open_remote_hosts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_desktop_dialog(window, cx);
+    }
+
+    pub(in crate::app) fn remote_host_summary(&self, host: &str) -> Option<RemoteHostSummary> {
+        let state = self.remote.hosts.hosts.get(&HostId(host.to_owned()))?;
+        Some(RemoteHostSummary {
+            name: state.profile.name.clone(),
+            online: state.status == HostStatus::Ready,
+            status: status_text(&state.status),
+            detail: state
+                .error
+                .clone()
+                .unwrap_or_else(|| state.profile.origin.clone()),
+        })
+    }
+
+    pub(in crate::app) fn remote_workspace_name(&self, host: &str, workspace: &str) -> String {
+        self.remote
+            .hosts
+            .hosts
+            .get(&HostId(host.to_owned()))
+            .and_then(|state| {
+                state
+                    .snapshot
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry["id"] == workspace)
+            })
+            .and_then(|entry| entry["name"].as_str())
+            .unwrap_or(workspace)
+            .to_owned()
+    }
+
+    pub(in crate::app) fn remote_session_summary(
+        &self,
+        host: &str,
+        session: &str,
+    ) -> Option<RemoteSessionSummary> {
+        let state = self.remote.hosts.hosts.get(&HostId(host.to_owned()))?;
+        let entry = state
+            .snapshot
+            .sessions
+            .values()
+            .flatten()
+            .find(|entry| entry["id"] == session)?;
+        Some(RemoteSessionSummary {
+            title: entry["title"].as_str().unwrap_or_default().to_owned(),
+            provider: entry["engine"].as_str().and_then(|engine| {
+                Provider::ALL
+                    .into_iter()
+                    .find(|provider| format!("{provider:?}").eq_ignore_ascii_case(engine))
+            }),
+            running: session_running(entry),
+            waiting: matches!(
+                entry["state"].as_str(),
+                Some("waiting_approval" | "waiting_input")
+            ),
+            pinned: entry["pinned"] == true,
+            activity: session_activity(entry),
+        })
+    }
+
+    /// True when this remote session is the shown main-area tab.
+    pub(in crate::app) fn remote_session_shown(&self, host: &str, session: &str) -> bool {
+        self.active_remote
+            .and_then(|id| self.remote.desktop.documents.get(&id))
+            .is_some_and(|target| target.host.0 == host && target.session == session)
+    }
+
+    pub(in crate::app) fn open_remote_session_row(
+        &mut self,
+        host: &str,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = RemoteSessionId {
+            host: HostId(host.to_owned()),
+            session: session.to_owned(),
+        };
+        self.open_remote_session(&target, window, cx);
+    }
+
+    pub(in crate::app) fn open_remote_workspace_manager(
+        &mut self,
+        host: &str,
+        workspace: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.remote_workspace_name(host, workspace);
+        self.open_remote_workspace(
+            &HostId(host.to_owned()),
+            workspace.to_owned(),
+            name,
+            window,
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn refresh_remote_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        let id = HostId(host.to_owned());
+        if let Some(saved) = self
+            .remote
+            .desktop
+            .store
+            .hosts
+            .iter()
+            .find(|saved| saved.profile.id == id)
+        {
+            self.remote.hosts.start_sync(saved);
+            self.notify_remote_desktop(cx);
         }
-        body = body.child(list);
-        body.into_any_element()
+    }
+
+    pub(in crate::app) fn toggle_remote_workspace(&mut self, key: &Path, cx: &mut Context<Self>) {
+        let key = key.to_string_lossy().into_owned();
+        let collapsed = &mut self.remote.desktop.collapsed;
+        if !collapsed.remove(&key) {
+            collapsed.insert(key);
+        }
+        self.refresh_sidebar();
+        self.notify_remote_desktop(cx);
     }
 
     /// Opens a remote session as a main-area tab. Local selection and drafts
@@ -711,14 +738,16 @@ impl ConduitApp {
         (title, host)
     }
 
+    /// Closing a tab only pauses its reader: drafts and unconfirmed request
+    /// receipts survive, and reopening the session resumes the same reader.
     pub(in crate::app) fn close_remote_document(&mut self, id: u64, cx: &mut Context<Self>) {
         let desktop = &mut self.remote.desktop;
         let Some(target) = desktop.documents.remove(&id) else {
             return;
         };
         desktop.document_ids.remove(&target);
-        if let Some(reader) = desktop.readers.remove(&target) {
-            reader.update(cx, |reader, cx| reader.disconnect(cx));
+        if let Some(reader) = desktop.readers.get(&target) {
+            reader.update(cx, |reader, cx| reader.suspend(cx));
         }
     }
 }
@@ -730,6 +759,69 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
     use serde_json::json;
+
+    #[gpui_kit::test]
+    fn remote_workspaces_interleave_by_activity_and_follow_locals_in_manual_order(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = fixture(cx, "remote-desktop-order");
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        let seed = |auto_sort: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.startup = None;
+                    app.store.ui.auto_sort_workspaces = auto_sort;
+                    let profile = HostProfile {
+                        id: HostId("order".into()),
+                        name: "Dorm PC".into(),
+                        origin: "http://127.0.0.1:1".into(),
+                        transport: Transport::Manual,
+                        credential_id: "fixture-device".into(),
+                    };
+                    app.remote.desktop.loaded = true;
+                    if app.remote.hosts.hosts.is_empty() {
+                        app.remote.desktop.store.hosts.push(SavedHost {
+                            profile: profile.clone(),
+                            protected_token: "fixture".into(),
+                        });
+                        app.remote.hosts.add(profile.clone());
+                    }
+                    let host = app.remote.hosts.hosts.get_mut(&profile.id).unwrap();
+                    host.snapshot.workspaces = vec![json!({"id":"w1","name":"Remote workspace"})];
+                    // Newer than any local fixture activity.
+                    host.snapshot.sessions.insert(
+                        "w1".into(),
+                        vec![json!({"id":"9","title":"Recent","state":"idle",
+                            "created_at": 1, "last_activity_at": u64::MAX / 2})],
+                    );
+                    app.notify_remote_desktop(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let top = |cx: &mut VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is visible"))
+                .origin
+                .y
+        };
+        seed(true, cx);
+        let remote = top(cx, "remote-workspace-row-order-w1");
+        assert!(remote < top(cx, "workspace-item-0"), "active remote first");
+        seed(false, cx);
+        let remote = top(cx, "remote-workspace-row-order-w1");
+        assert!(
+            remote > top(cx, "workspace-item-0"),
+            "manual order keeps locals first"
+        );
+        if cx.debug_bounds("workspace-item-1").is_some() {
+            assert!(remote > top(cx, "workspace-item-1"));
+        }
+    }
 
     #[gpui_kit::test]
     fn remote_sidebar_opens_scoped_session_without_touching_local_selection_or_draft(
@@ -767,14 +859,6 @@ mod tests {
                     "w1".into(),
                     vec![json!({"id":"1","title":"Remote task","state":"running"})],
                 );
-                app.remote
-                    .desktop
-                    .expanded
-                    .insert("host:remote-work".into());
-                app.remote
-                    .desktop
-                    .expanded
-                    .insert("workspace:remote-work:w1".into());
                 app.notify_remote_desktop(cx);
             })
         });
@@ -782,10 +866,25 @@ mod tests {
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        assert!(cx.debug_bounds("remote-hosts-sidebar").is_some());
+        // Remote workspaces share the local list; the old bottom panel is gone.
+        assert!(cx.debug_bounds("remote-hosts-sidebar").is_none());
+        assert!(
+            cx.debug_bounds("remote-host-badge-remote-work-w1")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("remote-hosts-add").is_some());
+        let local = cx
+            .debug_bounds("workspace-item-0")
+            .expect("local workspace");
+        let remote = cx
+            .debug_bounds("remote-workspace-row-remote-work-w1")
+            .expect("remote workspace row");
+        // Same row height and left edge as a local workspace header.
+        assert_eq!(remote.size.height, local.size.height);
+        assert_eq!(remote.origin.x, local.origin.x);
         let toggle = |cx: &mut VisualTestContext| {
             let point = cx
-                .debug_bounds("remote-workspace-remote-work-w1")
+                .debug_bounds("remote-workspace-row-remote-work-w1")
                 .expect("remote workspace is visible")
                 .center();
             cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
@@ -796,11 +895,18 @@ mod tests {
             });
         };
         // A remote-only change must invalidate the cached sidebar on its own.
+        assert!(
+            cx.debug_bounds("remote-session-row-remote-work-1")
+                .is_some()
+        );
         toggle(cx);
-        assert!(cx.debug_bounds("remote-session-remote-work-1").is_none());
+        assert!(
+            cx.debug_bounds("remote-session-row-remote-work-1")
+                .is_none()
+        );
         toggle(cx);
         let point = cx
-            .debug_bounds("remote-session-remote-work-1")
+            .debug_bounds("remote-session-row-remote-work-1")
             .expect("remote row is visible")
             .center();
         cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
@@ -855,11 +961,11 @@ mod tests {
                 "local unsent draft"
             );
             assert!(!window.has_active_dialog(cx));
-            // Closing the tab releases its reader and returns to the local chat.
+            // Closing the tab returns to the local chat but keeps the paused
+            // reader, so its draft survives reopening the session.
             let tab = crate::app::files::DocumentTab::Remote(1);
             app.update(cx, |app, cx| app.close_documents(&[tab], window, cx));
             let app_ref = app.read(cx);
-            assert!(!app_ref.remote.desktop.readers.contains_key(&target));
             assert!(!app_ref.open_tabs.contains(&tab));
             assert_eq!(app_ref.active_remote, None);
             assert_eq!(
@@ -870,6 +976,14 @@ mod tests {
                 app_ref.input.read(cx).value().as_str(),
                 "local unsent draft"
             );
+            app.update(cx, |app, cx| app.open_remote_session(&target, window, cx));
+            let reopened = app.read(cx).remote.desktop.readers[&target].clone();
+            assert_eq!(original.entity_id(), reopened.entity_id());
+            assert_eq!(reopened.read(cx).test_draft(cx), "remote draft");
+            assert!(matches!(
+                app.read(cx).active_document(),
+                Some(crate::app::files::DocumentTab::Remote(_))
+            ));
         });
     }
 }

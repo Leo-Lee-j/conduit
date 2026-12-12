@@ -32,6 +32,31 @@ pub(super) enum Row {
         expanded: bool,
     },
     Empty,
+    /// Another Conduit's workspace. `path` is a synthetic `remote://` key that
+    /// never matches a local workspace, so local lookups ignore these rows.
+    RemoteWorkspace {
+        path: PathBuf,
+        host: String,
+        workspace: String,
+        count: usize,
+    },
+    RemoteSession {
+        path: PathBuf,
+        host: String,
+        session: String,
+    },
+    /// Sessions beyond the sidebar limit open the workspace's session manager.
+    RemoteMore {
+        path: PathBuf,
+        host: String,
+        workspace: String,
+        total: usize,
+    },
+    /// A host with no listed workspace (offline, unpaired scope or empty).
+    RemoteHost {
+        path: PathBuf,
+        host: String,
+    },
 }
 impl Row {
     pub(super) fn path(&self) -> Option<&Path> {
@@ -40,13 +65,27 @@ impl Row {
             | Self::Workspace { path, .. }
             | Self::Session { path, .. }
             | Self::More { path, .. }
-            | Self::Loading(path) => Some(path),
+            | Self::Loading(path)
+            | Self::RemoteWorkspace { path, .. }
+            | Self::RemoteSession { path, .. }
+            | Self::RemoteMore { path, .. }
+            | Self::RemoteHost { path, .. } => Some(path),
             _ => None,
         }
     }
+
+    pub(super) fn is_remote(&self) -> bool {
+        matches!(
+            self,
+            Self::RemoteWorkspace { .. }
+                | Self::RemoteSession { .. }
+                | Self::RemoteMore { .. }
+                | Self::RemoteHost { .. }
+        )
+    }
     pub(super) fn height(&self) -> f32 {
         match self {
-            Self::More { .. } => 24.,
+            Self::More { .. } | Self::RemoteMore { .. } => 24.,
             Self::Empty => 76.,
             _ => ROW_HEIGHT,
         }
@@ -54,6 +93,18 @@ impl Row {
     pub(super) fn same_identity(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Session { id: a, .. }, Self::Session { id: b, .. }) => a == b,
+            (
+                Self::RemoteSession {
+                    host: a,
+                    session: x,
+                    ..
+                },
+                Self::RemoteSession {
+                    host: b,
+                    session: y,
+                    ..
+                },
+            ) => a == b && x == y,
             _ => {
                 std::mem::discriminant(self) == std::mem::discriminant(other)
                     && self.path() == other.path()
@@ -62,8 +113,13 @@ impl Row {
     }
     /// Own the inter-row space so tree guides stay inside virtualized bounds.
     pub(super) fn list_height(&self, next: Option<&Self>) -> f32 {
-        let workspace_gap =
-            matches!(self, Self::Session { .. } | Self::More { .. }) && self.is_last_child(next);
+        let workspace_gap = matches!(
+            self,
+            Self::Session { .. }
+                | Self::More { .. }
+                | Self::RemoteSession { .. }
+                | Self::RemoteMore { .. }
+        ) && self.is_last_child(next);
         self.height() + 2. + if workspace_gap { 4. } else { 0. }
     }
 
@@ -72,7 +128,87 @@ impl Row {
     }
 
     pub(super) fn is_header(&self) -> bool {
-        matches!(self, Self::Project { .. } | Self::Workspace { .. })
+        matches!(
+            self,
+            Self::Project { .. }
+                | Self::Workspace { .. }
+                | Self::RemoteWorkspace { .. }
+                | Self::RemoteHost { .. }
+        )
+    }
+}
+
+/// Sidebar projection of one remote workspace, built from the host snapshot.
+/// Plain data only, so builds without the `remote` feature share this type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct RemoteWorkspaceRows {
+    pub key: PathBuf,
+    pub host: String,
+    /// None for a host placeholder that lists no workspace.
+    pub workspace: Option<String>,
+    pub collapsed: bool,
+    pub running: bool,
+    pub activity: u64,
+    /// Server order: pinned first, then most recent activity.
+    pub sessions: Vec<RemoteSessionRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct RemoteSessionRow {
+    pub id: String,
+    pub title: String,
+    pub pinned: bool,
+}
+
+/// Same shape as a local workspace block: header, visible sessions, then a
+/// "more" row. Search filters remote sessions by title.
+fn push_remote_rows(rows: &mut Vec<Row>, entry: &RemoteWorkspaceRows, query: &str, limit: usize) {
+    let Some(workspace) = &entry.workspace else {
+        if query.is_empty() {
+            rows.push(Row::RemoteHost {
+                path: entry.key.clone(),
+                host: entry.host.clone(),
+            });
+        }
+        return;
+    };
+    let sessions: Vec<_> = entry
+        .sessions
+        .iter()
+        .filter(|session| query.is_empty() || session.title.to_lowercase().contains(query))
+        .collect();
+    if !query.is_empty() && sessions.is_empty() {
+        return;
+    }
+    rows.push(Row::RemoteWorkspace {
+        path: entry.key.clone(),
+        host: entry.host.clone(),
+        workspace: workspace.clone(),
+        count: sessions.len(),
+    });
+    if entry.collapsed && query.is_empty() {
+        return;
+    }
+    let pinned = sessions.iter().take_while(|session| session.pinned).count();
+    let shown = if query.is_empty() {
+        pinned + limit
+    } else {
+        sessions.len()
+    };
+    for session in sessions.iter().take(shown) {
+        rows.push(Row::RemoteSession {
+            path: entry.key.clone(),
+            host: entry.host.clone(),
+            session: session.id.clone(),
+        });
+    }
+    if sessions.len() > shown {
+        rows.push(Row::RemoteMore {
+            path: entry.key.clone(),
+            host: entry.host.clone(),
+            workspace: workspace.clone(),
+            total: sessions.len() - pinned,
+        });
     }
 }
 
@@ -159,6 +295,7 @@ pub(super) struct Inputs {
     appearance: (u32, u32, u32),
     age_interval: u64,
     age_tick: u64,
+    remote: Vec<RemoteWorkspaceRows>,
 }
 impl Inputs {
     #[cfg(all(test, feature = "ui-tests"))]
@@ -222,6 +359,7 @@ impl Inputs {
             appearance: (palette().canvas, palette().sidebar_bg, palette().text),
             age_interval,
             age_tick: now / age_interval,
+            remote: app.remote_sidebar_rows(),
         }
     }
     fn same_rows(&self, other: &Self) -> bool {
@@ -241,6 +379,7 @@ impl Inputs {
             && self.results == other.results
             && self.show_archived == other.show_archived
             && self.limit == other.limit
+            && self.remote == other.remote
             // Recheck workspace inactivity at minute boundaries.
             && self.age_tick * self.age_interval / 60 == other.age_tick * other.age_interval / 60
     }
@@ -409,6 +548,15 @@ impl SidebarState {
     pub(super) fn workspace_index(&self, path: &Path) -> Option<usize> {
         self.indices.get(path).copied()
     }
+    /// The remote workspace projection used for the current rows.
+    pub(super) fn remote_entry(&self, key: &Path) -> Option<&RemoteWorkspaceRows> {
+        self.inputs
+            .as_ref()?
+            .remote
+            .iter()
+            .find(|entry| entry.key == key)
+    }
+
     pub(super) fn refresh(
         &mut self,
         store: &Store,
@@ -554,30 +702,51 @@ impl SidebarState {
             let mut rows = Vec::new();
             // Sort only the display projection: all stored workspace indices and
             // the user's manual order remain valid. Stable ties keep that order.
-            let mut workspaces: Vec<_> = store.workspaces.iter().enumerate().collect();
-            if inputs.auto_sort_workspaces || !inputs.pinned_workspaces.is_empty() {
-                workspaces.sort_by_cached_key(|(_, workspace)| {
+            // Keys are computed up front so the loop below can update groups.
+            let mut workspaces: Vec<_> = store
+                .workspaces
+                .iter()
+                .enumerate()
+                .map(|(index, workspace)| {
                     let pinned = inputs.pinned_workspaces.contains(&workspace.path);
                     // Pins stay in manual order even when ordinary workspaces
                     // follow activity. Project projection keeps each group whole.
-                    if pinned || !inputs.auto_sort_workspaces {
-                        return std::cmp::Reverse((pinned, false, 0));
-                    }
-                    let summaries = &self.groups[&workspace.path].summaries;
-                    let visible = || {
-                        summaries
-                            .iter()
-                            .filter(|(id, s)| {
-                                !s.is_subagent && !inputs.design_sessions.contains(*id)
-                            })
-                            .map(|(_, s)| s)
+                    let key = if pinned || !inputs.auto_sort_workspaces {
+                        std::cmp::Reverse((pinned, false, 0))
+                    } else {
+                        let summaries = &self.groups[&workspace.path].summaries;
+                        let visible = || {
+                            summaries
+                                .iter()
+                                .filter(|(id, s)| {
+                                    !s.is_subagent && !inputs.design_sessions.contains(*id)
+                                })
+                                .map(|(_, s)| s)
+                        };
+                        let running = visible().any(|s| s.running);
+                        let activity = visible().map(|s| s.activity).max().unwrap_or(0);
+                        std::cmp::Reverse((false, running, activity))
                     };
-                    let running = visible().any(|s| s.running);
-                    let activity = visible().map(|s| s.activity).max().unwrap_or(0);
-                    std::cmp::Reverse((false, running, activity))
-                });
+                    (index, workspace, key)
+                })
+                .collect();
+            if inputs.auto_sort_workspaces || !inputs.pinned_workspaces.is_empty() {
+                workspaces.sort_by_key(|(_, _, key)| *key);
             }
-            for (index, workspace) in workspaces {
+            // Remote workspaces join the same activity order; with manual
+            // ordering they follow every local workspace.
+            let remote_key = |entry: &RemoteWorkspaceRows| {
+                std::cmp::Reverse((false, entry.running, entry.activity))
+            };
+            let mut remote: Vec<&RemoteWorkspaceRows> = inputs.remote.iter().collect();
+            remote.sort_by_key(|entry| remote_key(entry));
+            let mut remote = remote.into_iter().peekable();
+            for (index, workspace, key) in workspaces {
+                if inputs.auto_sort_workspaces {
+                    while let Some(entry) = remote.next_if(|entry| remote_key(entry) < key) {
+                        push_remote_rows(&mut rows, entry, &inputs.query, inputs.limit);
+                    }
+                }
                 let group = self
                     .groups
                     .get_mut(&workspace.path)
@@ -645,7 +814,10 @@ impl SidebarState {
                     });
                 }
             }
-            if store.workspaces.is_empty() {
+            for entry in remote {
+                push_remote_rows(&mut rows, entry, &inputs.query, inputs.limit);
+            }
+            if store.workspaces.is_empty() && inputs.remote.is_empty() {
                 rows.push(Row::Empty);
             }
             let mut attention = HashMap::new();
@@ -853,6 +1025,90 @@ impl SidebarState {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
+    #[test]
+    fn remote_rows_follow_local_shape_limits_search_and_placeholders() {
+        use super::{RemoteSessionRow, RemoteWorkspaceRows, Row, push_remote_rows};
+        let session = |id: &str, title: &str, pinned: bool| RemoteSessionRow {
+            id: id.into(),
+            title: title.into(),
+            pinned,
+        };
+        let entry = RemoteWorkspaceRows {
+            key: "remote://pc/w1".into(),
+            host: "pc".into(),
+            workspace: Some("w1".into()),
+            collapsed: false,
+            running: false,
+            activity: 0,
+            sessions: vec![
+                session("p", "Pinned", true),
+                session("a", "Alpha", false),
+                session("b", "Beta", false),
+                session("c", "Gamma", false),
+            ],
+        };
+        let ids = |rows: &[Row]| {
+            rows.iter()
+                .map(|row| match row {
+                    Row::RemoteWorkspace { count, .. } => format!("ws:{count}"),
+                    Row::RemoteSession { session, .. } => session.clone(),
+                    Row::RemoteMore { total, .. } => format!("more:{total}"),
+                    Row::RemoteHost { host, .. } => format!("host:{host}"),
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Pinned sessions do not use the limit; the rest open the manager.
+        let mut rows = Vec::new();
+        push_remote_rows(&mut rows, &entry, "", 2);
+        assert_eq!(ids(&rows), ["ws:4", "p", "a", "b", "more:3"]);
+        assert!(
+            rows.iter()
+                .all(|row| row.is_remote() && row.path() == Some(entry.key.as_path()))
+        );
+        assert!(rows[0].is_header() && !rows[1].is_header());
+        // Collapsed keeps only the header.
+        let mut rows = Vec::new();
+        push_remote_rows(
+            &mut rows,
+            &RemoteWorkspaceRows {
+                collapsed: true,
+                ..entry.clone()
+            },
+            "",
+            2,
+        );
+        assert_eq!(ids(&rows), ["ws:4"]);
+        // Search matches titles, ignores collapse and the limit, hides misses.
+        let mut rows = Vec::new();
+        push_remote_rows(
+            &mut rows,
+            &RemoteWorkspaceRows {
+                collapsed: true,
+                ..entry.clone()
+            },
+            "a",
+            1,
+        );
+        assert_eq!(ids(&rows), ["ws:3", "a", "b", "c"]);
+        let mut rows = Vec::new();
+        push_remote_rows(&mut rows, &entry, "missing", 2);
+        assert!(rows.is_empty());
+        // A host without listed workspaces stays visible outside search.
+        let host = RemoteWorkspaceRows {
+            key: "remote://pc".into(),
+            workspace: None,
+            sessions: vec![],
+            ..entry.clone()
+        };
+        let mut rows = Vec::new();
+        push_remote_rows(&mut rows, &host, "", 2);
+        assert_eq!(ids(&rows), ["host:pc"]);
+        let mut rows = Vec::new();
+        push_remote_rows(&mut rows, &host, "a", 2);
+        assert!(rows.is_empty());
+    }
+
     use super::{Inputs, Row, SECONDS_PER_DAY};
     use crate::app::{ConduitApp, Store, Workspace};
     use gpui_kit::{AppContext, TestAppContext};
