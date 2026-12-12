@@ -4473,5 +4473,6 @@
   "network.proxy.error_invalid_server": "Use host:port, for example 127.0.0.1:7890 or [::1]:1080.",
   "network.proxy.error_invalid_port": "The port must be between 1 and 65535.",
   "network.proxy.error_invalid_credentials": "Enter a username when a password is set.",
-  "network.proxy.error_invalid_bypass": "Bypass entries must be host names such as example.com, .corp or *.lan."
+  "network.proxy.error_invalid_bypass": "Bypass entries must be host names such as example.com, .corp or *.lan.",
+  "remote_desktop.connection_interrupted_hint": "The connection was cut off, often by a proxy or VPN (such as Clash TUN mode). Set *.ts.net and 100.64.0.0/10 to DIRECT, then try again."
 }

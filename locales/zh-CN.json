@@ -4473,5 +4473,6 @@
   "network.proxy.error_invalid_server": "请使用 主机:端口 格式，例如 127.0.0.1:7890 或 [::1]:1080。",
   "network.proxy.error_invalid_port": "端口须在 1–65535 之间。",
   "network.proxy.error_invalid_credentials": "设置密码时须同时填写用户名。",
-  "network.proxy.error_invalid_bypass": "绕过项须为主机名，例如 example.com、.corp 或 *.lan。"
+  "network.proxy.error_invalid_bypass": "绕过项须为主机名，例如 example.com、.corp 或 *.lan。",
+  "remote_desktop.connection_interrupted_hint": "连接被中途断开，通常是代理或 VPN（如 Clash 的 TUN 模式）拦截所致。请将 *.ts.net 和 100.64.0.0/10 设为直连后重试。"
 }

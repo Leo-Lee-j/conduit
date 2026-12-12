@@ -83,7 +83,7 @@ impl Client {
             .map_err(|_| Error::InvalidOrigin)?
             .origin()
             .ascii_serialization();
-        let agent = ureq::Agent::config_builder()
+        let agent = agent_config(&config.origin)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(8)))
@@ -342,7 +342,7 @@ impl Client {
                 .header("Accept", "application/json")
                 .header("User-Agent", concat!("Conduit/", env!("CARGO_PKG_VERSION")))
                 .call()
-                .map_err(|error| Error::Network(error.to_string()))?,
+                .map_err(network_error)?,
             ("POST" | "PATCH", Some(body)) => {
                 let request = if method == "PATCH" {
                     self.agent.patch(&url)
@@ -357,9 +357,7 @@ impl Client {
                 for (name, value) in headers {
                     request = request.header(*name, value);
                 }
-                request
-                    .send(body.to_string())
-                    .map_err(|error| Error::Network(error.to_string()))?
+                request.send(body.to_string()).map_err(network_error)?
             }
             _ => return Err(Error::InvalidResponse),
         };
@@ -425,6 +423,76 @@ pub(crate) fn pairing_link(link: &str) -> Result<(String, String), Error> {
     Ok((url.origin().ascii_serialization(), secret))
 }
 
+/// A stream cut right after connecting is almost always a proxy or VPN
+/// (for example Clash TUN mode) that cannot reach the remote host.
+pub(crate) fn network_error(error: ureq::Error) -> Error {
+    let interrupted = matches!(
+        &error,
+        ureq::Error::Io(io) if matches!(
+            io.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+        )
+    );
+    let mut message = error.to_string();
+    if interrupted {
+        message.push(' ');
+        message.push_str(&conduit::i18n::text(
+            "remote_desktop.connection_interrupted_hint",
+        ));
+    }
+    Error::Network(message)
+}
+
+/// Tailnet, LAN and loopback hosts are never sent through a proxy: a system
+/// proxy (Clash, corporate PAC, ...) cannot reach them and closes the stream,
+/// surfacing as `io: unexpected end of file`. Other origins (for example a
+/// public reverse tunnel) follow the network proxy preference.
+pub(crate) fn agent_config(
+    origin: &str,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    if direct_origin(origin) {
+        ureq::Agent::config_builder().proxy(None)
+    } else {
+        conduit::network::agent_config()
+    }
+}
+
+fn direct_origin(origin: &str) -> bool {
+    let Some(host) = Url::parse(origin)
+        .ok()
+        .and_then(|url| url.host().map(|h| h.to_owned()))
+    else {
+        return false;
+    };
+    match host {
+        url::Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost"
+                || domain.ends_with(".ts.net")
+                || domain.ends_with(".local")
+                || domain.ends_with(".lan")
+                || !domain.contains('.')
+        }
+        url::Host::Ipv4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                // Tailscale CGNAT range 100.64.0.0/10.
+                || (a == 100 && (64..128).contains(&b))
+        }
+        url::Host::Ipv6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                // Unique local (incl. Tailscale fd7a:115c:a1e0::/48) and link-local.
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn validate_origin(origin: &str) -> Result<(), Error> {
     let url = Url::parse(origin).map_err(|_| Error::InvalidOrigin)?;
     if !url.username().is_empty()
@@ -443,6 +511,43 @@ fn validate_origin(origin: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_connections_mention_proxy_rules() {
+        let _locale = crate::test_support::chinese();
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let message = network_error(ureq::Error::Io(eof)).to_string();
+        assert!(message.contains("unexpected end of file"), "{message}");
+        assert!(message.contains("ts.net"), "{message}");
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(
+            !network_error(ureq::Error::Io(refused))
+                .to_string()
+                .contains("ts.net")
+        );
+    }
+
+    #[test]
+    fn tailnet_and_lan_origins_bypass_proxies() {
+        for origin in [
+            "https://gztd-03-02767.tail5fcafb.ts.net/",
+            "http://100.101.102.103:47831/",
+            "http://192.168.10.12:47831/",
+            "http://10.0.0.2:47831/",
+            "http://127.0.0.1:47831/",
+            "http://[fd7a:115c:a1e0::1]:47831/",
+            "http://desktop:47831/",
+        ] {
+            assert!(direct_origin(origin), "{origin}");
+        }
+        for origin in [
+            "https://remote.example.com/",
+            "http://8.8.8.8/",
+            "http://100.128.0.1/",
+        ] {
+            assert!(!direct_origin(origin), "{origin}");
+        }
+    }
 
     fn config(origin: &str) -> HostConfig {
         HostConfig {

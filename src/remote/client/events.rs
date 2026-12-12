@@ -97,7 +97,7 @@ fn read_events(
     stop: &AtomicBool,
     sender: &async_channel::Sender<Result<Event, Error>>,
 ) -> Result<(), Error> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = super::agent_config(origin)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_resolve(Some(Duration::from_secs(8)))
@@ -116,7 +116,7 @@ fn read_events(
         .header("Accept", "text/event-stream")
         .header("User-Agent", concat!("Conduit/", env!("CARGO_PKG_VERSION")))
         .call()
-        .map_err(|e| Error::Network(e.to_string()))?;
+        .map_err(super::network_error)?;
     if response.status() != 200 {
         return Err(Error::Http(response.status().into()));
     }
