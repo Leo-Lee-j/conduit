@@ -54,7 +54,7 @@ pub(super) fn graphql_url(host: &str) -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    conduit::network::agent_config()
         .timeout_global(Some(TIMEOUT))
         // Read error bodies ourselves; never follow redirects with an Authorization header.
         .http_status_as_error(false)
@@ -93,7 +93,7 @@ pub(super) fn is_gitlab(host: &str) -> bool {
     if let Some(known) = cache.lock().ok().and_then(|c| c.get(&key).copied()) {
         return known;
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .timeout_global(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .max_redirects(0)

@@ -88,7 +88,11 @@ impl SettingsRoute {
 }
 
 pub(super) const PAGES: [(&str, &str, &str); 13] = [
-    ("工作台", "通用", "布局 内容 会话数量 标签"),
+    (
+        "工作台",
+        "通用",
+        "布局 内容 会话数量 标签 网络 代理 proxy socks5 http https",
+    ),
     (
         "工作台",
         "外观与字体",
@@ -150,6 +154,11 @@ const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 10, 6, 12, 4, 9, 11, 7];
 const CHILDREN: &[(usize, usize, Option<usize>, &str)] = &[
     #[cfg(feature = "remote")]
     (0, 0, Some(3), "settings.general.remote_control"),
+    // Follows the remote section, so its group index depends on the feature.
+    #[cfg(feature = "remote")]
+    (0, 0, Some(4), "network.proxy.section"),
+    #[cfg(not(feature = "remote"))]
+    (0, 0, Some(3), "network.proxy.section"),
     (1, 1, Some(0), "settings.appearance.theme"),
     (1, 1, Some(1), "settings.appearance.typography"),
     (1, 1, Some(2), "wallpaper.title"),

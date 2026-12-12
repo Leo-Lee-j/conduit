@@ -569,6 +569,7 @@ mod extensions_view;
 mod focus_redesign_tests;
 #[path = "settings/navigation.rs"]
 mod navigation;
+mod network;
 mod plugins;
 #[cfg(all(test, feature = "ui-tests"))]
 pub(in crate::app) mod redesign_tests;

@@ -176,7 +176,8 @@ impl ConduitApp {
                 .disabled(disabled),
             ]),
             #[cfg(feature = "remote")]
-            self.remote_settings_section(view, disabled),
+            self.remote_settings_section(view.clone(), disabled),
+            self.network_settings_section(view, disabled),
         ])
     }
 

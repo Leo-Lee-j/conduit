@@ -442,6 +442,7 @@ impl ConduitApp {
             Err(error) => (Store::default(), Some(error), false),
         };
         shortcuts::sanitize(&mut store.ui.shortcuts);
+        conduit::network::install(&store.network);
         store.ui.background.sanitize();
         theme::set_background_visible(false);
         shortcuts::install(&store.ui.shortcuts, cx);

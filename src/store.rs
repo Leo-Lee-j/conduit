@@ -590,6 +590,9 @@ pub struct Store {
     pub ui: UiSettings,
     #[serde(default)]
     pub updates: conduit::update::Preferences,
+    /// Outbound proxy for Conduit requests and CLI launches.
+    #[serde(default, skip_serializing_if = "is_default_network")]
+    pub network: conduit::network::NetworkSettings,
     #[serde(default = "GitSettings::legacy")]
     pub git: GitSettings,
     #[serde(default, alias = "custom_providers")]
@@ -607,6 +610,10 @@ pub struct Store {
         PathBuf,
         std::collections::HashMap<PathBuf, crate::domain::HistoryFileStamp>,
     >,
+}
+
+fn is_default_network(settings: &conduit::network::NetworkSettings) -> bool {
+    *settings == Default::default()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,6 +826,7 @@ impl Store {
                 cli: Default::default(),
                 ui: Default::default(),
                 updates: Default::default(),
+                network: Default::default(),
                 git: Default::default(),
                 providers: vec![],
                 ccs_catalog: None,
@@ -1531,6 +1539,7 @@ mod tests {
             cli: Default::default(),
             ui: Default::default(),
             updates: Default::default(),
+            network: Default::default(),
             git: Default::default(),
             providers: vec![],
             ccs_catalog: None,
