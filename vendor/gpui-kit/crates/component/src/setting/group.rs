@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme, StyledExt,
+    ActiveTheme, Icon, StyledExt,
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants},
     label::Label,
     setting::{RenderOptions, SettingItem},
@@ -18,6 +18,8 @@ use crate::{
 pub struct SettingGroup {
     style: StyleRefinement,
     content_style: StyleRefinement,
+    item_style: Option<StyleRefinement>,
+    item_icon: Option<Icon>,
     footer: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     variant: Option<GroupBoxVariant>,
     title_in_content: bool,
@@ -39,6 +41,8 @@ impl SettingGroup {
         Self {
             style: StyleRefinement::default(),
             content_style: StyleRefinement::default(),
+            item_style: None,
+            item_icon: None,
             footer: None,
             variant: None,
             title_in_content: false,
@@ -81,6 +85,18 @@ impl SettingGroup {
     /// Style the shared content surface beneath the group heading.
     pub fn content_style(mut self, style: &StyleRefinement) -> Self {
         self.content_style = style.clone();
+        self
+    }
+
+    /// Frame each visible item independently; search and reset keep their identities.
+    pub fn item_style(mut self, style: &StyleRefinement) -> Self {
+        self.item_style = Some(style.clone());
+        self
+    }
+
+    /// Default leading icon for rows that do not provide their own icon.
+    pub fn item_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.item_icon = Some(icon.into());
         self
     }
 
@@ -164,10 +180,20 @@ impl SettingGroup {
             if !item.is_match(&query, cx) {
                 continue;
             }
-            let item = item
-                .clone()
-                .render_item(&options.with_item_ix(item_ix), window, cx);
-            let item = if title_inside {
+            let item = item.clone().render_item_with_icon(
+                &options.with_item_ix(item_ix),
+                self.item_icon.clone(),
+                window,
+                cx,
+            );
+            let item = if let Some(style) = self.item_style.as_ref() {
+                crate::v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .refine_style(style)
+                    .child(item)
+                    .into_any_element()
+            } else if title_inside {
                 crate::v_flex()
                     .w_full()
                     .min_w_0()

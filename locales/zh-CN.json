@@ -1584,6 +1584,7 @@
   "settings.models.hide_model_catalog": "收起模型目录",
   "settings.models.manage_model_catalog": "管理模型目录",
   "settings.models.model_list": "模型列表",
+  "settings.models.menu_title": "\u6a21\u578b\u4e0e\u670d\u52a1",
   "settings.models.catalog": "目录",
   "settings.models.cli_configured_default_model": "CLI 配置的默认模型",
   "settings.models.model_catalog": "模型目录",

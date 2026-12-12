@@ -41,8 +41,7 @@ fn preference_toggle(
 fn preference_section(title: &'static str) -> SettingGroup {
     settings_section(conduit::i18n::text_static(title))
         .w_full()
-        .gap_2()
-        .content_style(&settings_group_style().p_3().gap_0().font_normal())
+        .item_icon(FullIconName::MessageSquare)
 }
 
 impl ConduitApp {

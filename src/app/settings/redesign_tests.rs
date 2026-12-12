@@ -361,6 +361,15 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
     });
     let before = business_state(&app, cx);
     click(cx, "settings-nav-3");
+    let model_menu_label = "\u{6a21}\u{578b}\u{4e0e}\u{670d}\u{52a1}";
+    assert!(
+        cx.update(|window, _| snapshots(window).into_iter().any(|element| {
+            element.visible()
+                && element.role() == Some(Role::Button)
+                && element.label() == Some(model_menu_label)
+        })),
+        "the CLI submenu must expose the Models and services entry"
+    );
     let engine = app.read_with(cx, |app, _| app.connection_settings.engine);
     assert!(control(cx, ("default-channel", engine as usize)).visible());
     assert!(cx.debug_bounds("settings-nav-8").is_some());
@@ -396,6 +405,16 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
 
     click(cx, "settings-nav-10");
     assert!(control(cx, "default-session-permission").visible());
+    for selector in ["settings-nav-10-1", "settings-nav-10-2"] {
+        assert!(cx.debug_bounds(selector).is_none());
+    }
+    for selector in [
+        "settings-nav-10-3",
+        "settings-nav-10-4",
+        "settings-nav-10-5",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some());
+    }
     assert!(cx.debug_bounds("management-engines").is_none());
     assert!(cx.debug_bounds("management-engine-picker").is_none());
     for selector in DEFAULT_CHANNEL_SELECTORS {

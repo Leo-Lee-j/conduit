@@ -50,6 +50,7 @@ impl ConduitApp {
             conduit::i18n::text_static("settings.general.system_notifications"),
             system_notifications,
         )
+        .icon(FullIconName::Bell)
         .disabled(disabled);
         let system_notifications = if self.store.ui.system_notifications
             && self.notifications.system_preference == Some(true)
@@ -113,41 +114,49 @@ impl ConduitApp {
                     conduit::i18n::text_static("settings.general.full_width_content"),
                     full_width,
                 )
+                .icon(FullIconName::PanelLeftClose)
                 .disabled(disabled),
                 system_notifications,
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.files_open_beside"),
                     files_beside,
                 )
+                .icon(FullIconName::Folder)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.compact_middle_packages"),
                     compact_middle_packages,
                 )
+                .icon(FullIconName::Folder)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.group_tabs"),
                     group_tabs,
                 )
+                .icon(FullIconName::PanelsTopLeft)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.sidebar_session_count"),
                     sessions_limit,
                 )
+                .icon(FullIconName::MessageSquare)
                 .disabled(disabled),
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.tab_limit"),
                     max_tabs_limit,
                 )
+                .icon(FullIconName::PanelsTopLeft)
                 .disabled(disabled),
             ]),
             settings_section(conduit::i18n::text("language.section")).items(vec![
                 SettingItem::new(conduit::i18n::text("language.title"), language_field)
+                    .icon(FullIconName::Languages)
                     .disabled(disabled),
             ]),
             settings_section(conduit::i18n::text_static(
                 "settings.general.workspace_behavior",
             ))
+            .item_icon(FullIconName::Folder)
             .items([
                 SettingItem::new(
                     conduit::i18n::text_static("settings.appearance.auto_sort_workspaces"),
@@ -519,6 +528,7 @@ impl ConduitApp {
             settings_section(conduit::i18n::text_static(
                 "settings.general.tag_generation",
             ))
+            .item_icon(FullIconName::GitFork)
             .items(vec![
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.version_increment_strategy"),
@@ -534,14 +544,17 @@ impl ConduitApp {
             settings_section(conduit::i18n::text_static(
                 "settings.general.generation_model",
             ))
+            .item_icon(FullIconName::MessageSquare)
             .item(generation),
             settings_section(conduit::i18n::text_static(
                 "settings.general.commit_message_prompt",
             ))
+            .item_icon(FullIconName::Pencil)
             .item(edit),
             settings_section(conduit::i18n::text_static(
                 "settings.general.branch_updates",
             ))
+            .item_icon(FullIconName::GitFork)
             .item(
                 SettingItem::new(
                     conduit::i18n::text_static("settings.general.auto_fetch_incoming"),

@@ -12,6 +12,12 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/component/src/setting/group.rs` and `setting/item.rs`: optional per-item
+  surfaces and leading icons let Conduit use compact individual settings cards.
+  Group headings remain outside the cards; search, reset, disabled states and
+  field identities continue through the existing renderers. Other groups retain
+  their original appearance unless they opt into the new styling.
+
 - `crates/base/src/global_state.rs`, `crates/base/src/popover.rs` and
   `crates/component/src/combobox.rs`: record deferred popup surface bounds per
   window. Pressing a dropdown option beyond a parent popover's bounds does not

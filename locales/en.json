@@ -1584,6 +1584,7 @@
   "settings.models.hide_model_catalog": "Hide model catalog",
   "settings.models.manage_model_catalog": "Manage model catalog",
   "settings.models.model_list": "Model list",
+  "settings.models.menu_title": "Models and services",
   "settings.models.catalog": "Catalog",
   "settings.models.cli_configured_default_model": "CLI-configured default model",
   "settings.models.model_catalog": "Model catalog",

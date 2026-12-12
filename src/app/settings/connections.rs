@@ -218,7 +218,6 @@ impl ConduitApp {
                     .title(conduit::i18n::text_static(
                         "settings.connections.conversation_setup",
                     ))
-                    .content_style(&settings_group_style().p_3().gap_0().font_normal())
                     .item(actions)
                     .footer(move |_, _| {
                         settings_description(conduit::i18n::text_static(if saving {

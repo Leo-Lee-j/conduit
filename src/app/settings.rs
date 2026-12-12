@@ -130,9 +130,10 @@ fn settings_scroll_area(id: &'static str) -> Stateful<Div> {
 fn settings_group_style() -> StyleRefinement {
     StyleRefinement::default()
         .min_w_0()
-        .rounded(px(8.))
+        .rounded(px(6.))
         .border_1()
         .border_color(settings_group_border())
+        .bg(rgb(palette().surface))
         .p_3()
 }
 
@@ -178,15 +179,25 @@ fn accordion_fields(
     )
 }
 
+/// The same compact surface frames standard rows and custom settings content.
+fn settings_row_style() -> StyleRefinement {
+    settings_group_style()
+        .min_h(ui_text_size(60.))
+        .justify_center()
+        .px_4()
+        .py_3()
+}
+
 pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
     SettingGroup::new()
         .variant(GroupBoxVariant::Normal)
-        .title_in_content(true)
         .title(title)
         .gap_2()
         .text_size(ui_text_size(14.))
-        .font_semibold()
-        .content_style(&settings_group_style().gap_0().font_normal())
+        .font_medium()
+        .item_style(&settings_row_style())
+        .item_icon(FullIconName::Settings)
+        .content_style(&StyleRefinement::default().gap_1().font_normal())
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.

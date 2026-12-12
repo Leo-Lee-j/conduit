@@ -204,8 +204,8 @@ impl RenderOnce for PropertyList {
                         .text_color(rgb(palette().muted))
                         .child(group.scope()),
                 );
-            let mut controls = v_flex().w_full().min_w_0();
-            for (field_index, property) in fields.into_iter().enumerate() {
+            let mut controls = v_flex().w_full().min_w_0().gap_1();
+            for property in fields {
                 let options = RenderOptions::new()
                     .with_item_ix(property_index(property.id))
                     .with_size(Size::Small)
@@ -221,12 +221,9 @@ impl RenderOnce for PropertyList {
                         .debug_selector(move || format!("appearance-property-{}", property.id))
                         .w_full()
                         .min_w_0()
-                        .min_h(ui_text_size(42.))
-                        .py_2()
+                        .refine_style(&settings_row_style())
+                        .items_center()
                         .gap_2()
-                        .when(field_index > 0, |row| {
-                            row.border_t_1().border_color(settings_group_border())
-                        })
                         .child(
                             div()
                                 .w(px(4.))
@@ -236,10 +233,19 @@ impl RenderOnce for PropertyList {
                                 }),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(property.item.clone().render_item(&options, window, cx)),
+                            div().flex_1().min_w_0().child(
+                                property
+                                    .item
+                                    .clone()
+                                    .icon(match group {
+                                        AppearanceGroup::Theme => FullIconName::Palette,
+                                        AppearanceGroup::Interface => FullIconName::Settings,
+                                        AppearanceGroup::Chat => FullIconName::MessageSquare,
+                                        AppearanceGroup::Code => FullIconName::SquareTerminal,
+                                        AppearanceGroup::Background => FullIconName::Image,
+                                    })
+                                    .render_item(&options, window, cx),
+                            ),
                         ),
                 );
             }
@@ -269,18 +275,9 @@ impl RenderOnce for PropertyList {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(settings_group_border())
-                    .p_3()
-                    .gap_0()
-                    .child(
-                        heading
-                            .pb_3()
-                            .border_b_1()
-                            .border_color(settings_group_border()),
-                    )
-                    .child(v_flex().w_full().min_w_0().pt_3().child(fields)),
+                    .gap_2()
+                    .child(heading)
+                    .child(fields),
             );
         }
         list

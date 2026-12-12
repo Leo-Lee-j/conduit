@@ -148,31 +148,19 @@ const PAGE_ORDER: [usize; 11] = [0, 1, 2, 3, 10, 6, 12, 4, 9, 11, 7];
 // Parent, retained page identity, focused group, translated label. Sidebar,
 // compact selector and breadcrumbs share these destinations.
 const CHILDREN: &[(usize, usize, Option<usize>, &str)] = &[
-    (0, 0, Some(0), "settings.general.workbench_layout"),
-    (0, 0, Some(1), "language.section"),
-    (0, 0, Some(2), "settings.general.workspace_behavior"),
     #[cfg(feature = "remote")]
     (0, 0, Some(3), "settings.general.remote_control"),
     (1, 1, Some(0), "settings.appearance.theme"),
     (1, 1, Some(1), "settings.appearance.typography"),
     (1, 1, Some(2), "wallpaper.title"),
-    (3, 8, None, "settings.connections.manage_title"),
+    (3, 8, None, "settings.models.menu_title"),
     (3, 3, Some(1), "settings.defaults.new_session_defaults"),
     (3, 3, Some(2), "settings.connections.engine_maintenance"),
-    (10, 10, Some(1), "settings.preferences.permissions"),
-    (10, 10, Some(2), "settings.preferences.display"),
     (10, 10, Some(3), "settings.preferences.naming"),
     (10, 10, Some(4), "settings.sessions.empty_cleanup"),
     (10, 10, Some(5), "settings.sessions.auto_archive"),
     (11, 11, Some(0), "run_configs.title"),
     (11, 11, Some(1), "encourager.title"),
-    (6, 6, Some(0), "settings.general.tag_generation"),
-    (6, 6, Some(1), "settings.general.generation_model"),
-    (6, 6, Some(2), "settings.general.commit_message_prompt"),
-    (6, 6, Some(3), "settings.general.branch_updates"),
-    (7, 7, Some(0), "settings.general.local_data"),
-    (7, 7, Some(1), "settings.general.application_updates"),
-    (7, 7, Some(2), "settings.general.diagnostics"),
 ];
 
 const SETTINGS_NAV_SECTION_TOP: f32 = 12.;
