@@ -1,6 +1,5 @@
 //! Remote workspaces and sessions drawn with the local sidebar row styles.
-//! The only difference is a host badge; local-only actions (reorder, color,
-//! pin, rename, delete) are not offered for another computer's data.
+//! Host badges distinguish remote workspaces. Session actions stay host-scoped.
 use super::*;
 use gpui_kit::component::menu::PopupMenuItem;
 
@@ -206,6 +205,7 @@ impl ConduitApp {
                     palette()
                 };
                 let (open_host, open_session) = (host.clone(), session.clone());
+                let (menu_host, menu_session) = (host.clone(), session.clone());
                 let title = if summary.title.trim().is_empty() {
                     conduit::i18n::text_static("files.new_session").to_string()
                 } else {
@@ -249,6 +249,15 @@ impl ConduitApp {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_remote_session_row(&open_host, &open_session, window, cx);
                     }))
+                    .context_menu(move |menu, _, cx| {
+                        app_entity.read(cx).remote_session_menu(
+                            menu,
+                            app_entity.clone(),
+                            &menu_host,
+                            &menu_session,
+                            cx,
+                        )
+                    })
                     .child(session_tree_guide(
                         format!("remote-session-guide-{id}"),
                         TREE_AXIS,

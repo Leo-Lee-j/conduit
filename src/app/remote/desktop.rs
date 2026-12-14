@@ -660,26 +660,13 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self
-            .remote
-            .desktop
-            .store
-            .hosts
-            .iter()
-            .find(|h| h.profile.id == target.host)
-            .cloned()
-        else {
+        if self.remote_reader(target, window, cx).is_none() {
             return;
-        };
+        }
         for view in self.remote.desktop.workspaces.values() {
             view.update(cx, |view, cx| view.suspend(cx));
         }
-        let session = target.session.clone();
-        let app = cx.weak_entity();
         let desktop = &mut self.remote.desktop;
-        desktop.readers.entry(target.clone()).or_insert_with(|| {
-            cx.new(|cx| reader::RemoteReader::new(saved, session, window, cx).with_app(app))
-        });
         let id = match desktop.document_ids.get(target) {
             Some(id) => *id,
             None => {
@@ -695,6 +682,38 @@ impl ConduitApp {
             self.open_tabs.push(tab);
         }
         self.select_document(tab, window, cx);
+    }
+
+    /// Sidebar edits share the session's command receipts, but don't open a tab
+    /// or start polling the transcript. Only activation calls `refresh`.
+    fn remote_reader(
+        &mut self,
+        target: &RemoteSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<reader::RemoteReader>> {
+        let saved = self
+            .remote
+            .desktop
+            .store
+            .hosts
+            .iter()
+            .find(|h| h.profile.id == target.host)
+            .cloned()?;
+        let app = cx.weak_entity();
+        Some(
+            self.remote
+                .desktop
+                .readers
+                .entry(target.clone())
+                .or_insert_with(|| {
+                    cx.new(|cx| {
+                        reader::RemoteReader::new(saved, target.session.clone(), window, cx)
+                            .with_app(app)
+                    })
+                })
+                .clone(),
+        )
     }
 
     fn remote_document_reader(&self, id: u64) -> Option<&Entity<reader::RemoteReader>> {
@@ -735,10 +754,22 @@ impl ConduitApp {
             .get(&target.host)
             .map(|host| host.profile.name.clone())
             .unwrap_or_else(|| target.host.0.clone());
-        let title = self
-            .remote_document_reader(id)
-            .and_then(|reader| reader.read(cx).title())
-            .unwrap_or_else(|| target.session.clone());
+        // Paused tabs don't poll. Their titles still follow sidebar renames.
+        let reader_title = || {
+            self.remote_document_reader(id)
+                .and_then(|reader| reader.read(cx).title())
+        };
+        let row_title = || {
+            self.remote_session_summary(&target.host.0, &target.session)
+                .map(|summary| summary.title)
+                .filter(|title| !title.trim().is_empty())
+        };
+        let title = if self.active_remote == Some(id) {
+            reader_title().or_else(row_title)
+        } else {
+            row_title().or_else(reader_title)
+        }
+        .unwrap_or_else(|| target.session.clone());
         (title, host)
     }
 

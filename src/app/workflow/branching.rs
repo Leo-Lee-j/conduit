@@ -143,7 +143,8 @@ impl ConduitApp {
     }
 
     fn check_native_branch(&self, source: u64) -> Result<(), String> {
-        if !self.writable
+        if source >= crate::app::REMOTE_MIRROR_BASE
+            || !self.writable
             || self.closing
             || self.composer_save_pending()
             || !self.store.cli.enabled(Provider::Codex)

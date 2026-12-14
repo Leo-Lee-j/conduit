@@ -238,6 +238,10 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
             ready(reader);
             enable_reasoning(reader);
             reader.history.state = "ready".into();
+            reader.permissions = Some(crate::remote::client::permissions::Permissions::parse(json!({
+                "session_id":"42","version":"\"p1\"","engine":"codex","permission":"workspace_write",
+                "choices":["read_only","workspace_write","full_access"],"can_change":true,"confined":false
+            }), "42").unwrap());
             reader.metadata = Some(json!({"session_id":"42","version":"\"metadata\"","title":"title","pinned":false,"archived":false}));
             reader.input.update(cx, |input, cx| input.set_value("remote draft", window, cx));
             cx.notify();
@@ -245,7 +249,7 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         reader
     });
     for selector in [
-        "remote-session-rename",
+        "remote-permission-edit",
         "remote-model-edit",
         "remote-model-option-1",
         "remote-reasoning-high",
@@ -258,6 +262,20 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
+        let bar = cx.debug_bounds("remote-composer-actions").unwrap();
+        let permission = cx.debug_bounds("remote-permission-edit").unwrap();
+        let model = cx.debug_bounds("remote-model-edit").unwrap();
+        let send = cx.debug_bounds("remote-send").unwrap();
+        assert!(bar.contains(&permission.center()) && bar.contains(&model.center()));
+        assert!(permission.right() <= model.left() && model.right() <= send.left());
+        assert!(cx.debug_bounds("remote-session-rename").is_none());
+        if selector == "remote-model-edit" {
+            assert!(cx.debug_bounds("remote-permission-save").is_some());
+        } else if selector != "remote-permission-edit" {
+            assert!(cx.debug_bounds("remote-permission-save").is_none());
+            let panel = cx.debug_bounds("remote-composer-settings").unwrap();
+            assert!(panel.bottom() <= cx.debug_bounds("remote-composer").unwrap().top());
+        }
         let point = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("model control visible: {selector}"))
@@ -276,11 +294,11 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
                 reader.model_edit.as_ref().unwrap().effort,
                 Some(ReasoningEffort::High)
             );
-            assert!(reader.title_edit.is_some());
+            assert!(reader.permission_edit.is_none());
             reader.approval = Some(json!({"id":"new-approval"}));
             reader.finish_command(Ok(Progress::Succeeded), cx);
             reader.apply_draft_clear(window, cx);
-            assert!(reader.title_edit.is_some());
+            assert!(reader.permission_edit.is_none());
             assert_eq!(reader.approval.as_ref().unwrap()["id"], "new-approval");
             assert_eq!(reader.input.read(cx).value().as_ref(), "remote draft");
         });

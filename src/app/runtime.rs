@@ -779,6 +779,9 @@ impl ConduitApp {
         let Some(id) = self.composer_session() else {
             return;
         };
+        if id >= crate::app::REMOTE_MIRROR_BASE {
+            return;
+        }
         let Some(session) = self.session(id) else {
             return;
         };

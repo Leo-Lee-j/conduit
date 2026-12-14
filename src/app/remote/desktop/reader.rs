@@ -118,6 +118,18 @@ struct MirrorView {
     focus: FocusHandle,
 }
 
+impl ConduitApp {
+    pub(in crate::app) fn remote_timeline_source(
+        &self,
+        session: u64,
+        cx: &App,
+    ) -> Option<crate::app::shell::TimelineSource> {
+        let reader = self.remote_document_reader(self.active_remote?)?.read(cx);
+        let mirror = reader.mirror.as_ref()?;
+        (mirror.id == session).then(|| mirror.source.clone())
+    }
+}
+
 pub(super) struct RemoteReader {
     /// Present when opened from the desktop; needed for mirrored chat rows.
     app: Option<WeakEntity<ConduitApp>>,
@@ -128,6 +140,7 @@ pub(super) struct RemoteReader {
     session: Option<Value>,
     metadata: Option<Value>,
     title_edit: Option<management::TitleEdit>,
+    preparing_metadata: bool,
     models: Option<remote::client::models::Catalog>,
     model_edit: Option<models::ModelEdit>,
     model_edit_revision: u64,
@@ -145,6 +158,8 @@ pub(super) struct RemoteReader {
     open: bool,
     realtime: realtime::Realtime,
     input: Entity<TextareaState>,
+    action_glyph: crate::app::glyph_swap::GlyphSwap<bool>,
+    permission_glyph: crate::app::glyph_swap::GlyphSwap<bool>,
     draft_revision: u64,
     clear_draft: Option<(String, u64)>,
     pending: Option<Pending>,
@@ -267,7 +282,7 @@ impl RemoteReader {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(text("draft"))
-                .auto_grow(2, 4)
+                .auto_grow(3, 8)
         });
         let subscription = cx.subscribe(&input, |reader, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -275,7 +290,7 @@ impl RemoteReader {
                 cx.notify();
             }
         });
-        let mut reader = Self {
+        Self {
             app: None,
             mirror: None,
             saved,
@@ -283,6 +298,7 @@ impl RemoteReader {
             epoch: None,
             session: None,
             metadata: None,
+            preparing_metadata: false,
             title_edit: None,
             models: None,
             model_edit: None,
@@ -298,9 +314,11 @@ impl RemoteReader {
             detached: false,
             generation: 0,
             last_render: Instant::now(),
-            open: true,
+            open: false,
             realtime: realtime::Realtime::default(),
             input,
+            action_glyph: Default::default(),
+            permission_glyph: Default::default(),
             draft_revision: 0,
             clear_draft: None,
             pending: None,
@@ -329,9 +347,7 @@ impl RemoteReader {
                     }
                 }
             }),
-        };
-        reader.fetch(None, cx);
-        reader
+        }
     }
 
     fn fetch(&mut self, before: Option<usize>, cx: &mut Context<Self>) {
@@ -483,6 +499,17 @@ impl Render for RemoteReader {
         self.apply_draft_clear(window, cx);
         self.sync_form(window, cx);
         self.history.prune_diff();
+        let activity = self
+            .session
+            .as_ref()
+            .filter(|s| s["state"] != "idle")
+            .map(|s| {
+                let state = session_state(s);
+                match s["activity"].as_str().filter(|a| !a.is_empty()) {
+                    Some(label) => format!("{state} · {label}"),
+                    None => state,
+                }
+            });
         let mut body = v_flex()
             .id("remote-session-reader")
             .debug_selector(|| "remote-session-reader".into())
@@ -495,42 +522,42 @@ impl Render for RemoteReader {
             .text_sm()
             .child(
                 h_flex()
+                    .id("remote-reader-host")
+                    .debug_selector(|| "remote-reader-host".into())
+                    .items_center()
+                    .flex_shrink_0()
                     .gap_2()
+                    .text_xs()
+                    .text_color(rgb(palette().muted))
+                    .child(Icon::new(FullIconName::Network).small())
                     .child(
-                        div().flex_1().min_w_0().font_semibold().child(
-                            self.session
-                                .as_ref()
-                                .and_then(|s| s["title"].as_str())
-                                .unwrap_or(&self.id)
-                                .to_owned(),
-                        ),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.saved.profile.name.clone()),
                     )
+                    .child(div().flex_1().min_w_0().truncate().children(activity))
                     .child(
                         Button::new("remote-reader-refresh")
                             .small()
-                            .label(text("refresh"))
-                            .disabled(self.busy)
+                            .compact()
+                            .ghost()
+                            .icon(FullIconName::RefreshCw)
+                            .accessibility_label(text("refresh"))
+                            .tooltip(format!(
+                                "{} · {}",
+                                text("refresh"),
+                                text(if self.realtime.connected {
+                                    "live_help"
+                                } else {
+                                    "control_help"
+                                })
+                            ))
+                            .disabled(self.busy || self.detached)
                             .on_click(cx.listener(|reader, _, _, cx| reader.fetch(None, cx))),
                     ),
             )
-            .child(div().text_xs().text_color(rgb(palette().muted)).child(text(
-                if self.realtime.connected {
-                    "live_help"
-                } else {
-                    "control_help"
-                },
-            )));
-        if let Some(session) = &self.session {
-            body = body.child(div().child(format!(
-                "{}  {}",
-                session_state(session),
-                session["activity"].as_str().unwrap_or("")
-            )));
-        }
-        body = body
-            .child(self.render_management(cx))
-            .child(self.render_models(cx));
-        body = body.child(self.render_permissions(cx));
+            .children(self.restore_archived(cx));
         if let Some(error) = &self.error {
             body = body.child(
                 div()
@@ -648,7 +675,7 @@ impl Render for RemoteReader {
                     .child(approval),
             );
         }
-        body.child(self.render_controls(cx))
+        body.child(self.render_controls(window, cx))
     }
 }
 

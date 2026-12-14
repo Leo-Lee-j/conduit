@@ -1458,13 +1458,7 @@ impl ConduitApp {
             layout,
             ..
         } = row;
-        let Some(session) = self
-            .store
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.sessions)
-            .find(|session| session.id == session_id)
-        else {
+        let Some(session) = self.session(session_id) else {
             return div().into_any_element();
         };
         let Some(item) = session.messages.get(index) else {
@@ -1482,7 +1476,9 @@ impl ConduitApp {
                 .h(px(0.))
                 .into_any_element();
         }
-        let session_id = session.id;
+        // Keep the shared item alive while tool rows update the app's render caches.
+        let item = &item.clone();
+        let remote = session_id >= REMOTE_MIRROR_BASE;
         let provider = session.provider;
         let edit_group = group.filter(|group| group.edits && group.count > 1);
         let group = group.filter(|group| !group.edits);
@@ -1503,9 +1499,14 @@ impl ConduitApp {
                 cx,
             );
         }
+        let group_key = group.map(|group| session.messages[group.start].key.clone());
         let typography = self.chat_typography();
         let timestamp = message_timestamp(item.created_at.max(session.created_at));
-        let composer_binding = self.chat_composer_binding(session_id);
+        let composer_binding = if remote {
+            None
+        } else {
+            self.chat_composer_binding(session_id)
+        };
         let regenerable = composer_binding.is_some()
             && item.kind == ItemKind::Assistant
             && self.writable
@@ -1594,6 +1595,10 @@ impl ConduitApp {
                                 .text_color(rgb(palette().muted))
                                 .child(name),
                         );
+                        // A remote path must never resolve to a same-named local image.
+                        if remote {
+                            return chip.disabled(true).into_any_element();
+                        }
                         image_attachment_hover_card(
                             SharedString::from(format!("user-file-preview-{index}-{file_index}")),
                             preview_path,
@@ -1703,7 +1708,6 @@ impl ConduitApp {
             ItemKind::Assistant => {
                 let link_app = cx.entity().downgrade();
                 let reply_range = assistant_reply_range(session, index);
-                let can_branch = crate::branching::point_for_reply(session, index).is_ok();
                 let reply_in_progress = reply_range.end == session.messages.len()
                     && (self.session_control.runs.contains_key(&session_id) || session.interrupted);
                 let show_actions = !reply_in_progress
@@ -1736,8 +1740,13 @@ impl ConduitApp {
                     SharedString::from(format!("reply-message-{}-{}", session_id, item.key));
                 let mut controls = h_flex()
                     .debug_selector(move || format!("reply-controls-{index}"))
-                    // Include both hit targets in layout even when metadata is long.
-                    .w(px(if regenerable { 71. } else { 45. }))
+                    .w(px(if remote {
+                        19.
+                    } else if regenerable {
+                        71.
+                    } else {
+                        45.
+                    }))
                     .flex_shrink_0()
                     .gap(px(2.))
                     .child(
@@ -1767,33 +1776,38 @@ impl ConduitApp {
                             },
                         )),
                     );
-                controls = controls.child(
-                    message_action_button(
-                        SharedString::from(format!("reply-branch-{session_id}-{index}")),
-                        Icon::new(FullIconName::GitFork),
-                        conduit::i18n::text_static(if can_branch {
-                            "workflow.branch_here"
-                        } else {
-                            "workflow.handoff_here"
-                        }),
-                    )
-                    .map(|button| reveal_message_action(button, message_group.clone()))
-                    .debug_selector(move || format!("reply-branch-button-{index}"))
-                    .disabled(
-                        can_branch
-                            && (!self.writable
-                                || self.closing
-                                || self.session_busy(session_id)
-                                || self.composer_save_pending()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if can_branch {
-                            this.branch_from_message(session_id, index, window, cx);
-                        } else {
-                            this.open_handoff_at(session_id, index, window, cx);
-                        }
-                    })),
-                );
+                if !remote {
+                    let can_branch = crate::branching::point_for_reply(session, index).is_ok();
+                    controls = controls.child(
+                        message_action_button(
+                            SharedString::from(format!("reply-branch-{session_id}-{index}")),
+                            Icon::new(FullIconName::GitFork),
+                            conduit::i18n::text_static(if can_branch {
+                                "workflow.branch_here"
+                            } else {
+                                "workflow.handoff_here"
+                            }),
+                        )
+                        .map(|button| reveal_message_action(button, message_group.clone()))
+                        .debug_selector(move || format!("reply-branch-button-{index}"))
+                        .disabled(
+                            can_branch
+                                && (!self.writable
+                                    || self.closing
+                                    || self.session_busy(session_id)
+                                    || self.composer_save_pending()),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if can_branch {
+                                    this.branch_from_message(session_id, index, window, cx);
+                                } else {
+                                    this.open_handoff_at(session_id, index, window, cx);
+                                }
+                            },
+                        )),
+                    );
+                }
                 if regenerable {
                     controls = controls.child(
                         message_action_button(
@@ -1941,10 +1955,11 @@ impl ConduitApp {
             }
             ItemKind::Tool if edit_group.is_some() => {
                 let group = edit_group.unwrap();
+                let edits = session.messages[group.start..group.end].to_vec();
                 edit_group::card(
                     session_id,
                     group,
-                    &session.messages[group.start..group.end],
+                    &edits,
                     &self.expanded_tools,
                     &typography,
                     (&mut self.tool_diffs, &mut self.tool_analysis),
@@ -2423,12 +2438,11 @@ impl ConduitApp {
                     .into_any_element()
             }
         };
-        if let Some((start, end)) = tool_group
+        if let (Some((start, end)), Some(key)) = (tool_group, &group_key)
             && tool_group_expanded
             && index == start
         {
-            let group_key = session.messages[start].key.clone();
-            let header = self.tool_group_header(session_id, start, end, group_key, true, cx);
+            let header = self.tool_group_header(session_id, start, end, key.clone(), true, cx);
             element = v_flex()
                 .w_full()
                 .gap_1()
@@ -2492,25 +2506,23 @@ impl ConduitApp {
                         }
                     }),
             );
-        if let Some(group) = group.filter(|group| group.expanded) {
-            let group_key = session.messages[group.start].key.clone();
-            if let Some((generation, _)) = self
+        if let (Some(group), Some(group_key)) = (group, group_key)
+            && let Some((generation, _)) = self
                 .tool_group_motion_generation
                 .get(&(session_id, group_key))
                 .copied()
                 .filter(|(_, started)| started.elapsed() < Duration::from_millis(160))
-            {
-                return row
-                    .with_animation(
-                        SharedString::from(format!(
-                            "tool-group-expand-{session_id}-{}-{}-{generation}",
-                            group.start, item.key
-                        )),
-                        Animation::new(Duration::from_millis(160)),
-                        |row, progress| row.opacity(progress),
-                    )
-                    .into_any_element();
-            }
+        {
+            return row
+                .with_animation(
+                    SharedString::from(format!(
+                        "tool-group-expand-{session_id}-{}-{}-{generation}",
+                        group.start, item.key
+                    )),
+                    Animation::new(Duration::from_millis(160)),
+                    |row, progress| row.opacity(progress),
+                )
+                .into_any_element();
         }
         row.into_any_element()
     }

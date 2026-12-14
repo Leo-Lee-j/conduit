@@ -1,4 +1,5 @@
 use super::*;
+use crate::remote::client::events::Event;
 use gpui_kit::size;
 use std::prelude::v1::test;
 
@@ -30,47 +31,41 @@ fn full_transcript_hosts_render_with_desktop_chat_rows(cx: &mut gpui_kit::TestAp
         )
     });
     let reader = cx.update(|window, cx| {
-        let weak = app.downgrade();
-        let reader = cx.new(|cx| {
-            RemoteReader::new(
-                SavedHost {
-                    profile: HostProfile {
-                        id: HostId("mirror-host".into()),
-                        name: "Work".into(),
-                        origin: "http://127.0.0.1:1".into(),
-                        transport: Transport::Manual,
-                        credential_id: "fixture".into(),
-                    },
-                    protected_token: "fixture".into(),
+        let target = RemoteSessionId {
+            host: HostId("mirror-host".into()),
+            session: "42".into(),
+        };
+        let reader = app.update(cx, |app, cx| {
+            app.remote.desktop.loaded = true;
+            app.remote.desktop.store.hosts.push(SavedHost {
+                profile: HostProfile {
+                    id: target.host.clone(),
+                    name: "Work".into(),
+                    origin: "http://127.0.0.1:1".into(),
+                    transport: Transport::Manual,
+                    credential_id: "fixture".into(),
                 },
-                "42".into(),
-                window,
-                cx,
-            )
-            .with_app(weak)
+                protected_token: "fixture".into(),
+            });
+            app.open_remote_session(&target, window, cx);
+            app.remote.desktop.readers[&target].clone()
         });
-        reader.update(cx, |reader, _| {
+        reader.update(cx, |reader, cx| {
             reader._request = Task::ready(());
             reader._timer = Task::ready(());
+            reader.realtime.stop();
+            reader.busy = false;
+            reader.epoch = Some("epoch1".into());
             reader.system = json!({"transcript": {"version": 1}});
             reader.session = Some(json!({"id": "42", "title": "Remote task",
-                "engine": "claude", "state": "idle", "version": "1"}));
+                "engine": "claude", "state": "running", "run_id": "run1", "version": "1"}));
             let page = json!({"transcript_state": "ready", "next_cursor": null, "items": [
                 full("u", "user", "User", "remote question"),
                 full("r", "reasoning", "Reasoning", "thinking"),
                 full("a", "assistant", "Assistant", "**remote answer**"),
             ]});
             reader.history.apply(page, None).unwrap();
-        });
-        // Open the reader in a dialog to trigger its render path.
-        let content = reader.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
-            dialog
-                .title("Mirror fixture")
-                .w(px(900.))
-                .h(px(700.))
-                .content(move |body, _, _| body.child(content.clone()))
+            cx.notify();
         });
         reader
     });
@@ -78,22 +73,67 @@ fn full_transcript_hosts_render_with_desktop_chat_rows(cx: &mut gpui_kit::TestAp
     cx.update(|window, cx| {
         let _ = window.draw(cx);
     });
+    let chat = cx.debug_bounds("remote-reader-chat").expect("remote chat");
+    for selector in [
+        "user-message-0",
+        "assistant-message-2",
+        "reply-copy-button-2",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(chat.contains(&bounds.center()), "{selector} outside chat");
+    }
+    assert!(cx.debug_bounds("reply-branch-button-2").is_none());
+    assert!(cx.debug_bounds("reply-retry-button-2").is_none());
+    assert!(cx.debug_bounds("remote-composer").is_some());
+    assert!(cx.debug_bounds("remote-stop").is_some());
+    assert!(cx.debug_bounds("remote-send").is_none());
+
+    cx.update(|_, cx| {
+        reader.update(cx, |reader, cx| {
+            for (id, text) in [("a", "updated reply"), ("b", "next paragraph")] {
+                reader.accept_event(Event::Live {
+                    epoch: "epoch1".into(), run: "run1".into(),
+                    item: json!({"session_id":"42", "id":id, "kind":"assistant", "text_preview":text}),
+                }, cx);
+            }
+        });
+    });
     cx.run_until_parked();
     cx.update(|window, cx| {
         let _ = window.draw(cx);
     });
-    // The timeline has rows and the mirror is populated, but rendering in
-    // a dialog doesn't paint the message rows at the test bounds yet.
-    // TODO: once gpui-kit test APIs stabilize, verify row rendering here.
+    assert!(cx.debug_bounds("assistant-message-3").is_some());
+    cx.update(|window, cx| {
+        reader.update(cx, |reader, cx| {
+            reader.session = Some(json!({"id":"42", "title":"Remote task",
+                "engine":"claude", "state":"idle", "version":"2"}));
+            reader.input.update(cx, |input, cx| {
+                input.set_value("remote draft", window, cx);
+                input.set_selected_range(12..12, cx);
+            });
+            reader.input.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("remote-stop").is_none());
+    assert!(cx.debug_bounds("remote-send").is_some());
+    cx.simulate_keystrokes("shift-enter");
     cx.update(|_, cx| {
         let reader = reader.read(cx);
+        assert_eq!(reader.test_draft(cx), "remote draft\n");
         let mirror = reader.mirror.as_ref().unwrap();
         let id = mirror.id;
         assert!(id >= crate::app::REMOTE_MIRROR_BASE);
         let app_ref = app.read(cx);
         let mirror = app_ref.session(id).expect("mirror is reachable by ID");
         assert_eq!(mirror.title, "Remote task");
-        assert_eq!(mirror.messages.len(), 3);
+        assert_eq!(mirror.messages.len(), 4);
+        assert_eq!(mirror.messages[2].text, "updated reply");
+        assert_eq!(mirror.messages[3].text, "next paragraph");
         // The local store, selection and draft are untouched.
         assert_eq!(app_ref.selected_session, selected);
         assert_eq!(

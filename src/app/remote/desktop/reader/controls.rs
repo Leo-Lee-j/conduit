@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::composer::{composer_actions, composer_shell, composer_textarea};
 use gpui_kit::component::{checkbox::Checkbox, radio::Radio};
 use std::collections::BTreeMap;
 #[cfg(all(test, feature = "ui-tests"))]
@@ -71,7 +72,9 @@ impl RemoteReader {
 
     pub(super) fn writable(&self) -> bool {
         !self.detached
+            && !self.preparing_metadata
             && self.system["writable"] == true
+            && self.system["device_permissions"]["control"] != false
             && self.error.is_none()
             && self
                 .fresh
@@ -91,21 +94,20 @@ impl RemoteReader {
             }
     }
 
-    fn can_cancel(&self) -> bool {
-        self.writable()
-            && self.session.as_ref().is_some_and(|s| {
-                s["run_id"].as_str().is_some()
-                    && matches!(
-                        s["state"].as_str(),
-                        Some(
-                            "running"
-                                | "busy"
-                                | "pending_save"
-                                | "waiting_approval"
-                                | "waiting_input"
-                        )
+    fn has_cancellable_run(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s["run_id"].as_str().is_some()
+                && matches!(
+                    s["state"].as_str(),
+                    Some(
+                        "running" | "busy" | "pending_save" | "waiting_approval" | "waiting_input"
                     )
-            })
+                )
+        })
+    }
+
+    fn can_cancel(&self) -> bool {
+        self.writable() && self.has_cancellable_run()
     }
 
     fn approval_identity(&self) -> Option<(String, String, String)> {
@@ -207,6 +209,9 @@ impl RemoteReader {
         let Some(pending) = self.pending.as_mut() else {
             return;
         };
+        let metadata = pending.command.edits_metadata();
+        let review = pending.progress != Progress::NeedsReview
+            && matches!(result, Ok(Progress::NeedsReview));
         match result {
             Ok(Progress::Succeeded) => {
                 if let Some(sent) = pending.command.sent_text() {
@@ -227,7 +232,7 @@ impl RemoteReader {
                     self.approval = None;
                 }
                 self.pending = None;
-                self.notice = Some(text("command_done"));
+                self.notice = None;
             }
             Ok(Progress::Failed(error)) => {
                 self.pending = None;
@@ -245,6 +250,16 @@ impl RemoteReader {
             if self.open {
                 self.fetch(None, cx);
             }
+        }
+        if metadata && (self.pending.is_none() || review) {
+            self.metadata_feedback(
+                if review {
+                    Some(text("review_command"))
+                } else {
+                    self.notice.clone()
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -347,16 +362,169 @@ impl RemoteReader {
             .then_some(answers)
     }
 
-    pub(super) fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let expected_send = (
-            self.epoch.clone(),
-            self.session.as_ref().map(|s| s["version"].clone()),
-        );
-        let expected_stop = (
-            self.epoch.clone(),
-            self.session.as_ref().map(|s| s["run_id"].clone()),
-        );
+    fn render_remote_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let app = self.app.as_ref().and_then(|app| app.upgrade());
+        let app = app.as_ref().map(|app| app.read(cx));
+        let input = self.input.read(cx);
+        let focused = input.focus_handle(cx).is_focused(window);
+        let editor = match app {
+            Some(app) => composer_textarea(
+                &self.input,
+                &app.chat_typography(),
+                !self.detached,
+                input.value().is_empty(),
+            ),
+            None => Textarea::new(&self.input).disabled(self.detached),
+        };
+        let epoch = self.epoch.clone();
+        let version = self.session.as_ref().map(|s| s["version"].clone());
+        let run = self.session.as_ref().map(|s| s["run_id"].clone());
+        // Mouse and keyboard use the same snapshot checks and remote command path.
+        let send_epoch = epoch.clone();
+        let send = move |reader: &mut Self, cx: &mut Context<Self>| {
+            if reader.epoch == send_epoch
+                && reader.session.as_ref().map(|s| &s["version"]) == version.as_ref()
+            {
+                let value = reader.input.read(cx).value().to_string();
+                reader.begin(Action::Send(value), cx);
+            }
+        };
+        let stop = move |reader: &mut Self, cx: &mut Context<Self>| {
+            if reader.epoch == epoch
+                && reader.session.as_ref().map(|s| &s["run_id"]) == run.as_ref()
+            {
+                reader.begin(Action::Cancel, cx);
+            }
+        };
+        let send_key = send.clone();
+        let stop_key = stop.clone();
+        let running = self.has_cancellable_run();
+        let label = text(if running { "stop" } else { "send" });
+        let action = Button::new("remote-composer-action")
+            .debug_selector(move || {
+                if running {
+                    "remote-stop"
+                } else {
+                    "remote-send"
+                }
+                .into()
+            })
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .focus_ring(true)
+            .when(!running, |button| button.primary())
+            .child(self.action_glyph.render(
+                "remote-composer-glyph",
+                running,
+                16.,
+                cx,
+                |stop, scale, offset, opacity| {
+                    div()
+                        .absolute()
+                        .size_full()
+                        .left_0()
+                        .top(px(offset))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(opacity)
+                        .child(if stop {
+                            Icon::new(FullIconName::Square)
+                                .size(px(12. * scale))
+                                .text_color(rgb(palette().danger_text))
+                        } else {
+                            Icon::new(IconName::ArrowUp).size(px(16. * scale))
+                        })
+                        .into_any_element()
+                },
+            ))
+            .disabled(if running {
+                !self.can_cancel()
+            } else {
+                !self.can_send(cx)
+            })
+            .on_click(cx.listener(move |reader, _, _, cx| {
+                cx.stop_propagation();
+                if running {
+                    stop(reader, cx);
+                } else {
+                    send(reader, cx);
+                }
+            }));
+        composer_shell("remote-composer", focused)
+            .debug_selector(|| "remote-composer".into())
+            .on_action(cx.listener(move |reader, _: &SendPrompt, window, cx| {
+                cx.stop_propagation();
+                if !reader.input.update(cx, |input, cx| {
+                    input.marked_text_range(window, cx).is_some()
+                }) {
+                    send_key(reader, cx);
+                }
+            }))
+            .on_action(cx.listener(move |reader, _: &StopReply, _, cx| {
+                cx.stop_propagation();
+                stop_key(reader, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &Newline, window, cx| {
+                cx.stop_propagation();
+                if !reader.detached {
+                    reader
+                        .input
+                        .update(cx, |input, cx| input.insert("\n", window, cx));
+                }
+            }))
+            .on_click(cx.listener(|reader, _, window, cx| {
+                if !reader.detached {
+                    reader.input.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .key_context("ConduitComposer")
+                    .px(px(crate::app::chat::CHAT_CARD_INSET_X) - Size::Medium.input_px())
+                    .pt(px(4.))
+                    .child(editor.aria_label(text("draft"))),
+            )
+            .child(
+                composer_actions()
+                    .id("remote-composer-actions")
+                    .debug_selector(|| "remote-composer-actions".into())
+                    .children(self.permission_trigger(cx))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .children(self.model_trigger(cx)),
+                    )
+                    .child(
+                        action
+                            .small()
+                            .compact()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .flex_shrink_0()
+                            .rounded_full(),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let full_width = self
+            .app
+            .as_ref()
+            .and_then(|app| app.upgrade())
+            .is_some_and(|app| app.read(cx).store.ui.full_width_content);
+        let editor = self.model_editor(cx).or_else(|| self.permission_editor(cx));
         let mut controls = v_flex()
+            .w_full()
+            .min_w_0()
+            .when(!full_width, |controls| {
+                controls
+                    .max_w(px(crate::app::chat::CHAT_CONTENT_MAX_WIDTH))
+                    .mx_auto()
+            })
             .gap_2()
             .flex_shrink_0()
             .when(
@@ -372,50 +540,25 @@ impl RemoteReader {
                     )
                 },
             )
-            .child(
-                Textarea::new(&self.input)
-                    .aria_label(text("draft"))
-                    .disabled(self.detached),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("remote-send")
-                            .debug_selector(|| "remote-send".into())
-                            .primary()
-                            .label(text("send"))
-                            .disabled(!self.can_send(cx))
-                            .on_click(cx.listener(move |reader, _, _, cx| {
-                                if expected_send
-                                    != (
-                                        reader.epoch.clone(),
-                                        reader.session.as_ref().map(|s| s["version"].clone()),
-                                    )
-                                {
-                                    return;
-                                }
-                                let value = reader.input.read(cx).value().to_string();
-                                reader.begin(Action::Send(value), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("remote-stop")
-                            .debug_selector(|| "remote-stop".into())
-                            .label(text("stop"))
-                            .disabled(!self.can_cancel())
-                            .on_click(cx.listener(move |reader, _, _, cx| {
-                                if expected_stop
-                                    == (
-                                        reader.epoch.clone(),
-                                        reader.session.as_ref().map(|s| s["run_id"].clone()),
-                                    )
-                                {
-                                    reader.begin(Action::Cancel, cx);
-                                }
-                            })),
-                    ),
-            );
+            .when_some(editor, |controls, editor| {
+                controls.child(
+                    div()
+                        .id("remote-composer-settings")
+                        .debug_selector(|| "remote-composer-settings".into())
+                        .min_w_0()
+                        .max_h((window.viewport_size().height * 0.45).min(px(360.)))
+                        .overflow_y_scroll()
+                        .border_1()
+                        .border_color(rgb(palette().border))
+                        .rounded(px(8.))
+                        .p_2()
+                        .child(editor),
+                )
+            })
+            .child(self.render_remote_composer(window, cx));
+        if self.preparing_metadata {
+            controls = controls.child(div().text_xs().child(text("syncing")));
+        }
         if let Some(pending) = &self.pending {
             controls = controls.child(div().text_xs().child(text(match pending.progress {
                 Progress::Saving => "saving_command",

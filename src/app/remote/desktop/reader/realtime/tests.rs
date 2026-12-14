@@ -23,6 +23,22 @@ fn newer_stream_text_survives_slow_snapshots_but_later_snapshots_are_authoritati
 }
 
 #[test]
+fn truncated_live_prefix_does_not_shorten_a_full_reply() {
+    let mut history = History::default();
+    let mut full = item("reply", "part");
+    full["item"] = json!({"key":"reply", "kind":"Assistant", "text":"part one and two"});
+    history.items.push(full.clone());
+    let mut prefix = item("reply", "part one");
+    prefix["content_truncated"] = json!(true);
+    history.upsert_live(prefix);
+    assert_eq!(history.items, vec![full]);
+    assert_eq!(history.revision, 0);
+    history.upsert_live(item("reply", "corrected"));
+    assert_eq!(history.items[0]["text_preview"], "corrected");
+    assert_eq!(history.revision, 1);
+}
+
+#[test]
 fn live_tail_is_bounded_and_does_not_cross_epoch_or_run_or_overwrite_a_user_message() {
     let mut tail = LiveTail::default();
     let mut history = History::default();

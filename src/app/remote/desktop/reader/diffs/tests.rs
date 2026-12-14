@@ -88,31 +88,32 @@ fn diff_file_switch_close_and_stale_responses_preserve_both_drafts(
     let (app, cx, _) = crate::app::queue::tests::fixture(cx, "remote-diff-ui");
     cx.simulate_resize(size(px(1200.), px(1000.)));
     let reader = cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
+        let target = RemoteSessionId {
+            host: HostId("diff-host".into()),
+            session: "42".into(),
+        };
+        let reader = app.update(cx, |app, cx| {
             app.startup = None;
             app.input
                 .update(cx, |input, cx| input.set_value("local draft", window, cx));
-        });
-        let reader = cx.new(|cx| {
-            RemoteReader::new(
-                SavedHost {
-                    profile: HostProfile {
-                        id: HostId("diff-host".into()),
-                        name: "Work".into(),
-                        origin: "http://127.0.0.1:1".into(),
-                        transport: Transport::Manual,
-                        credential_id: "fixture".into(),
-                    },
-                    protected_token: "fixture".into(),
+            app.remote.desktop.loaded = true;
+            app.remote.desktop.store.hosts.push(SavedHost {
+                profile: HostProfile {
+                    id: target.host.clone(),
+                    name: "Work".into(),
+                    origin: "http://127.0.0.1:1".into(),
+                    transport: Transport::Manual,
+                    credential_id: "fixture".into(),
                 },
-                "42".into(),
-                window,
-                cx,
-            )
+                protected_token: "fixture".into(),
+            });
+            app.open_remote_session(&target, window, cx);
+            app.remote.desktop.readers[&target].clone()
         });
         reader.update(cx, |reader, cx| {
             reader._request = Task::ready(());
             reader._timer = Task::ready(());
+            reader.realtime.stop();
             reader.busy = true;
             reader.epoch = Some("epoch".into());
             reader.history.apply(page(&"a".repeat(64)), None).unwrap();
@@ -121,14 +122,6 @@ fn diff_file_switch_close_and_stale_responses_preserve_both_drafts(
             reader
                 .input
                 .update(cx, |input, cx| input.set_value("remote draft", window, cx));
-        });
-        let content = reader.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let content = content.clone();
-            dialog
-                .title("Diff fixture")
-                .w(px(900.))
-                .content(move |body, _, _| body.child(content.clone()))
         });
         reader
     });

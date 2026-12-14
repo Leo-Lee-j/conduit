@@ -39,6 +39,7 @@ impl RemoteReader {
         let catalog = self.models.as_ref().unwrap().clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(text("model_search")));
         let subscription = cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify());
+        self.permission_edit = None;
         self.model_edit_revision = self.model_edit_revision.wrapping_add(1);
         self.model_edit = Some(ModelEdit {
             epoch,
@@ -136,10 +137,8 @@ impl RemoteReader {
         cx.notify();
     }
 
-    pub(super) fn render_models(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(catalog) = &self.models else {
-            return div().into_any_element();
-        };
+    pub(super) fn model_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let catalog = self.models.as_ref()?;
         let current_channel = catalog
             .channels
             .iter()
@@ -152,31 +151,53 @@ impl RemoteReader {
             .map(|model| model.name.clone())
             .unwrap_or_else(|| text("model_default"));
         let mut current_label = format!("{} · {}", current_channel.name, current_model);
-        if let Some(effort) = catalog.reasoning_effort {
+        if let Some(effort) = catalog
+            .reasoning_effort
+            .filter(|e| *e != ReasoningEffort::Default)
+        {
             current_label.push_str(&format!(" · {}", effort.label()));
         }
-        let mut body = v_flex().gap_2().flex_shrink_0().min_w_0().child(
-            h_flex()
-                .gap_2()
-                .child(div().flex_1().min_w_0().text_xs().child(current_label))
-                .child(
-                    Button::new("remote-model-edit")
-                        .debug_selector(|| "remote-model-edit".into())
-                        .small()
-                        .ghost()
-                        .label(text("model_change"))
-                        .disabled(!self.can_change_model())
-                        .on_click(
-                            cx.listener(|reader, _, window, cx| reader.edit_model(window, cx)),
-                        ),
-                ),
-        );
-        if !catalog.can_change {
-            body = body.child(div().text_xs().child(text("model_busy")));
-        }
-        let Some(edit) = &self.model_edit else {
-            return body.into_any_element();
-        };
+        let provider = Provider::ALL
+            .into_iter()
+            .find(|p| engine_id(*p) == catalog.engine);
+        Some(
+            Button::new("remote-model-edit")
+                .debug_selector(|| "remote-model-edit".into())
+                .small()
+                .ghost()
+                .h(px(26.))
+                .px_2()
+                .rounded(px(7.))
+                .min_w_0()
+                .max_w_full()
+                .accessibility_label(format!("{} · {current_label}", text("model_change")))
+                .tooltip(if catalog.can_change {
+                    current_label.clone()
+                } else {
+                    text("model_busy")
+                })
+                .selected(self.model_edit.is_some())
+                .disabled(!self.can_change_model())
+                .on_click(cx.listener(|reader, _, window, cx| {
+                    cx.stop_propagation();
+                    if reader.model_edit_current() {
+                        reader.model_edit = None;
+                        cx.notify();
+                    } else {
+                        reader.edit_model(window, cx);
+                    }
+                }))
+                .child(crate::app::model_picker::composer_model_label(
+                    provider,
+                    current_label,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn model_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = self.model_edit.as_ref()?;
+        let mut body = v_flex().gap_2().flex_shrink_0().min_w_0();
         let changed = !self.model_edit_current();
         let revision = self.model_edit_revision;
         let disabled = changed || !self.can_change_model();
@@ -184,8 +205,7 @@ impl RemoteReader {
             .id("remote-model-editor")
             .max_h(px(220.))
             .overflow_y_scroll()
-            .gap_2()
-            .child(div().flex_shrink_0().text_xs().child(text("model_help")));
+            .gap_2();
         if changed {
             editor = editor.child(
                 div()
@@ -322,46 +342,53 @@ impl RemoteReader {
                 body = body.child(div().text_xs().child(text("reasoning_default_only")));
             }
         }
-        body.child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .child(format!("{} · {}", channel.name, selection)),
-                )
-                .child(
-                    Button::new("remote-model-save")
-                        .debug_selector(|| "remote-model-save".into())
-                        .small()
-                        .label(text("model_save"))
-                        .disabled(
-                            disabled
-                                || (edit.channel == edit.catalog.channel
-                                    && edit.model == edit.catalog.model
-                                    && edit.effort == edit.catalog.reasoning_effort),
-                        )
-                        .on_click(
-                            cx.listener(move |reader, _, _, cx| reader.save_model(revision, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("remote-model-cancel")
-                        .small()
-                        .ghost()
-                        .label(text("model_cancel"))
-                        .disabled(self.pending.is_some())
-                        .on_click(cx.listener(move |reader, _, _, cx| {
-                            if reader.pending.is_none() && reader.model_edit_revision == revision {
-                                reader.model_edit = None;
-                                cx.notify();
-                            }
-                        })),
-                ),
+        Some(
+            body.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .truncate()
+                            .child(format!("{} · {}", channel.name, selection)),
+                    )
+                    .child(
+                        Button::new("remote-model-save")
+                            .debug_selector(|| "remote-model-save".into())
+                            .small()
+                            .label(text("model_save"))
+                            .disabled(
+                                disabled
+                                    || (edit.channel == edit.catalog.channel
+                                        && edit.model == edit.catalog.model
+                                        && edit.effort == edit.catalog.reasoning_effort),
+                            )
+                            .on_click(
+                                cx.listener(move |reader, _, _, cx| {
+                                    reader.save_model(revision, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("remote-model-cancel")
+                            .small()
+                            .ghost()
+                            .label(text("model_cancel"))
+                            .disabled(self.pending.is_some())
+                            .on_click(cx.listener(move |reader, _, _, cx| {
+                                if reader.pending.is_none()
+                                    && reader.model_edit_revision == revision
+                                {
+                                    reader.model_edit = None;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element(),
         )
-        .into_any_element()
     }
 }
 

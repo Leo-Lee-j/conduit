@@ -103,21 +103,31 @@ impl LiveTail {
 
 impl History {
     fn upsert_live(&mut self, item: Value) {
-        self.revision = self.revision.wrapping_add(1);
         if let Some(current) = self
             .items
             .iter_mut()
             .find(|current| current["id"] == item["id"])
         {
-            if current["kind"] == "assistant" {
-                *current = item;
+            if current["kind"] != "assistant" || *current == item {
+                return;
             }
+            // Live events carry only a bounded prefix. Never shrink a full
+            // reply that a concurrent page fetch has already supplied.
+            if item["content_truncated"] == true
+                && let Some(full) = current["item"]["text"].as_str()
+                && let Some(prefix) = item["text_preview"].as_str()
+                && full.starts_with(prefix)
+            {
+                return;
+            }
+            *current = item;
         } else {
             self.items.push(item);
-            if self.items.len() > 1200 {
+            if self.items.len() > MAX_HISTORY_ITEMS {
                 self.items.remove(0);
             }
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -232,7 +242,7 @@ impl RemoteReader {
         cx.notify();
     }
 
-    fn accept_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(super) fn accept_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Refresh { epoch, revision } => {
                 if self.epoch.as_deref() != Some(epoch.as_str()) {

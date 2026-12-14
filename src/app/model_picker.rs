@@ -638,6 +638,32 @@ fn model_tag(label: impl Into<SharedString>, max_width: Pixels) -> Tag {
         .child(div().min_w_0().truncate().child(label.into()))
 }
 
+pub(super) fn composer_model_label(provider: Option<Provider>, details: String) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .items_center()
+        .when_some(provider, |row, provider| {
+            row.child(
+                Tag::secondary()
+                    .small()
+                    .rounded_full()
+                    .outline()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .text_size(ui_text_size(11.))
+                    .child(provider_icon(provider))
+                    .child(provider.label()),
+            )
+        })
+        .child(model_tag(details, px(340.)).flex_shrink_1())
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .small()
+                .text_color(rgb(palette().faint)),
+        )
+}
+
 impl ConduitApp {
     pub(super) fn reasoning_capabilities(
         &self,
@@ -1120,28 +1146,8 @@ impl ConduitApp {
             ))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                h_flex()
-                    .debug_selector(|| "composer-model-control".into())
-                    .min_w_0()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        Tag::secondary()
-                            .small()
-                            .rounded_full()
-                            .outline()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .text_size(ui_text_size(11.))
-                            .child(provider_icon(provider))
-                            .child(provider.label()),
-                    )
-                    .child(model_tag(model_details, px(340.)).flex_shrink_1())
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .small()
-                            .text_color(rgb(palette().faint)),
-                    ),
+                composer_model_label(Some(provider), model_details)
+                    .debug_selector(|| "composer-model-control".into()),
             );
         Popover::new("composer-model-popover")
             .trigger_style(StyleRefinement::default().min_w_0().max_w_full())
