@@ -1218,6 +1218,7 @@
   "sessions.permanently_delete_and_its_messages_this_cannot": "将永久删除「%{title}」及其消息记录，无法恢复。",
   "sessions.a_task_is_still_running_in_this": "该会话仍有任务运行，请先取消后再删除。",
   "sessions.context_usage": "上下文使用 %{arg0}%",
+  "sessions.refresh_session_history": "刷新会话记录",
   "sessions.remove_workspace": "移除工作区",
   "sessions.workspace_color": "工作区颜色",
   "sessions.clear_workspace_color": "清除工作区颜色",

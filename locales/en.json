@@ -1218,6 +1218,7 @@
   "sessions.permanently_delete_and_its_messages_this_cannot": "Permanently delete “%{title}” and its messages? This cannot be undone.",
   "sessions.a_task_is_still_running_in_this": "A task is still running in this session. Cancel it before deleting.",
   "sessions.context_usage": "Context usage %{arg0}%",
+  "sessions.refresh_session_history": "Refresh session history",
   "sessions.remove_workspace": "Remove workspace",
   "sessions.workspace_color": "Workspace color",
   "sessions.clear_workspace_color": "Clear workspace color",

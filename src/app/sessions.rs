@@ -933,6 +933,7 @@ impl ConduitApp {
         let selected = self.selected_workspace == Some(index);
         let has_color = self.store.ui.workspace_colors.contains_key(&path);
         let pinned = self.store.ui.pinned_workspaces.contains(&path);
+        let history_loading = self.history_loading.contains(&path);
         let trigger = Button::new(("workspace-menu-trigger", index))
             .debug_selector(move || format!("workspace-menu-trigger-{index}"))
             .ghost()
@@ -983,9 +984,11 @@ impl ConduitApp {
                 });
                 let clear_app = app.clone();
                 let clear_color_app = app.clone();
+                let refresh_app = app.clone();
                 let remove_app = app.clone();
                 let clear_popover = popover.clone();
                 let clear_color_popover = popover.clone();
+                let refresh_popover = popover.clone();
                 let remove_popover = popover.clone();
                 let clear = session_menu_button(
                     ("workspace-clear-selection", index as u64),
@@ -1017,6 +1020,21 @@ impl ConduitApp {
                         popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                     }
                 });
+                let refresh = session_menu_button(
+                    ("workspace-refresh-history", index as u64),
+                    conduit::i18n::text_static("sessions.refresh_session_history"),
+                    IconName::RefreshCw,
+                )
+                .debug_selector(move || format!("workspace-refresh-history-{index}"))
+                .disabled(history_loading)
+                .on_click(move |_, window, cx| {
+                    refresh_app.update(cx, |this, cx| {
+                        this.refresh_history_import(index, window, cx);
+                    });
+                    if let Some(popover) = refresh_popover.clone().upgrade() {
+                        popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                    }
+                });
                 let remove = session_menu_button(
                     ("workspace-remove", index as u64),
                     conduit::i18n::text_static("sessions.remove_workspace"),
@@ -1030,7 +1048,7 @@ impl ConduitApp {
                         popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                     }
                 });
-                let mut content = v_flex().w(px(180.)).gap(px(1.)).child(pin);
+                let mut content = v_flex().w(px(180.)).gap(px(1.)).child(pin).child(refresh);
                 if selected {
                     content = content.child(clear);
                 }
@@ -1317,6 +1335,24 @@ impl ConduitApp {
             .scan_cancels
             .insert(path.clone(), cancel.clone());
         self.run_history_import(vec![path], cancel, true, window, cx);
+    }
+
+    /// Forces a fresh scan of the workspace's CLI history, even when the
+    /// history files have not changed according to the persisted scan stamps.
+    pub(super) fn refresh_history_import(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.store.workspaces.get(index) else {
+            return;
+        };
+        if self.history_loading.contains(&workspace.path) {
+            return;
+        }
+        self.store.history_file_stamps.remove(&workspace.path);
+        self.start_history_import(index, window, cx);
     }
 
     /// Imports CLI history for every known workspace once after startup, off
