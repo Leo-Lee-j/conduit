@@ -31,7 +31,11 @@ impl ConduitApp {
             .as_ref()
             .and_then(|s| self.session_control.locate(&self.store.workspaces, s.id))
             .map(|(w, _)| w)
-            .or(self.selected_workspace);
+            // Remote mirrors have no local workspace; never borrow the
+            // selected one's name for their empty-state hint.
+            .or(self
+                .selected_workspace
+                .filter(|_| selected.as_ref().is_none_or(|s| s.id < REMOTE_MIRROR_BASE)));
         let has_workspace = workspace.is_some();
         let directory = workspace
             .map(|i| self.store.workspaces[i].name())

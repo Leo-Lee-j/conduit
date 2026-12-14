@@ -21,6 +21,10 @@ fn eligible_for_empty_session_cleanup(session: &SessionRecord, now: u64) -> bool
         && session.message_count() == 0
 }
 
+/// Session IDs from here up name in-memory copies of remote sessions. Local IDs
+/// count up from 1 and never reach this range.
+pub(in crate::app) const REMOTE_MIRROR_BASE: u64 = 1 << 62;
+
 pub(super) fn single_line_title(title: &str) -> String {
     title.replace(['\r', '\n'], " ")
 }
@@ -180,10 +184,17 @@ impl ConduitApp {
     }
 
     pub(super) fn session(&self, id: u64) -> Option<&SessionRecord> {
+        if id >= REMOTE_MIRROR_BASE {
+            return self.remote_mirror(id);
+        }
         let (w, s) = self.session_control.locate(&self.store.workspaces, id)?;
         self.store.workspaces.get(w)?.sessions.get(s)
     }
     pub(super) fn session_mut(&mut self, id: u64) -> Option<&mut SessionRecord> {
+        // Mirrors are display copies: no sidebar, persistence or run tracking.
+        if id >= REMOTE_MIRROR_BASE {
+            return self.remote_mirror_mut(id);
+        }
         let (w, s) = self.session_control.locate(&self.store.workspaces, id)?;
         self.session_control.changed(id);
         self.sidebar.dirty_sessions.insert(id);

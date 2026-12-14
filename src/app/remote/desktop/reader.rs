@@ -4,6 +4,8 @@ use crate::remote::client::page_cursor;
 mod controls;
 mod diffs;
 mod management;
+#[cfg(all(test, feature = "ui-tests"))]
+mod mirror_tests;
 mod models;
 mod permissions;
 mod realtime;
@@ -42,10 +44,21 @@ struct History {
     state: String,
     expanded_tools: HashSet<String>,
     diff: Option<diffs::Preview>,
+    /// Bumped on every change so the desktop mirror copies only new history.
+    revision: u64,
 }
 
 impl History {
+    fn reset(&mut self) {
+        let revision = self.revision.wrapping_add(1);
+        *self = Self {
+            revision,
+            ..Self::default()
+        };
+    }
+
     fn apply(&mut self, page: Value, before: Option<usize>) -> Result<(), String> {
+        self.revision = self.revision.wrapping_add(1);
         let next = page_cursor(&page).map_err(|e| e.to_string())?;
         let items = page["items"]
             .as_array()
@@ -97,7 +110,18 @@ impl History {
     }
 }
 
+/// Desktop chat rows for a host that serves whole transcript items.
+struct MirrorView {
+    id: u64,
+    timeline: Entity<crate::app::shell::ChatTimeline>,
+    source: crate::app::shell::TimelineSource,
+    focus: FocusHandle,
+}
+
 pub(super) struct RemoteReader {
+    /// Present when opened from the desktop; needed for mirrored chat rows.
+    app: Option<WeakEntity<ConduitApp>>,
+    mirror: Option<MirrorView>,
     saved: SavedHost,
     id: String,
     epoch: Option<String>,
@@ -170,6 +194,70 @@ impl RemoteReader {
             .map(str::to_owned)
     }
 
+    pub(super) fn with_app(mut self, app: WeakEntity<ConduitApp>) -> Self {
+        self.app = Some(app);
+        self
+    }
+
+    /// Hosts that serve whole items render with the desktop chat rows through
+    /// an in-memory mirror session. Older hosts keep the preview list.
+    fn render_mirror(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.system["transcript"]["version"] != 1
+            || self.history.state != "ready"
+            || self.history.items.is_empty()
+        {
+            return None;
+        }
+        let weak = self.app.clone()?;
+        let app = weak.upgrade()?;
+        let session = self.session.clone()?;
+        if self.mirror.is_none() {
+            let target = RemoteSessionId {
+                host: self.saved.profile.id.clone(),
+                session: self.id.clone(),
+            };
+            let id = app.update(cx, |app, _| app.remote_mirror_id(&target));
+            let scroll = gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(240.));
+            let source = crate::app::shell::TimelineSource::session(id, scroll.clone());
+            let timeline_source = source.clone();
+            let timeline = cx.new(|_| {
+                crate::app::shell::ChatTimeline::for_session(weak, scroll, timeline_source)
+            });
+            self.mirror = Some(MirrorView {
+                id,
+                timeline,
+                source,
+                focus: cx.focus_handle(),
+            });
+        }
+        let mirror = self.mirror.as_ref()?;
+        let (id, revision, items) = (mirror.id, self.history.revision, &self.history.items);
+        app.update(cx, |app, _| {
+            app.sync_remote_mirror(id, revision, &session, items)
+        });
+        mirror.source.refresh(app.read(cx));
+        let (timeline, focus) = (mirror.timeline.clone(), mirror.focus.clone());
+        Some(
+            div()
+                .id("remote-reader-chat")
+                .debug_selector(|| "remote-reader-chat".into())
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(app.update(cx, |app, cx| {
+                    app.render_chat_messages_for(
+                        timeline,
+                        focus,
+                        crate::app::chat::ChatLayout::Coding,
+                        cx,
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn new(
         saved: SavedHost,
         id: String,
@@ -188,6 +276,8 @@ impl RemoteReader {
             }
         });
         let mut reader = Self {
+            app: None,
+            mirror: None,
             saved,
             id,
             epoch: None,
@@ -337,7 +427,7 @@ impl RemoteReader {
                     Ok(page) => {
                         let restarted = reader.epoch.as_deref() != Some(page.epoch.as_str());
                         if restarted {
-                            reader.history = History::default();
+                            reader.history.reset();
                         }
                         if reader
                             .realtime
@@ -448,6 +538,12 @@ impl Render for RemoteReader {
                     .child(format!("{} · {error}", text("stale"))),
             );
         }
+        let mirrored = self.render_mirror(cx);
+        let legacy = if mirrored.is_some() {
+            &[][..]
+        } else {
+            &self.history.items[..]
+        };
         let mut messages = v_flex()
             .id("remote-reader-messages")
             .flex_1()
@@ -469,7 +565,7 @@ impl Render for RemoteReader {
         if self.history.items.len() >= MAX_HISTORY_ITEMS {
             messages = messages.child(text("history_limit"));
         }
-        for item in &self.history.items {
+        for item in legacy {
             if item["kind"] == "tool" {
                 messages = messages.child(self.render_tool(item, cx));
                 continue;
@@ -524,7 +620,25 @@ impl Render for RemoteReader {
                 "no_messages"
             }));
         }
-        body = body.child(messages);
+        body = match mirrored {
+            Some(chat) => {
+                // The legacy list owns this button; keep paging older history.
+                if let Some(cursor) = self.history.cursor {
+                    body = body.child(
+                        Button::new("remote-reader-older")
+                            .small()
+                            .ghost()
+                            .label(text("older"))
+                            .disabled(self.busy || self.history.items.len() >= MAX_HISTORY_ITEMS)
+                            .on_click(
+                                cx.listener(move |reader, _, _, cx| reader.fetch(Some(cursor), cx)),
+                            ),
+                    );
+                }
+                body.child(chat)
+            }
+            None => body.child(messages),
+        };
         if let Some(approval) = self.render_approval(cx) {
             body = body.child(
                 div()

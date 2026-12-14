@@ -21,6 +21,14 @@ impl ConduitApp {
 
     pub(in crate::app) fn open_remote_hosts(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
+    pub(in crate::app) fn remote_mirror(&self, _: u64) -> Option<&SessionRecord> {
+        None
+    }
+
+    pub(in crate::app) fn remote_mirror_mut(&mut self, _: u64) -> Option<&mut SessionRecord> {
+        None
+    }
+
     pub(in crate::app) fn remote_sidebar_rows(&self) -> Vec<sidebar::RemoteWorkspaceRows> {
         Vec::new()
     }

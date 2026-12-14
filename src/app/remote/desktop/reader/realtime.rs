@@ -103,6 +103,7 @@ impl LiveTail {
 
 impl History {
     fn upsert_live(&mut self, item: Value) {
+        self.revision = self.revision.wrapping_add(1);
         if let Some(current) = self
             .items
             .iter_mut()
@@ -128,7 +129,7 @@ impl RemoteReader {
         self._request = Task::ready(());
         self._diff_request = Task::ready(());
         self.busy = false;
-        self.history = History::default();
+        self.history.reset();
         self.approval = None;
         self.form = None;
         self.fresh = None;
@@ -235,7 +236,7 @@ impl RemoteReader {
         match event {
             Event::Refresh { epoch, revision } => {
                 if self.epoch.as_deref() != Some(epoch.as_str()) {
-                    self.history = History::default();
+                    self.history.reset();
                     self.session = None;
                     self.system = Value::Null;
                     self.approval = None;

@@ -6,6 +6,7 @@ use crate::remote::{
     hosts::{HostId, HostProfile, HostStatus, RemoteSessionId},
 };
 use std::sync::mpsc;
+mod mirror;
 mod notifications;
 mod reader;
 mod workspace;
@@ -33,6 +34,9 @@ pub(super) struct DesktopRemote {
     documents: HashMap<u64, RemoteSessionId>,
     document_ids: HashMap<RemoteSessionId, u64>,
     next_document: u64,
+    /// Remote transcripts copied for the desktop chat rows; never persisted.
+    mirrors: HashMap<u64, mirror::Mirror>,
+    mirror_ids: HashMap<RemoteSessionId, u64>,
 }
 
 fn text(key: &str) -> String {
@@ -671,11 +675,11 @@ impl ConduitApp {
             view.update(cx, |view, cx| view.suspend(cx));
         }
         let session = target.session.clone();
+        let app = cx.weak_entity();
         let desktop = &mut self.remote.desktop;
-        desktop
-            .readers
-            .entry(target.clone())
-            .or_insert_with(|| cx.new(|cx| reader::RemoteReader::new(saved, session, window, cx)));
+        desktop.readers.entry(target.clone()).or_insert_with(|| {
+            cx.new(|cx| reader::RemoteReader::new(saved, session, window, cx).with_app(app))
+        });
         let id = match desktop.document_ids.get(target) {
             Some(id) => *id,
             None => {
