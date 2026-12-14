@@ -43,16 +43,16 @@ impl Responder {
                 while !thread_stopping.load(Ordering::Acquire) {
                     match socket.recv_from(&mut packet) {
                         Ok((length, source)) => {
-                            if !thread_stopping.load(Ordering::Acquire) {
-                                if let Some(response) = response_for_probe(
+                            if !thread_stopping.load(Ordering::Acquire)
+                                && let Some(response) = response_for_probe(
                                     source,
                                     &packet[..length],
                                     &name,
                                     address,
                                     tcp_port,
-                                ) {
-                                    let _ = socket.send_to(&response, source);
-                                }
+                                )
+                            {
+                                let _ = socket.send_to(&response, source);
                             }
                         }
                         Err(error)

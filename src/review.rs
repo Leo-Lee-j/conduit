@@ -329,7 +329,8 @@ impl Reviews {
     }
 
     /// Return bounded JSON data for prompts; paths and notes stay within this workspace.
-    pub fn experience_context(&self, workspace: &Path) -> String {
+    #[cfg(test)]
+    fn experience_context(&self, workspace: &Path) -> String {
         self.experience_context_matching(workspace, |_| true)
     }
 

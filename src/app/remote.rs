@@ -172,8 +172,8 @@ enum SavedChange {
     ModelService {
         id: String,
         index: usize,
-        before: Option<crate::providers::ModelProvider>,
-        applied: Option<crate::providers::ModelProvider>,
+        before: Option<Box<crate::providers::ModelProvider>>,
+        applied: Option<Box<crate::providers::ModelProvider>>,
     },
     Created {
         id: u64,
@@ -1396,7 +1396,7 @@ impl ConduitApp {
                 id,
                 index,
                 before: None,
-                applied: Some(provider),
+                applied: Some(Box::new(provider)),
             },
             cx,
         )?;
@@ -1463,8 +1463,8 @@ impl ConduitApp {
             SavedChange::ModelService {
                 id: id.to_owned(),
                 index,
-                before: Some(before),
-                applied: Some(applied),
+                before: Some(Box::new(before)),
+                applied: Some(Box::new(applied)),
             },
             cx,
         )?;
@@ -1514,7 +1514,7 @@ impl ConduitApp {
             SavedChange::ModelService {
                 id: id.to_owned(),
                 index,
-                before: Some(before),
+                before: Some(Box::new(before)),
                 applied: None,
             },
             cx,
@@ -2048,14 +2048,14 @@ impl ConduitApp {
                     .iter()
                     .position(|provider| provider.id == id);
                 let current = current_index.map(|index| &self.store.providers[index]);
-                if same_model_service(current, applied.as_ref()) {
+                if same_model_service(current, applied.as_deref()) {
                     if let Some(current_index) = current_index {
                         self.store.providers.remove(current_index);
                     }
                     if let Some(before) = before {
                         self.store
                             .providers
-                            .insert(index.min(self.store.providers.len()), before);
+                            .insert(index.min(self.store.providers.len()), *before);
                     }
                     cx.emit(crate::providers::ProviderCatalogChanged);
                 }

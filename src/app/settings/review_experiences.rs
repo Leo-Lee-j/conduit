@@ -72,7 +72,7 @@ impl ConduitApp {
         let filter = self.settings_ui.review_experience_filter.clone();
         let selected_label = selected_workspace
             .as_deref()
-            .map(|path| workspace_label(path))
+            .map(workspace_label)
             .unwrap_or_else(|| label("settings.review_experiences.no_workspace").into());
         let picker_view = view.clone();
         let picker_paths = workspaces.clone();
