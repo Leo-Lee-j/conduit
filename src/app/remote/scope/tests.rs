@@ -69,11 +69,13 @@ fn workspace_scope_filters_pagination_notifications_and_every_session_projection
                     session: 1,
                     before: None,
                     tools: false,
+                    full: false,
                 },
                 Read::Messages {
                     session: 1,
                     before: None,
                     tools: true,
+                    full: false,
                 },
                 Read::Sessions {
                     workspace: denied,

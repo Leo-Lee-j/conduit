@@ -273,8 +273,9 @@ impl RemoteReader {
                         if session["id"].as_str() != Some(id.as_str()) {
                             return Err(text("invalid_response"));
                         }
+                        let full = system["transcript"]["version"] == 1;
                         let messages = client
-                            .messages(&id, &token, before)
+                            .messages(&id, &token, before, full)
                             .map_err(|e| e.to_string())?;
                         let approvals = client
                             .get_json(&format!("/sessions/{id}/approvals"), &token)

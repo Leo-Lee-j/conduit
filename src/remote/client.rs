@@ -257,11 +257,19 @@ impl Client {
         id: &str,
         token: &str,
         before: Option<usize>,
+        full: bool,
     ) -> Result<Value, Error> {
         validate_id(id)?;
+        // Older hosts reject unknown query fields; callers send `full` only
+        // after the host declares `transcript.version = 1`.
+        let mode = if full {
+            "tools=true&full=true"
+        } else {
+            "tools=true"
+        };
         let path = before.map_or_else(
-            || format!("/sessions/{id}/messages?tools=true"),
-            |before| format!("/sessions/{id}/messages?tools=true&cursor={before}"),
+            || format!("/sessions/{id}/messages?{mode}"),
+            |before| format!("/sessions/{id}/messages?{mode}&cursor={before}"),
         );
         let page = self.get_json(&path, token)?;
         if !page["items"].is_array()

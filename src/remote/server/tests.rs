@@ -492,7 +492,7 @@ fn native_client_reads_all_pages_and_history_without_local_session_state() {
         assert_eq!(state.snapshot.workspaces.len(), 2);
         assert_eq!(state.snapshot.sessions["w1"].len(), 2);
         assert_eq!(state.snapshot.sessions["w2"].len(), 1);
-        let page = client.messages("1", &token, Some(15)).unwrap();
+        let page = client.messages("1", &token, Some(15), true).unwrap();
         assert_eq!(page["items"][0]["text_preview"], "older");
     });
     for _ in 0..8 {
@@ -529,6 +529,7 @@ fn native_client_reads_all_pages_and_history_without_local_session_state() {
                 session: 1,
                 before: Some(15),
                 tools: true,
+                full: true,
             } => {
                 json!({"items":[{"id":"old", "text_preview":"older"}], "next_cursor":null, "transcript_state":"ready"})
             }
@@ -571,6 +572,7 @@ fn browser_tool_history_requires_an_explicit_query() {
                     session,
                     before,
                     tools,
+                    ..
                 },
             reply,
             ..

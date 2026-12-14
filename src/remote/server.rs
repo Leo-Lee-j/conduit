@@ -1014,6 +1014,7 @@ struct Page {
     limit: Option<usize>,
     archived: Option<bool>,
     tools: Option<bool>,
+    full: Option<bool>,
 }
 
 async fn system(State(host): State<Host>, headers: HeaderMap) -> Result<Response, Fault> {
@@ -1241,6 +1242,7 @@ async fn messages(
             session,
             before: page.cursor,
             tools: page.tools.unwrap_or(false),
+            full: page.full.unwrap_or(false),
         },
     )
     .await

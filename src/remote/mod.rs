@@ -128,6 +128,9 @@ pub(crate) enum Read {
         session: u64,
         before: Option<usize>,
         tools: bool,
+        /// Whole bounded transcript items for native controllers, which render
+        /// them with the desktop chat rows. Implies tool payloads.
+        full: bool,
     },
     ToolDiff(diff::Target),
 }

@@ -630,6 +630,7 @@ impl ConduitApp {
                 "desktop_version": env!("CARGO_PKG_VERSION"), "desktop_profile": if cfg!(debug_assertions) {"development"} else {"installed"},
                 "notifications": self.remote_scope_notifications(host, scope),
                 "session_management": {"version": 1},
+                "transcript": {"version": 1},
                 "session_permissions": {"version": 1},
                 "engines": Provider::ALL.map(|engine| json!({"id": engine_id(engine), "name": engine.label(),
                     "model_services": engine.descriptor().capabilities.model_services}))}),
@@ -786,6 +787,7 @@ impl ConduitApp {
                 session: id,
                 before,
                 tools,
+                full,
             } => {
                 let session = self.remote_target(id)?;
                 if !session.transcript.loaded {
@@ -799,7 +801,7 @@ impl ConduitApp {
                         json!({"items": [], "next_cursor": null, "transcript_state": "loading"}),
                     );
                 }
-                Ok(messages::page(&session.messages, before, tools))
+                Ok(messages::page(&session.messages, before, tools, full))
             }
             // Diff parsing is dispatched separately to the bounded background worker.
             Read::ToolDiff(_) => Err(Fault::unavailable()),

@@ -15,18 +15,18 @@ fn tool_history_is_opt_in_and_keeps_source_order_and_cursor() {
         messages.push(tool);
     }
     messages.push(item("a", "Assistant", "done"));
-    let legacy = page(&messages, None, false);
+    let legacy = page(&messages, None, false, false);
     assert_eq!(legacy["items"].as_array().unwrap().len(), 2);
     assert_eq!(legacy["items"][0]["id"], "u");
     assert_eq!(legacy["items"][1]["id"], "a");
     assert!(legacy["next_cursor"].is_null());
 
-    let tail = page(&messages, None, true);
+    let tail = page(&messages, None, true, false);
     assert_eq!(tail["items"].as_array().unwrap().len(), 30);
     assert_eq!(tail["items"][0]["id"], "t6");
     assert_eq!(tail["items"][29]["id"], "a");
     let cursor = tail["next_cursor"].as_str().unwrap().parse().unwrap();
-    let earlier = page(&messages, Some(cursor), true);
+    let earlier = page(&messages, Some(cursor), true, false);
     assert_eq!(earlier["items"].as_array().unwrap().len(), 7);
     assert_eq!(earlier["items"][6]["id"], "t5");
     assert!(earlier["next_cursor"].is_null());
@@ -123,7 +123,7 @@ fn escaped_large_pages_fit_client_limit_and_do_not_skip_messages() {
     let mut before = None;
     let mut collected = Vec::new();
     loop {
-        let result = page(&messages, before, true);
+        let result = page(&messages, before, true, false);
         assert!(result.to_string().len() < MAX_PAGE_BYTES + 1024);
         let batch = result["items"].as_array().unwrap();
         assert!(!batch.is_empty());
@@ -144,4 +144,100 @@ fn escaped_large_pages_fit_client_limit_and_do_not_skip_messages() {
         collected,
         (0..65).map(|n| n.to_string()).collect::<Vec<_>>()
     );
+}
+
+fn full_item(entry: &Value) -> ChatItem {
+    serde_json::from_value(entry["item"].clone()).unwrap()
+}
+
+#[test]
+fn full_transcript_keeps_whole_items_and_every_kind() {
+    let mut tool = item("t", "Tool", "exec_command");
+    tool.input = "i".repeat(100 * 1024);
+    tool.detail = "o".repeat(100 * 1024);
+    tool.status = ToolStatus::Completed;
+    let messages = vec![
+        item("u", "User", "work"),
+        item("r", "Reasoning", "thinking"),
+        item("a", "Assistant", &"长".repeat(40 * 1024)),
+        tool,
+        item("n", "Notice", "compacted"),
+    ];
+    let result = page(&messages, None, false, true);
+    let items = result["items"].as_array().unwrap();
+    let kinds: Vec<_> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "reasoning", "assistant", "tool", "notice"]);
+    for (entry, source) in items.iter().zip(&messages) {
+        let restored = full_item(entry);
+        assert_eq!(restored.key, source.key);
+        assert_eq!(restored.kind, source.kind);
+        assert_eq!(restored.text, source.text);
+        assert_eq!(restored.input, source.input);
+        assert_eq!(restored.detail, source.detail);
+        assert_eq!(entry["content_truncated"], false);
+        // Older readers keep validating the preview field.
+        assert!(entry["text_preview"].as_str().unwrap().len() <= 512);
+    }
+    assert_eq!(items[3]["tool"]["state"], "completed");
+}
+
+#[test]
+fn full_transcript_withholds_secret_answers_and_payloads() {
+    let mut message = item("q", "Tool", "AskUserQuestion");
+    message.input = "private question input".into();
+    message.detail = "private answer output".into();
+    message.approval = Some(crate::domain::ToolApproval {
+        request: "ticket".into(),
+        status: ApprovalStatus::Answered,
+        questions: vec![crate::domain::QuestionRecord {
+            id: "q1".into(),
+            header: "Token".into(),
+            question: "Token?".into(),
+            options: vec![("a".into(), "b".into())],
+            multiple: false,
+            secret: true,
+            selected: vec![0],
+            answers: vec!["hunter2-answer".into()],
+        }],
+    });
+    let result = page(&[message], None, false, true);
+    let entry = &result["items"][0];
+    let restored = full_item(entry);
+    assert!(restored.input.is_empty() && restored.detail.is_empty());
+    let question = &restored.approval.as_ref().unwrap().questions[0];
+    assert!(question.answers.is_empty() && question.selected.is_empty());
+    assert_eq!(entry["tool"]["details_withheld"], true);
+    assert!(!result.to_string().contains("private"));
+    assert!(!result.to_string().contains("hunter2"));
+}
+
+#[test]
+fn full_transcript_bounds_items_and_escaped_pages() {
+    let mut huge = item("big", "Assistant", &"x".repeat(2 * 1024 * 1024));
+    huge.input = "y".repeat(1024 * 1024);
+    let entry = &page(&[huge], None, false, true)["items"][0];
+    let restored = full_item(entry);
+    assert_eq!(restored.text.len(), MAX_FULL_TEXT);
+    assert_eq!(restored.input.len(), MAX_FULL_TOOL);
+    assert_eq!(entry["content_truncated"], true);
+
+    // Control characters serialize six times larger; pages must still fit
+    // the controller's 4 MiB response cap without skipping messages.
+    let messages: Vec<_> = (0..8)
+        .map(|n| item(&n.to_string(), "Assistant", &"\0".repeat(MAX_FULL_TEXT)))
+        .collect();
+    let mut before = None;
+    let mut seen = 0;
+    loop {
+        let result = page(&messages, before, false, true);
+        assert!(result.to_string().len() < 4 * 1024 * 1024);
+        let batch = result["items"].as_array().unwrap();
+        assert!(!batch.is_empty());
+        seen += batch.len();
+        let Some(cursor) = result["next_cursor"].as_str() else {
+            break;
+        };
+        before = Some(cursor.parse().unwrap());
+    }
+    assert_eq!(seen, messages.len());
 }
