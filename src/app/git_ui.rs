@@ -315,16 +315,7 @@ impl ConduitApp {
         {
             self.highlight_git_file(&workspace, &file.path, false, cx);
         }
-        let selected = &self.git.highlighted_files[&workspace];
-        let files: Vec<_> = self
-            .git
-            .snapshot
-            .as_ref()
-            .into_iter()
-            .flat_map(|snapshot| &snapshot.files)
-            .filter(|file| selected.contains(&file.path))
-            .cloned()
-            .collect();
+        let files: Vec<_> = self.highlighted_git_files(&workspace).cloned().collect();
         let stage: Vec<_> = files
             .iter()
             .filter(|file| !file.conflicted() && (file.unstaged() || file.untracked()))
@@ -459,22 +450,34 @@ impl ConduitApp {
             })
     }
 
+    fn highlighted_git_files(&self, workspace: &Path) -> impl Iterator<Item = &git::ChangedFile> {
+        let selected = self.git.highlighted_files.get(workspace);
+        self.git
+            .snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.files)
+            .filter(move |file| selected.is_some_and(|paths| paths.contains(&file.path)))
+    }
+
+    fn copy_git_file_names(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.selected_workspace_path() else {
+            return;
+        };
+        let names = self
+            .highlighted_git_files(&workspace)
+            .filter_map(|file| Path::new(&file.path).file_name()?.to_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !names.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(names));
+        }
+    }
+
     fn delete_highlighted_git_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.selected_workspace_path() else {
             return;
         };
-        let Some(selected) = self.git.highlighted_files.get(&workspace) else {
-            return;
-        };
-        let files = self
-            .git
-            .snapshot
-            .as_ref()
-            .into_iter()
-            .flat_map(|snapshot| &snapshot.files)
-            .filter(|file| selected.contains(&file.path))
-            .cloned()
-            .collect();
+        let files = self.highlighted_git_files(&workspace).cloned().collect();
         self.confirm_git_delete(workspace, files, window, cx);
     }
 
@@ -3200,6 +3203,12 @@ impl ConduitApp {
             .debug_selector(|| "git-panel-body".into())
             .track_focus(&self.git_files_focus)
             .key_context("GitFileList")
+            .on_action({
+                let app = view.clone();
+                move |_: &CopyGitFileNames, _, cx| {
+                    app.update(cx, |this, cx| this.copy_git_file_names(cx));
+                }
+            })
             .on_action({
                 let app = view.clone();
                 move |_: &DeleteGitFiles, window, cx| {

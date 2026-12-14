@@ -4177,13 +4177,23 @@ mod git_navigation_tests {
         click(cx, "git-group-Untracked");
         let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
         click(cx, "git-change-file-Changes-src/main.rs");
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some("main.rs".into())
+        );
         mouse_row(
             cx,
             "git-change-file-Untracked-new file.txt",
             MouseButton::Left,
             true,
         );
+        cx.simulate_keystrokes("ctrl-c");
         cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("main.rs\nnew file.txt".into())
+            );
             let a = app.read(cx);
             assert_eq!(a.git.selected_files[&repo.0], checked);
             assert_eq!(a.git.highlighted_files[&repo.0].len(), 2);

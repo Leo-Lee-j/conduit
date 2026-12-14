@@ -169,6 +169,7 @@ actions!(
         CancelBranchForm,
         CommitChanges,
         CommitAndPush,
+        CopyGitFileNames,
         DeleteGitFiles,
         PreviousFileMention,
         NextFileMention,
@@ -416,6 +417,7 @@ impl ConduitApp {
             KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor")),
             KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor > Input")),
             KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor")),
+            KeyBinding::new("ctrl-c", CopyGitFileNames, Some("GitFileList")),
             KeyBinding::new("delete", DeleteGitFiles, Some("GitFileList")),
             // Up/Down recall sent prompts when the composer is empty, like a
             // shell. The composer-depth binding wins over the textarea's own
