@@ -45,8 +45,8 @@ pub(super) enum Row {
         host: String,
         session: String,
     },
-    /// Sessions beyond the sidebar limit open the workspace's session manager.
     RemoteMore {
+        expanded: bool,
         path: PathBuf,
         host: String,
         workspace: String,
@@ -147,6 +147,7 @@ pub(in crate::app) struct RemoteWorkspaceRows {
     /// None for a host placeholder that lists no workspace.
     pub workspace: Option<String>,
     pub collapsed: bool,
+    pub expanded: bool,
     pub running: bool,
     pub activity: u64,
     /// Server order: pinned first, then most recent activity.
@@ -190,7 +191,7 @@ fn push_remote_rows(rows: &mut Vec<Row>, entry: &RemoteWorkspaceRows, query: &st
         return;
     }
     let pinned = sessions.iter().take_while(|session| session.pinned).count();
-    let shown = if query.is_empty() {
+    let shown = if query.is_empty() && !entry.expanded {
         pinned + limit
     } else {
         sessions.len()
@@ -202,8 +203,9 @@ fn push_remote_rows(rows: &mut Vec<Row>, entry: &RemoteWorkspaceRows, query: &st
             session: session.id.clone(),
         });
     }
-    if sessions.len() > shown {
+    if query.is_empty() && sessions.len() > pinned + limit {
         rows.push(Row::RemoteMore {
+            expanded: entry.expanded,
             path: entry.key.clone(),
             host: entry.host.clone(),
             workspace: workspace.clone(),
@@ -286,6 +288,7 @@ pub(super) struct Inputs {
     limit: usize,
     selected_workspace: Option<usize>,
     selected_session: Option<u64>,
+    active_remote: Option<u64>,
     delete_target: Option<u64>,
     keyboard_row: Option<Row>,
     remove_target: Option<usize>,
@@ -351,6 +354,7 @@ impl Inputs {
             limit: app.store.ui.sessions_per_workspace.clamp(1, 30),
             selected_workspace: app.selected_workspace,
             selected_session: app.selected_session,
+            active_remote: app.active_remote,
             delete_target: app.delete_target,
             remove_target: app.remove_workspace_target,
             editable: app.writable && !app.closing,
@@ -609,6 +613,7 @@ impl SidebarState {
         // A subsequent manual group collapse is respected while selection is unchanged.
         if (self.inputs.as_ref().is_none_or(|old| {
             old.selected_workspace != inputs.selected_workspace
+                || old.active_remote != inputs.active_remote
                 || old.selected_session != inputs.selected_session
         }) || selected_path.and_then(|path| self.projects.parent(path))
             != previous_selected_project.as_ref())
@@ -1011,7 +1016,10 @@ impl SidebarState {
         {
             self.keyboard_row = rows
                 .iter()
-                .find(|row| matches!(row, Row::Workspace { .. }) && row.path() == focused.path())
+                .find(|row| {
+                    matches!(row, Row::Workspace { .. } | Row::RemoteWorkspace { .. })
+                        && row.path() == focused.path()
+                })
                 .or_else(|| {
                     let parent = focused.path().and_then(|path| self.projects.parent(path))?;
                     rows.iter()
@@ -1038,6 +1046,7 @@ mod tests {
             host: "pc".into(),
             workspace: Some("w1".into()),
             collapsed: false,
+            expanded: false,
             running: false,
             activity: 0,
             sessions: vec![
@@ -1058,7 +1067,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Pinned sessions do not use the limit; the rest open the manager.
+        // Pinned sessions do not use the limit; the rest expand inline.
         let mut rows = Vec::new();
         push_remote_rows(&mut rows, &entry, "", 2);
         assert_eq!(ids(&rows), ["ws:4", "p", "a", "b", "more:3"]);
@@ -1067,6 +1076,21 @@ mod tests {
                 .all(|row| row.is_remote() && row.path() == Some(entry.key.as_path()))
         );
         assert!(rows[0].is_header() && !rows[1].is_header());
+        let mut rows = Vec::new();
+        push_remote_rows(
+            &mut rows,
+            &RemoteWorkspaceRows {
+                expanded: true,
+                ..entry.clone()
+            },
+            "",
+            2,
+        );
+        assert_eq!(ids(&rows), ["ws:4", "p", "a", "b", "c", "more:3"]);
+        assert!(matches!(
+            rows.last(),
+            Some(Row::RemoteMore { expanded: true, .. })
+        ));
         // Collapsed keeps only the header.
         let mut rows = Vec::new();
         push_remote_rows(

@@ -136,6 +136,29 @@ fn execution_permission_controls_click_and_save_at_compact_window_size(cx: &mut 
         });
         reader
     });
+    for dismiss in ["escape", "outside"] {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let point = cx.debug_bounds("remote-permission-edit").unwrap().center();
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("remote-permission-save").is_some());
+        if dismiss == "escape" {
+            cx.simulate_keystrokes("escape");
+        } else {
+            let outside = gpui_kit::point(px(5.), px(5.));
+            cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        }
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(reader.read(cx).permission_edit.is_none(), "{dismiss}"));
+    }
     for selector in [
         "remote-permission-edit",
         "remote-permission-full_access",

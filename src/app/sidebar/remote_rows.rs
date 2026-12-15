@@ -1,7 +1,7 @@
 //! Remote workspaces and sessions drawn with the local sidebar row styles.
 //! Host badges distinguish remote workspaces. Session actions stay host-scoped.
 use super::*;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 /// Element IDs need numbers; a stable hash keeps remote rows distinct.
 fn remote_element_id(host: &str, item: &str) -> u64 {
@@ -47,6 +47,54 @@ fn host_badge(name: String, online: bool, detail: String, selector: String) -> A
 }
 
 impl ConduitApp {
+    pub(super) fn remote_workspace_menu(
+        &self,
+        menu: PopupMenu,
+        app: Entity<Self>,
+        host: &str,
+        workspace: &str,
+        cx: &App,
+    ) -> PopupMenu {
+        let (manage_host, manage_workspace) = (host.to_owned(), workspace.to_owned());
+        let refresh_host = host.to_owned();
+        let (menu_manage, menu_refresh) = (app.clone(), app.clone());
+        let enabled = self.remote_create_engine(host, workspace, cx).is_some();
+        let (host, workspace) = (host.to_owned(), workspace.to_owned());
+        menu.min_w(px(150.))
+            .item(
+                PopupMenuItem::new(conduit::i18n::text("sidebar.new_session_in_this_workspace"))
+                    .icon(IconName::Plus)
+                    .disabled(!enabled)
+                    .on_click(move |_, window, cx| {
+                        app.update(cx, |app, cx| {
+                            app.new_remote_session_here(&host, &workspace, window, cx)
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(conduit::i18n::text("remote_desktop.manage_sessions"))
+                    .icon(FullIconName::MessageSquare)
+                    .on_click(move |_, window, cx| {
+                        menu_manage.update(cx, |this, cx| {
+                            this.open_remote_workspace_manager(
+                                &manage_host,
+                                &manage_workspace,
+                                window,
+                                cx,
+                            )
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(conduit::i18n::text("remote_desktop.refresh"))
+                    .icon(FullIconName::RefreshCw)
+                    .on_click(move |_, _, cx| {
+                        menu_refresh
+                            .update(cx, |this, cx| this.refresh_remote_host(&refresh_host, cx));
+                    }),
+            )
+    }
+
     pub(super) fn render_remote_sidebar_row(
         &self,
         row: &cache::Row,
@@ -55,6 +103,12 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let app_entity = cx.entity();
+        let focused = self
+            .sidebar
+            .keyboard_row
+            .as_ref()
+            .is_some_and(|other| other.same_identity(row));
+        let keyboard_row = row.clone();
         let expanded_header = matches!(row, cache::Row::RemoteWorkspace { .. }) && !last_child;
         let element = match row {
             cache::Row::RemoteWorkspace {
@@ -71,8 +125,8 @@ impl ConduitApp {
                 let id = remote_element_id(host, workspace);
                 let toggle_path = path.clone();
                 let (manage_host, manage_workspace) = (host.clone(), workspace.clone());
-                let refresh_host = host.clone();
-                let (menu_manage, menu_refresh) = (app_entity.clone(), app_entity.clone());
+                let (create_host, create_workspace) = (host.clone(), workspace.clone());
+                let enabled = self.remote_create_engine(host, workspace, cx).is_some();
                 let row_background = rgb(palette().sidebar_bg);
                 let host_name = summary
                     .as_ref()
@@ -84,6 +138,7 @@ impl ConduitApp {
                         move || selector.clone()
                     })
                     .role(Role::TreeItem)
+                    .when(focused, |row| row.aria_active_descendant())
                     .aria_label(format!("{name} · {host_name}"))
                     .aria_expanded(!collapsed)
                     .group("workspace-row")
@@ -104,41 +159,19 @@ impl ConduitApp {
                             row_background,
                         ))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_sidebar(window, cx);
+                        this.sidebar.keyboard_row = Some(keyboard_row.clone());
                         this.toggle_remote_workspace(&toggle_path, cx);
                     }))
-                    .context_menu(move |menu, _, _| {
-                        let (manage_host, manage_workspace) =
-                            (manage_host.clone(), manage_workspace.clone());
-                        let refresh_host = refresh_host.clone();
-                        let (menu_manage, menu_refresh) =
-                            (menu_manage.clone(), menu_refresh.clone());
-                        menu.min_w(px(150.))
-                            .item(
-                                PopupMenuItem::new(conduit::i18n::text(
-                                    "remote_desktop.manage_sessions",
-                                ))
-                                .icon(FullIconName::MessageSquare)
-                                .on_click(move |_, window, cx| {
-                                    menu_manage.update(cx, |this, cx| {
-                                        this.open_remote_workspace_manager(
-                                            &manage_host,
-                                            &manage_workspace,
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }),
-                            )
-                            .item(
-                                PopupMenuItem::new(conduit::i18n::text("remote_desktop.refresh"))
-                                    .icon(FullIconName::RefreshCw)
-                                    .on_click(move |_, _, cx| {
-                                        menu_refresh.update(cx, |this, cx| {
-                                            this.refresh_remote_host(&refresh_host, cx)
-                                        });
-                                    }),
-                            )
+                    .context_menu(move |menu, _, cx| {
+                        app_entity.read(cx).remote_workspace_menu(
+                            menu,
+                            app_entity.clone(),
+                            &manage_host,
+                            &manage_workspace,
+                            cx,
+                        )
                     })
                     .child(
                         h_flex()
@@ -191,6 +224,40 @@ impl ConduitApp {
                             .text_color(rgb(palette().faint))
                             .child(count.to_string()),
                     )
+                    .child(
+                        Button::new(("remote-workspace-new-session", id))
+                            .debug_selector({
+                                let selector =
+                                    format!("remote-workspace-new-session-{host}-{workspace}");
+                                move || selector.clone()
+                            })
+                            .ghost()
+                            .small()
+                            .compact()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .p_0()
+                            .opacity(0.)
+                            .group_hover("workspace-row", |style| style.opacity(1.))
+                            .focus_visible(|style| style.opacity(1.))
+                            .icon(IconName::Plus)
+                            .disabled(!enabled)
+                            .accessibility_label(conduit::i18n::text_static(
+                                "sidebar.new_session_in_this_workspace",
+                            ))
+                            .tooltip(conduit::i18n::text_static(
+                                "sidebar.new_session_in_this_workspace",
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.new_remote_session_here(
+                                    &create_host,
+                                    &create_workspace,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
                     .into_any_element()
             }
             cache::Row::RemoteSession { host, session, .. } => {
@@ -218,6 +285,7 @@ impl ConduitApp {
                         move || selector.clone()
                     })
                     .role(Role::TreeItem)
+                    .when(focused, |row| row.aria_active_descendant())
                     .aria_selected(active)
                     .aria_label(title.clone())
                     .group("session-row")
@@ -247,6 +315,7 @@ impl ConduitApp {
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.sidebar.keyboard_row = Some(keyboard_row.clone());
                         this.open_remote_session_row(&open_host, &open_session, window, cx);
                     }))
                     .context_menu(move |menu, _, cx| {
@@ -323,14 +392,19 @@ impl ConduitApp {
                 host,
                 workspace,
                 total,
-                ..
+                path,
+                expanded,
             } => {
                 let limit = self.store.ui.sessions_per_workspace.clamp(1, 30);
-                let label = conduit::i18n::format(
-                    "sidebar.show_more_remaining",
-                    &[("arg0", total.saturating_sub(limit).to_string())],
-                );
-                let (open_host, open_workspace) = (host.clone(), workspace.clone());
+                let label = if *expanded {
+                    conduit::i18n::text("sidebar.collapse_session_list")
+                } else {
+                    conduit::i18n::format(
+                        "sidebar.show_more_remaining",
+                        &[("arg0", total.saturating_sub(limit).to_string())],
+                    )
+                };
+                let path = path.clone();
                 let id = remote_element_id(host, workspace);
                 Button::new(("remote-workspace-more", id))
                     .debug_selector({
@@ -368,7 +442,9 @@ impl ConduitApp {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.open_remote_workspace_manager(&open_host, &open_workspace, window, cx);
+                        this.focus_sidebar(window, cx);
+                        this.sidebar.keyboard_row = Some(keyboard_row.clone());
+                        this.toggle_remote_sessions(&path, cx);
                     }))
                     .into_any_element()
             }
@@ -386,6 +462,7 @@ impl ConduitApp {
                         move || selector.clone()
                     })
                     .role(Role::TreeItem)
+                    .when(focused, |row| row.aria_active_descendant())
                     .aria_label(format!("{name} · {status}"))
                     .h(px(ROW_HEIGHT))
                     .flex_shrink_0()
@@ -446,6 +523,7 @@ impl ConduitApp {
                 ))
             })
             .child(element)
+            .when(focused, |row| row.child(self.sidebar_focus_indicator()))
             .into_any_element()
     }
 }

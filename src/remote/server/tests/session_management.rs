@@ -55,7 +55,7 @@ fn native_create_and_metadata_recover_original_receipts_without_repeating_writes
     );
     assert_eq!(
         create.advance(&client, &token, false).unwrap(),
-        Progress::Succeeded
+        Progress::Created("42".into())
     );
     for edit in [
         SessionEdit::Rename("新名称".into()),

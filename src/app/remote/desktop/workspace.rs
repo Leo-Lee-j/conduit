@@ -9,7 +9,14 @@ struct Snapshot {
     started: Instant,
 }
 
+struct QuickCreate {
+    window: AnyWindowHandle,
+    document: Option<files::DocumentTab>,
+    epoch: String,
+}
+
 pub(super) struct WorkspaceView {
+    quick: Option<QuickCreate>,
     owner: WeakEntity<ConduitApp>,
     saved: SavedHost,
     workspace: String,
@@ -42,7 +49,8 @@ impl WorkspaceView {
         workspace: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self {
+        Self {
+            quick: None,
             owner,
             saved,
             workspace,
@@ -55,7 +63,7 @@ impl WorkspaceView {
             notice: None,
             busy: false,
             detached: false,
-            open: true,
+            open: false,
             last_render: Instant::now(),
             last_fetch: Instant::now(),
             last_command_poll: Instant::now(),
@@ -80,9 +88,7 @@ impl WorkspaceView {
                     }
                 }
             }),
-        };
-        view.fetch(cx);
-        view
+        }
     }
 
     pub(super) fn matches_hosts(&self, hosts: &[SavedHost]) -> bool {
@@ -239,6 +245,8 @@ impl WorkspaceView {
             && self.open
             && self.error.is_none()
             && self.pending.is_none()
+            && self.quick.is_none()
+            && self.system["device_permissions"]["control"] != false
             && self.system["writable"] == true
             && self.system["session_management"]["version"] == 1
             && self
@@ -263,6 +271,123 @@ impl WorkspaceView {
             Err(error) => self.notice = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    // Recheck the host before creating a command. The sidebar can be stale.
+    fn quick_create(&mut self, quick: QuickCreate, engine: String, cx: &mut Context<Self>) {
+        self.quick = Some(quick);
+        self.notice = None;
+        let saved = self.saved.clone();
+        self._command = cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    saved
+                        .client()
+                        .map_err(|e| e.to_string())?
+                        .get_json("/system", &saved.token()?)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.prepare_quick_command(result, started, &engine, cx)
+            });
+        });
+        cx.notify();
+    }
+
+    fn prepare_quick_command(
+        &mut self,
+        system: Result<Value, String>,
+        started: Instant,
+        engine: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(quick) = &self.quick else {
+            return;
+        };
+        if self.detached || self.pending.is_some() {
+            return;
+        }
+        let command = system.and_then(|system| {
+            if system["host_epoch"] != quick.epoch || started.elapsed() >= Duration::from_secs(10) {
+                return Err(text("stale"));
+            }
+            Command::create(&system, &self.workspace, engine).map_err(|e| e.to_string())
+        });
+        match command {
+            Ok(command) => {
+                self.pending = Some((command, Progress::Queued));
+                self.check_command(true, cx);
+            }
+            Err(error) => self.finish_quick(Err(error), cx),
+        }
+        cx.notify();
+    }
+
+    fn finish_quick(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        let Some(quick) = self.quick.take() else {
+            return;
+        };
+        let owner = self.owner.clone();
+        let host = self.saved.profile.id.clone();
+        let workspace = self.workspace.clone();
+        let source = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = quick.window.update(cx, |_, window, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    let Some(view) = source.upgrade() else {
+                        return;
+                    };
+                    if app.closing
+                        || app
+                            .remote
+                            .desktop
+                            .workspaces
+                            .get(&(host.clone(), workspace.clone()))
+                            != Some(&view)
+                    {
+                        return;
+                    }
+                    let same_epoch = app
+                        .remote
+                        .hosts
+                        .hosts
+                        .get(&host)
+                        .and_then(|state| state.epoch.as_ref())
+                        == Some(&quick.epoch);
+                    app.refresh_remote_host(&host.0, cx);
+                    match result {
+                        Ok(session)
+                            if same_epoch
+                                && app.active_document() == quick.document
+                                && !view.read(cx).open =>
+                        {
+                            let key = remote_workspace_key(&host, &workspace);
+                            app.remote
+                                .desktop
+                                .collapsed
+                                .remove(key.to_string_lossy().as_ref());
+                            app.open_remote_session(&RemoteSessionId { host, session }, window, cx);
+                        }
+                        Ok(_) => (),
+                        Err(error) => {
+                            app.notify_feedback(
+                                NoticeSource::Remote,
+                                NoticeLevel::Warning,
+                                format!(
+                                    "{} · {error}",
+                                    app.remote_workspace_name(&host.0, &workspace)
+                                ),
+                                None,
+                                cx,
+                            );
+                        }
+                    }
+                });
+            });
+        });
     }
 
     fn check_command(&mut self, first: bool, cx: &mut Context<Self>) {
@@ -300,7 +425,8 @@ impl WorkspaceView {
             return;
         };
         match result {
-            Ok(Progress::Succeeded) => {
+            Ok(Progress::Created(id)) => {
+                self.finish_quick(Ok(id), cx);
                 self.pending = None;
                 self.notice = Some(text("session_created"));
                 self.archived = false;
@@ -309,7 +435,12 @@ impl WorkspaceView {
             }
             Ok(Progress::Failed(error)) => {
                 self.pending = None;
+                self.finish_quick(Err(error.clone()), cx);
                 self.notice = Some(error);
+            }
+            Ok(Progress::NeedsReview) => {
+                *progress = Progress::NeedsReview;
+                self.finish_quick(Err(text("review_command")), cx);
             }
             Ok(next) => {
                 *progress = next;
@@ -520,6 +651,109 @@ impl Render for WorkspaceView {
 }
 
 impl ConduitApp {
+    fn workspace_view(
+        &mut self,
+        host: &HostId,
+        workspace: String,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<WorkspaceView>> {
+        let saved = self
+            .remote
+            .desktop
+            .store
+            .hosts
+            .iter()
+            .find(|saved| &saved.profile.id == host)?
+            .clone();
+        let owner = cx.entity().downgrade();
+        Some(
+            self.remote
+                .desktop
+                .workspaces
+                .entry((host.clone(), workspace.clone()))
+                .or_insert_with(|| cx.new(|cx| WorkspaceView::new(owner, saved, workspace, cx)))
+                .clone(),
+        )
+    }
+
+    pub(in crate::app) fn remote_create_engine(
+        &self,
+        host: &str,
+        workspace: &str,
+        cx: &App,
+    ) -> Option<String> {
+        let id = HostId(host.to_owned());
+        let state = self.remote.hosts.hosts.get(&id)?;
+        let system = state.snapshot.system.as_ref()?;
+        if self.closing
+            || state.status != HostStatus::Ready
+            || state.epoch.is_none()
+            || system["writable"] != true
+            || system["device_permissions"]["control"] == false
+            || system["session_management"]["version"] != 1
+            || !state
+                .snapshot
+                .workspaces
+                .iter()
+                .any(|item| item["id"] == workspace)
+        {
+            return None;
+        }
+        let view = self
+            .remote
+            .desktop
+            .workspaces
+            .get(&(id, workspace.to_owned()))
+            .map(|view| view.read(cx));
+        if view.is_some_and(|v| v.detached || v.open || v.pending.is_some() || v.quick.is_some()) {
+            return None;
+        }
+        let preferred = view
+            .and_then(|v| v.engine.clone())
+            .unwrap_or_else(|| engine_id(self.new_session_provider));
+        let mut engines = system["engines"]
+            .as_array()?
+            .iter()
+            .filter_map(|entry| entry["id"].as_str());
+        engines
+            .clone()
+            .find(|id| *id == preferred)
+            .or_else(|| engines.next())
+            .map(str::to_owned)
+    }
+
+    pub(in crate::app) fn new_remote_session_here(
+        &mut self,
+        host: &str,
+        workspace: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.remote_create_engine(host, workspace, cx) else {
+            return;
+        };
+        let host = HostId(host.to_owned());
+        let Some(epoch) = self
+            .remote
+            .hosts
+            .hosts
+            .get(&host)
+            .and_then(|h| h.epoch.clone())
+        else {
+            return;
+        };
+        let Some(view) = self.workspace_view(&host, workspace.to_owned(), cx) else {
+            return;
+        };
+        let quick = QuickCreate {
+            window: window.window_handle(),
+            document: self.active_document(),
+            epoch,
+        };
+        view.update(cx, |view, cx| view.quick_create(quick, engine, cx));
+        self.notify_remote_desktop(cx);
+    }
+
     pub(super) fn open_remote_workspace(
         &mut self,
         host: &HostId,
@@ -528,34 +762,14 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self
-            .remote
-            .desktop
-            .store
-            .hosts
-            .iter()
-            .find(|saved| &saved.profile.id == host)
-            .cloned()
-        else {
+        let Some(view) = self.workspace_view(host, workspace, cx) else {
             return;
         };
-        let owner = cx.entity().downgrade();
-        let key = (host.clone(), workspace.clone());
-        for reader in self.remote.desktop.readers.values() {
-            reader.update(cx, |reader, cx| reader.suspend(cx));
-        }
-        for (id, view) in &self.remote.desktop.workspaces {
-            if id != &key {
-                view.update(cx, |view, cx| view.suspend(cx));
+        for other in self.remote.desktop.workspaces.values() {
+            if other != &view && other.read(cx).open {
+                other.update(cx, |view, cx| view.suspend(cx));
             }
         }
-        let view = self
-            .remote
-            .desktop
-            .workspaces
-            .entry(key)
-            .or_insert_with(|| cx.new(|cx| WorkspaceView::new(owner, saved, workspace, cx)))
-            .clone();
         view.update(cx, |view, cx| view.refresh(cx));
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();

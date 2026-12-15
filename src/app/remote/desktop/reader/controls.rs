@@ -510,13 +510,22 @@ impl RemoteReader {
             .into_any_element()
     }
 
+    pub(super) fn settings_popup(editor: Option<AnyElement>, window: &Window) -> Stateful<Div> {
+        div()
+            .id("remote-composer-settings")
+            .debug_selector(|| "remote-composer-settings".into())
+            .w(px(340.).min(window.viewport_size().width * 0.85))
+            .max_h((window.viewport_size().height * 0.55).min(px(420.)))
+            .overflow_y_scroll()
+            .children(editor)
+    }
+
     pub(super) fn render_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let full_width = self
             .app
             .as_ref()
             .and_then(|app| app.upgrade())
             .is_some_and(|app| app.read(cx).store.ui.full_width_content);
-        let editor = self.model_editor(cx).or_else(|| self.permission_editor(cx));
         let mut controls = v_flex()
             .w_full()
             .min_w_0()
@@ -540,21 +549,6 @@ impl RemoteReader {
                     )
                 },
             )
-            .when_some(editor, |controls, editor| {
-                controls.child(
-                    div()
-                        .id("remote-composer-settings")
-                        .debug_selector(|| "remote-composer-settings".into())
-                        .min_w_0()
-                        .max_h((window.viewport_size().height * 0.45).min(px(360.)))
-                        .overflow_y_scroll()
-                        .border_1()
-                        .border_color(rgb(palette().border))
-                        .rounded(px(8.))
-                        .p_2()
-                        .child(editor),
-                )
-            })
             .child(self.render_remote_composer(window, cx));
         if self.preparing_metadata {
             controls = controls.child(div().text_xs().child(text("syncing")));

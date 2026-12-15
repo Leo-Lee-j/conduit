@@ -39,6 +39,7 @@ pub(crate) enum Progress {
     Queued,
     Saving,
     Succeeded,
+    Created(String),
     Failed(String),
     /// Identity changed or the receipt was lost. Require checking the history.
     NeedsReview,
@@ -72,7 +73,8 @@ impl Command {
     pub(crate) fn create(system: &Value, workspace: &str, engine: &str) -> Result<Self, Error> {
         validate_id(workspace)?;
         validate_id(engine)?;
-        if system["session_management"]["version"] != 1
+        if system["device_permissions"]["control"] == false
+            || system["session_management"]["version"] != 1
             || !system["engines"]
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item["id"] == engine))
@@ -303,31 +305,33 @@ impl Command {
             Some("failed") => Progress::Failed(field(&receipt["error"], "message")?.to_owned()),
             Some("succeeded") => {
                 let result = &receipt["result"];
-                let valid = if let Some((workspace, engine)) = &self.creation {
-                    result["saved"] == true
-                        && result["workspace_id"] == *workspace
-                        && result["engine"] == *engine
-                        && result["session_id"]
-                            .as_str()
-                            .is_some_and(|id| id.parse::<u64>().is_ok())
-                } else {
-                    result["session_id"] == self.session
-                        && if self.sent_text().is_some()
-                            || self.edits_metadata()
-                            || self.edits_model()
-                            || self.edits_permission()
-                        {
-                            result["saved"] == true
-                        } else {
-                            result["run_id"].as_str() == self.run.as_deref()
-                                && match &self.ticket {
-                                    Some(ticket) => {
-                                        result["ticket"] == *ticket && result["submitted"] == true
-                                    }
-                                    None => result["cancel_requested"] == true,
+                if let Some((workspace, engine)) = &self.creation {
+                    let id = field(result, "session_id")?;
+                    if result["saved"] != true
+                        || result["workspace_id"] != *workspace
+                        || result["engine"] != *engine
+                        || id.parse::<u64>().is_err()
+                    {
+                        return Err(Error::InvalidResponse);
+                    }
+                    return Ok(Progress::Created(id.to_owned()));
+                }
+                let valid = result["session_id"] == self.session
+                    && if self.sent_text().is_some()
+                        || self.edits_metadata()
+                        || self.edits_model()
+                        || self.edits_permission()
+                    {
+                        result["saved"] == true
+                    } else {
+                        result["run_id"].as_str() == self.run.as_deref()
+                            && match &self.ticket {
+                                Some(ticket) => {
+                                    result["ticket"] == *ticket && result["submitted"] == true
                                 }
-                        }
-                };
+                                None => result["cancel_requested"] == true,
+                            }
+                    };
                 if !valid {
                     return Err(Error::InvalidResponse);
                 }

@@ -160,37 +160,48 @@ impl RemoteReader {
         let provider = Provider::ALL
             .into_iter()
             .find(|p| engine_id(*p) == catalog.engine);
+        let view = cx.entity();
+        let trigger = Button::new("remote-model-edit")
+            .debug_selector(|| "remote-model-edit".into())
+            .small()
+            .ghost()
+            .h(px(26.))
+            .px_2()
+            .rounded(px(7.))
+            .min_w_0()
+            .max_w_full()
+            .accessibility_label(format!("{} · {current_label}", text("model_change")))
+            .tooltip(if catalog.can_change {
+                current_label.clone()
+            } else {
+                text("model_busy")
+            })
+            .selected(self.model_edit.is_some())
+            .disabled(!self.can_change_model())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(crate::app::model_picker::composer_model_label(
+                provider,
+                current_label,
+            ));
         Some(
-            Button::new("remote-model-edit")
-                .debug_selector(|| "remote-model-edit".into())
-                .small()
-                .ghost()
-                .h(px(26.))
-                .px_2()
-                .rounded(px(7.))
-                .min_w_0()
-                .max_w_full()
-                .accessibility_label(format!("{} · {current_label}", text("model_change")))
-                .tooltip(if catalog.can_change {
-                    current_label.clone()
-                } else {
-                    text("model_busy")
-                })
-                .selected(self.model_edit.is_some())
-                .disabled(!self.can_change_model())
-                .on_click(cx.listener(|reader, _, window, cx| {
-                    cx.stop_propagation();
-                    if reader.model_edit_current() {
+            Popover::new("remote-model-popover")
+                .trigger_style(StyleRefinement::default().min_w_0().max_w_full())
+                .anchor(Anchor::BottomRight)
+                .offset(px(8.))
+                .open(self.model_edit.is_some())
+                .on_open_change(cx.listener(|reader, open: &bool, window, cx| {
+                    if *open {
+                        reader.edit_model(window, cx);
+                    } else if reader.pending.is_none() {
                         reader.model_edit = None;
                         cx.notify();
-                    } else {
-                        reader.edit_model(window, cx);
                     }
                 }))
-                .child(crate::app::model_picker::composer_model_label(
-                    provider,
-                    current_label,
-                ))
+                .trigger(trigger)
+                .content(move |_, window, cx| {
+                    let editor = view.update(cx, |reader, cx| reader.model_editor(cx));
+                    Self::settings_popup(editor, window)
+                })
                 .into_any_element(),
         )
     }

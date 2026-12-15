@@ -967,7 +967,7 @@ impl ConduitApp {
         Self::permission_option_with_description(option, active, option.description())
     }
 
-    fn permission_option_with_description(
+    pub(super) fn permission_option_with_description(
         option: PermissionLevel,
         active: bool,
         description: &'static str,

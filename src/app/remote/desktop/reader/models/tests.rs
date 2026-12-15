@@ -248,6 +248,7 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         });
         reader
     });
+    let mut original = None;
     for selector in [
         "remote-permission-edit",
         "remote-model-edit",
@@ -256,12 +257,15 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         "remote-model-save",
     ] {
         if selector == "remote-reasoning-high" {
+            original = None;
             cx.simulate_resize(size(px(900.), px(800.)));
         }
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
+        let composer = cx.debug_bounds("remote-composer").unwrap();
+        assert_eq!(*original.get_or_insert(composer), composer);
         let bar = cx.debug_bounds("remote-composer-actions").unwrap();
         let permission = cx.debug_bounds("remote-permission-edit").unwrap();
         let model = cx.debug_bounds("remote-model-edit").unwrap();
@@ -274,7 +278,7 @@ fn native_model_picker_clicks_select_and_save_without_changing_local_session(
         } else if selector != "remote-permission-edit" {
             assert!(cx.debug_bounds("remote-permission-save").is_none());
             let panel = cx.debug_bounds("remote-composer-settings").unwrap();
-            assert!(panel.bottom() <= cx.debug_bounds("remote-composer").unwrap().top());
+            assert!(panel.bottom() <= model.top());
         }
         let point = cx
             .debug_bounds(selector)

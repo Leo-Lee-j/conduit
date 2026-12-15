@@ -10,7 +10,10 @@ fn create_receipts_require_saved_session_and_exact_workspace_engine() {
     let command = Command::create(&system(), "workspace-1", "codex").unwrap();
     let mut receipt = json!({"id":command.key,"host_epoch":"epoch","state":"succeeded",
         "result":{"session_id":"42","saved":true,"workspace_id":"workspace-1","engine":"codex"}});
-    assert_eq!(command.progress(&receipt).unwrap(), Progress::Succeeded);
+    assert_eq!(
+        command.progress(&receipt).unwrap(),
+        Progress::Created("42".into())
+    );
     for (key, value) in [
         ("saved", json!(false)),
         ("workspace_id", json!("other")),

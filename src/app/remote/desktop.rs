@@ -30,6 +30,7 @@ pub(super) struct DesktopRemote {
     notices: remote::notices::Tracker,
     /// Sidebar rows default to expanded, like local workspaces.
     collapsed: HashSet<String>,
+    expanded_sessions: HashSet<PathBuf>,
     /// Main-area tabs: document ID to remote session, and back.
     documents: HashMap<u64, RemoteSessionId>,
     document_ids: HashMap<RemoteSessionId, u64>,
@@ -484,15 +485,17 @@ impl ConduitApp {
                 let visible = sessions
                     .iter()
                     .filter(|session| session["archived"] != true);
+                let key = remote_workspace_key(id, wid);
                 result.push(sidebar::RemoteWorkspaceRows {
-                    key: remote_workspace_key(id, wid),
+                    expanded: self.remote.desktop.expanded_sessions.contains(&key),
+                    key: key.clone(),
                     host: id.0.clone(),
                     workspace: Some(wid.to_owned()),
                     collapsed: self
                         .remote
                         .desktop
                         .collapsed
-                        .contains(&remote_workspace_key(id, wid).to_string_lossy().into_owned()),
+                        .contains(key.to_string_lossy().as_ref()),
                     running: visible.clone().any(session_running),
                     activity: visible.clone().map(session_activity).max().unwrap_or(0),
                     sessions: visible
@@ -512,6 +515,7 @@ impl ConduitApp {
                     key: PathBuf::from(format!("remote://{}", id.0)),
                     host: id.0.clone(),
                     workspace: None,
+                    expanded: false,
                     collapsed: false,
                     running: false,
                     activity: 0,
@@ -640,6 +644,15 @@ impl ConduitApp {
             self.remote.hosts.start_sync(saved);
             self.notify_remote_desktop(cx);
         }
+    }
+
+    pub(in crate::app) fn toggle_remote_sessions(&mut self, key: &Path, cx: &mut Context<Self>) {
+        let expanded = &mut self.remote.desktop.expanded_sessions;
+        if !expanded.remove(key) {
+            expanded.insert(key.to_owned());
+        }
+        self.refresh_sidebar();
+        self.notify_remote_desktop(cx);
     }
 
     pub(in crate::app) fn toggle_remote_workspace(&mut self, key: &Path, cx: &mut Context<Self>) {
@@ -939,7 +952,36 @@ mod tests {
             cx.debug_bounds("remote-session-row-remote-work-1")
                 .is_none()
         );
-        toggle(cx);
+        // Keyboard navigation starts at the clicked header. Enter opens the
+        // selected child without changing the local selection.
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(
+            cx.debug_bounds("remote-session-row-remote-work-1")
+                .is_some()
+        );
+        cx.simulate_keystrokes("right left left");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(
+            cx.debug_bounds("remote-session-row-remote-work-1")
+                .is_none()
+        );
+        cx.simulate_keystrokes("right right enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(app.read(cx).remote_session_shown("remote-work", "1"));
+            assert_eq!(app.read(cx).selected_session, Some(1));
+            app.update(cx, |app, cx| {
+                app.select_document(crate::app::files::DocumentTab::Chat(1), window, cx)
+            });
+            let _ = window.draw(cx);
+        });
         let point = cx
             .debug_bounds("remote-session-row-remote-work-1")
             .expect("remote row is visible")

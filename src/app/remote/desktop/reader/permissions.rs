@@ -99,61 +99,72 @@ impl RemoteReader {
         let state = self.permissions.as_ref()?;
         let warning = state.permission == PermissionLevel::FullAccess;
         let label = state.permission.label();
+        let view = cx.entity();
+        let trigger = Button::new("remote-permission-edit")
+            .debug_selector(|| "remote-permission-edit".into())
+            .small()
+            .ghost()
+            .h(px(28.))
+            .min_w_0()
+            .accessibility_label(format!("{} · {label}", text("execution_permission")))
+            .tooltip(text(if state.confined {
+                "permission_confined"
+            } else {
+                "permission_change"
+            }))
+            .selected(self.permission_edit.is_some())
+            .disabled(!self.can_change_permission())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(self.permission_glyph.render(
+                "remote-permission-glyph",
+                warning,
+                14.,
+                cx,
+                |warning, scale, offset, opacity| {
+                    div()
+                        .absolute()
+                        .size_full()
+                        .left_0()
+                        .top(px(offset))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(opacity)
+                        .child(
+                            Icon::new(if warning {
+                                FullIconName::TriangleAlert
+                            } else {
+                                FullIconName::Shield
+                            })
+                            .size(px(14. * scale))
+                            .text_color(rgb(if warning {
+                                palette().warning_text
+                            } else {
+                                palette().faint
+                            })),
+                        )
+                        .into_any_element()
+                },
+            ));
         Some(
-            Button::new("remote-permission-edit")
-                .debug_selector(|| "remote-permission-edit".into())
-                .small()
-                .ghost()
-                .h(px(28.))
-                .min_w_0()
-                .accessibility_label(format!("{} · {label}", text("execution_permission")))
-                .tooltip(text(if state.confined {
-                    "permission_confined"
-                } else {
-                    "permission_change"
-                }))
-                .selected(self.permission_edit.is_some())
-                .disabled(!self.can_change_permission())
-                .on_click(cx.listener(|reader, _, _, cx| {
-                    cx.stop_propagation();
-                    if reader.permission_edit_current() {
+            Popover::new("remote-permission-popover")
+                .trigger_style(StyleRefinement::default().min_w_0().max_w_full())
+                .anchor(Anchor::BottomLeft)
+                .offset(px(8.))
+                .open(self.permission_edit.is_some())
+                .on_open_change(cx.listener(|reader, open: &bool, _, cx| {
+                    if *open {
+                        reader.edit_permission(cx);
+                    } else if reader.pending.is_none() {
                         reader.permission_edit = None;
                         cx.notify();
-                    } else {
-                        reader.edit_permission(cx);
                     }
                 }))
-                .child(self.permission_glyph.render(
-                    "remote-permission-glyph",
-                    warning,
-                    14.,
-                    cx,
-                    |warning, scale, offset, opacity| {
-                        div()
-                            .absolute()
-                            .size_full()
-                            .left_0()
-                            .top(px(offset))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .opacity(opacity)
-                            .child(
-                                Icon::new(if warning {
-                                    FullIconName::TriangleAlert
-                                } else {
-                                    FullIconName::Shield
-                                })
-                                .size(px(14. * scale))
-                                .text_color(rgb(if warning {
-                                    palette().warning_text
-                                } else {
-                                    palette().faint
-                                })),
-                            )
-                            .into_any_element()
-                    },
-                ))
+                .trigger(trigger)
+                .content(move |_, window, cx| {
+                    let editor = view.update(cx, |reader, cx| reader.permission_editor(cx));
+                    Self::settings_popup(editor, window)
+                })
                 .into_any_element(),
         )
     }
@@ -169,7 +180,7 @@ impl RemoteReader {
         } else {
             "permission_changed"
         })));
-        let mut choices = h_flex().gap_1().flex_wrap();
+        let mut choices = v_flex().gap_1();
         for level in &edit.state.choices {
             let level = *level;
             let id = format!(
@@ -181,7 +192,14 @@ impl RemoteReader {
                     .debug_selector(move || id.clone())
                     .small()
                     .ghost()
-                    .label(level.label())
+                    .w_full()
+                    .h_auto()
+                    .py_1()
+                    .child(ConduitApp::permission_option_with_description(
+                        level,
+                        edit.selected == level,
+                        level.description_for(edit.state.provider().unwrap()),
+                    ))
                     .selected(edit.selected == level)
                     .disabled(disabled)
                     .on_click(cx.listener(move |reader, _, _, cx| {
@@ -189,20 +207,7 @@ impl RemoteReader {
                     })),
             );
         }
-        body = body.child(choices).child(
-            div()
-                .text_xs()
-                .whitespace_normal()
-                .text_color(rgb(if edit.selected == PermissionLevel::FullAccess {
-                    palette().danger_text
-                } else {
-                    palette().muted
-                }))
-                .child(
-                    edit.selected
-                        .description_for(edit.state.provider().unwrap()),
-                ),
-        );
+        body = body.child(choices);
         Some(
             body.child(
                 h_flex()

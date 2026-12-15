@@ -697,7 +697,8 @@ impl ConduitApp {
                             return div().h(px(row.height())).into_any_element();
                         };
                         let id = session.id;
-                        let active = self.selected_session == Some(id);
+                        let active =
+                            self.active_remote.is_none() && self.selected_session == Some(id);
                         let running = self.session_control.runs.contains_key(&id);
                         let unread = self.session_control.unread_completed.contains(&id);
                         let archived = session.archived;
