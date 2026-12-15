@@ -2507,7 +2507,7 @@ impl ConduitApp {
                         title,
                         provider_icon(s.provider).into_any_element(),
                         self.session_control.runs.contains_key(&id),
-                        self.session_control.unread_completed.contains(&id),
+                        self.session_control.unread_completed.contains(&id) && active != Some(tab),
                         format!("session-tab-{id}"),
                     )
                 }
