@@ -106,7 +106,6 @@ impl RemoteReader {
                 .ghost()
                 .h(px(28.))
                 .min_w_0()
-                .max_w(ui_text_size(150.))
                 .accessibility_label(format!("{} · {label}", text("execution_permission")))
                 .tooltip(text(if state.confined {
                     "permission_confined"
@@ -155,23 +154,6 @@ impl RemoteReader {
                             .into_any_element()
                     },
                 ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(if warning {
-                            palette().warning_text
-                        } else {
-                            palette().muted
-                        }))
-                        .child(label),
-                )
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .small()
-                        .text_color(rgb(palette().faint)),
-                )
                 .into_any_element(),
         )
     }
