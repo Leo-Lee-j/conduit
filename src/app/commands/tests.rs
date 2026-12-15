@@ -36,15 +36,16 @@ fn assert_new_session_controls(cx: &mut VisualTestContext, sidebar: bool) {
             &["permission-picker-trigger"][..]
         };
         for &id in controls {
-            assert!(
-                gpui_kit::base::test_support::find(
-                    window,
-                    &[],
-                    &gpui_kit::SharedString::from(id).into()
-                )
-                .is_some_and(|element| element.visible()),
-                "missing {id}"
-            );
+            let element = gpui_kit::base::test_support::find(
+                window,
+                &[],
+                &gpui_kit::SharedString::from(id).into(),
+            )
+            .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(element.visible(), "hidden {id}");
+            if id == "permission-picker-trigger" {
+                assert_eq!(element.bounds().size.width, gpui_kit::px(28.));
+            }
         }
     });
 }

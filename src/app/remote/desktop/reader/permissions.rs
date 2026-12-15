@@ -120,31 +120,7 @@ impl RemoteReader {
                 warning,
                 14.,
                 cx,
-                |warning, scale, offset, opacity| {
-                    div()
-                        .absolute()
-                        .size_full()
-                        .left_0()
-                        .top(px(offset))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(opacity)
-                        .child(
-                            Icon::new(if warning {
-                                FullIconName::TriangleAlert
-                            } else {
-                                FullIconName::Shield
-                            })
-                            .size(px(14. * scale))
-                            .text_color(rgb(if warning {
-                                palette().warning_text
-                            } else {
-                                palette().faint
-                            })),
-                        )
-                        .into_any_element()
-                },
+                crate::app::model_picker::permission_icon,
             ));
         Some(
             Popover::new("remote-permission-popover")

@@ -5,6 +5,32 @@ use super::settings::settings_choice;
 use super::*;
 use gpui_kit::component::tag::Tag;
 
+pub(super) fn permission_icon(warning: bool, scale: f32, offset: f32, opacity: f32) -> AnyElement {
+    div()
+        .absolute()
+        .size_full()
+        .left_0()
+        .top(px(offset))
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(opacity)
+        .child(
+            Icon::new(if warning {
+                FullIconName::TriangleAlert
+            } else {
+                FullIconName::Shield
+            })
+            .size(px(14. * scale))
+            .text_color(rgb(if warning {
+                palette().warning_text
+            } else {
+                palette().faint
+            })),
+        )
+        .into_any_element()
+}
+
 #[cfg(all(test, feature = "ui-tests"))]
 mod reasoning_tests;
 
@@ -894,40 +920,20 @@ impl ConduitApp {
         };
         ChoicePicker::new("permission-picker-trigger")
             .ghost()
-            .w(ui_text_size(150.))
-            .h(px(28.))
-            .label(label.clone())
+            .size(px(28.))
+            .flex_shrink_0()
+            .tooltip(label.clone())
+            .accessibility_label(label)
             .searchable(false)
             .menu_width(px(320.))
             .disabled(!self.writable || self.closing || design)
-            .render_trigger(move |_, _| {
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        Icon::new(if warning {
-                            FullIconName::TriangleAlert
-                        } else {
-                            FullIconName::Shield
-                        })
-                        .small()
-                        .text_color(rgb(if warning {
-                            palette().warning_text
-                        } else {
-                            palette().faint
-                        })),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(if warning {
-                                palette().warning_text
-                            } else {
-                                palette().muted
-                            }))
-                            .child(label.clone()),
-                    )
-                    .into_any_element()
+            .render_trigger(move |window, cx| {
+                let glyph = window.use_keyed_state("permission-glyph", cx, |_, _| {
+                    glyph_swap::GlyphSwap::default()
+                });
+                glyph
+                    .read(cx)
+                    .render("permission-icon", warning, 14., cx, permission_icon)
             })
             .choices(move |mut list, _, _| {
                 for option in [

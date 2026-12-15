@@ -345,6 +345,7 @@ impl RenderOnce for ChoicePicker {
         });
         let label = self.label;
         let trigger = self.trigger;
+        let icon_only = trigger.is_some() && label.is_empty();
         div()
             .id(self.id.clone())
             .w(width)
@@ -362,6 +363,8 @@ impl RenderOnce for ChoicePicker {
                     .with_size(self.size)
                     .w_full()
                     .h_full()
+                    // Balance the gap before Combobox's empty trailing slot.
+                    .when(icon_only, |combo| combo.pl_1().pr_0())
                     .when_some(self.style.size.height, |combo, height| combo.h(height))
                     .disabled(self.disabled)
                     .appearance(self.appearance)
@@ -374,11 +377,18 @@ impl RenderOnce for ChoicePicker {
                     .render_trigger(move |_, window, cx| {
                         // An icon-only picker has no room for an empty label plus a
                         // gap; the clipped chevron would read as a stray mark.
-                        if trigger.is_none() && label.is_empty() {
+                        if label.is_empty() {
+                            let icon = match &trigger {
+                                Some(render) => render(window, cx),
+                                None => Icon::new(IconName::ChevronDown)
+                                    .small()
+                                    .flex_shrink_0()
+                                    .into_any_element(),
+                            };
                             return h_flex()
                                 .w_full()
                                 .justify_center()
-                                .child(Icon::new(IconName::ChevronDown).small().flex_shrink_0())
+                                .child(icon)
                                 .into_any_element();
                         }
                         let content = if let Some(render) = &trigger {
