@@ -89,7 +89,12 @@ impl ChatTimeline {
                 .borrow_mut()
                 .sync(app.read(cx), &self.rows.source);
         }
-        let at_bottom = self.wheel.borrow_mut().apply(&self.scroll, origin, delta);
+        // Pixel packets already carry the device's own motion and momentum.
+        let smooth = matches!(event.delta, ScrollDelta::Lines(_)) && !cx.reduce_motion();
+        let at_bottom = self
+            .wheel
+            .borrow_mut()
+            .apply(&self.scroll, origin, delta, smooth);
         let _ = self.app.update(cx, |app, cx| {
             self.rows.source.scrolled(&self.scroll, at_bottom, app, cx);
         });
