@@ -238,21 +238,50 @@ impl ChatRuntime {
         route: crate::providers::RuntimeRoute,
         cwd: PathBuf,
     ) -> Self {
-        let adapter = (provider.descriptor().adapter)(AdapterRequest {
-            intent: Default::default(),
-            cwd: cwd.clone(),
-            additional_directories: Vec::new(),
-            design_confined: false,
-            prompt,
-            native_id: None,
+        Self::start_text_with_prompt_in(
+            provider,
+            executable,
+            move |_| Ok(prompt),
             model,
-            permission: PermissionLevel::ReadOnly,
-            tool_policy: Default::default(),
-            effort: Default::default(),
             route,
-            text_only: true,
-        });
-        let mut runtime = Self::start_adapter_gated(adapter, executable, None, cwd, None);
+            cwd,
+        )
+    }
+
+    /// Prepare potentially expensive input on the cancellable CLI worker.
+    pub fn start_text_with_prompt_in(
+        provider: Provider,
+        executable: PathBuf,
+        prepare: impl FnOnce(&AtomicBool) -> Result<String> + Send + 'static,
+        model: Option<String>,
+        route: crate::providers::RuntimeRoute,
+        cwd: PathBuf,
+    ) -> Self {
+        let directory = cwd.clone();
+        let mut runtime = Self::start_adapter_factory(
+            move |stop| {
+                let prompt = prepare(stop)?;
+                let adapter = (provider.descriptor().adapter)(AdapterRequest {
+                    intent: Default::default(),
+                    cwd: directory,
+                    additional_directories: Vec::new(),
+                    design_confined: false,
+                    prompt,
+                    native_id: None,
+                    model,
+                    permission: PermissionLevel::ReadOnly,
+                    tool_policy: Default::default(),
+                    effort: Default::default(),
+                    route,
+                    text_only: true,
+                });
+                Ok(adapter)
+            },
+            executable,
+            None,
+            cwd,
+            None,
+        );
         runtime.cli_provider = Some(provider);
         runtime
     }
@@ -401,12 +430,25 @@ impl ChatRuntime {
     }
 
     fn start_adapter_gated(
-        mut adapter: Box<dyn CliAdapter>,
+        adapter: Box<dyn CliAdapter>,
         executable: PathBuf,
         args: Option<Vec<String>>,
         cwd: PathBuf,
         gate: Option<Receiver<()>>,
     ) -> Self {
+        Self::start_adapter_factory(move |_| Ok(adapter), executable, args, cwd, gate)
+    }
+
+    fn start_adapter_factory(
+        build: impl FnOnce(&AtomicBool) -> Result<Box<dyn CliAdapter>> + Send + 'static,
+        executable: PathBuf,
+        args: Option<Vec<String>>,
+        cwd: PathBuf,
+        gate: Option<Receiver<()>>,
+    ) -> Self {
+        let mut build = Some(build);
+        // Keep the adapter in the worker closure through child cleanup.
+        let mut active = None;
         let command = LaunchCommand {
             executable,
             args,
@@ -427,6 +469,11 @@ impl ChatRuntime {
                     }
                 }
             }
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let build = build.take().expect("worker runs once");
+            let adapter = active.insert(build(&stop)?);
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }

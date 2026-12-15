@@ -257,14 +257,16 @@ pub(super) fn branch_menu(
     });
     let current = repository.context.current_ref.as_ref() == Some(&selected.full_ref);
     let action_blocked = |action| {
-        state.branch_request_blocked(
-            &workspace,
-            &git::BranchRequest {
-                expected: repository.context.clone(),
-                selected: Some(selected.clone()),
-                action,
-            },
-        )
+        state
+            .branch_run_conflicts(
+                &workspace,
+                &git::BranchRequest {
+                    expected: repository.context.clone(),
+                    selected: Some(selected.clone()),
+                    action,
+                },
+            )
+            .err()
     };
     let track_blocked = action_blocked(git::BranchAction::Track(None));
     let rename_blocked = action_blocked(git::BranchAction::Rename(String::new()));
@@ -426,14 +428,26 @@ pub(super) fn branch_menu(
                     };
                     match &action {
                         MenuAction::Run(action) => {
-                            this.start_branch_operation(
-                                path.clone(),
-                                git::BranchRequest {
-                                    action: action.clone(),
-                                    ..request
-                                },
-                                cx,
-                            );
+                            let request = git::BranchRequest {
+                                action: action.clone(),
+                                ..request
+                            };
+                            if this
+                                .branch_run_conflicts(&path, &request)
+                                .is_ok_and(|runs| !runs.is_empty())
+                            {
+                                open_form(
+                                    cx.entity(),
+                                    path.clone(),
+                                    snapshot.clone(),
+                                    request,
+                                    FormKind::Confirm(action.clone()),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.start_branch_operation(path.clone(), request, cx);
+                            }
                         }
                         MenuAction::Form(kind) => open_form(
                             cx.entity(),
@@ -607,7 +621,7 @@ impl ConduitApp {
         if self.selected_workspace_path().as_deref() != Some(workspace) {
             return Err(conduit::i18n::text("workflow.missing"));
         }
-        if let Some(reason) = self.branch_operation_blocked(workspace) {
+        if let Some(reason) = self.git_write_blocked() {
             return Err(reason.into());
         }
         let task = self
@@ -745,21 +759,28 @@ impl ConduitApp {
         })
     }
 
-    fn branch_request_blocked(
+    /// Return the exact turns that need a warning, or a non-overridable conflict.
+    fn branch_run_conflicts(
         &self,
         path: &Path,
         request: &git::BranchRequest,
-    ) -> Option<&'static str> {
-        self.git_write_blocked().or_else(|| {
-            self.session_control
-                .runs
-                .values()
-                .any(|run| request.conflicts_with_run(path, &run.worktree, run.branch.as_deref()))
-                .then(|| conduit::i18n::text_static("git_branches.a_cli_task_is_running_in_this"))
-        })
+    ) -> Result<Vec<String>, &'static str> {
+        let mut turns = Vec::new();
+        for run in self.session_control.runs.values() {
+            match request.run_conflict(path, &run.worktree, run.branch.as_deref()) {
+                Some(git::RunConflict::Block) => {
+                    return Err(conduit::i18n::text_static(
+                        "git_branches.a_cli_task_is_running_in_this",
+                    ));
+                }
+                Some(git::RunConflict::Confirm) => turns.push(run.runtime.identity().to_owned()),
+                None => {}
+            }
+        }
+        Ok(turns)
     }
 
-    fn git_write_blocked(&self) -> Option<&'static str> {
+    pub(super) fn git_write_blocked(&self) -> Option<&'static str> {
         if self.closing || !self.writable {
             Some(conduit::i18n::text_static(
                 "git_branches.the_application_is_currently_read_only",
@@ -783,8 +804,27 @@ impl ConduitApp {
         request: git::BranchRequest,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.start_reviewed_branch_operation(path, request, &[], cx)
+    }
+
+    fn start_reviewed_branch_operation(
+        &mut self,
+        path: PathBuf,
+        request: git::BranchRequest,
+        warned: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
         let updating = matches!(&request.action, git::BranchAction::Update { .. });
-        if let Some(reason) = self.branch_request_blocked(&path, &request) {
+        let blocked =
+            self.git_write_blocked()
+                .or_else(|| match self.branch_run_conflicts(&path, &request) {
+                    Err(reason) => Some(reason),
+                    Ok(turns) if turns.iter().any(|id| !warned.contains(id)) => Some(
+                        conduit::i18n::text_static("git_branches.a_cli_task_is_running_in_this"),
+                    ),
+                    Ok(_) => None,
+                });
+        if let Some(reason) = blocked {
             self.git_feedback(path, reason, true, cx);
             return false;
         }
@@ -953,6 +993,7 @@ struct BranchForm {
     focus: FocusHandle,
     fields: Vec<(String, Entity<InputState>)>,
     toggle: bool,
+    warned_turns: Vec<String>,
     helper: String,
     error: Option<String>,
     push_review: Option<Entity<push::PushReview>>,
@@ -1111,6 +1152,20 @@ fn make_form(
         }
         FormKind::Confirm(action) => {
             let (title, helper) = match action {
+                git::BranchAction::Checkout
+                | git::BranchAction::CheckoutUpdate { .. }
+                | git::BranchAction::Update { .. } => (
+                    match action {
+                        git::BranchAction::Checkout => {
+                            conduit::i18n::text_static("git_branches.menu_checkout")
+                        }
+                        git::BranchAction::CheckoutUpdate { .. } => {
+                            conduit::i18n::text_static("git_branches.menu_checkout_and_update")
+                        }
+                        _ => conduit::i18n::text_static("git_branches.menu_update"),
+                    },
+                    selected.to_owned(),
+                ),
                 git::BranchAction::Delete => (
                     conduit::i18n::text_static("git_branches.delete_local_branch"),
                     conduit::i18n::format(
@@ -1216,6 +1271,7 @@ fn make_form(
             focus: cx.focus_handle(),
             fields,
             toggle,
+            warned_turns: Vec::new(),
             helper,
             error: None,
             push_review,
@@ -1312,7 +1368,12 @@ impl BranchForm {
         let started = self
             .app
             .update(cx, |this, cx| {
-                let started = this.start_branch_operation(self.workspace.clone(), request, cx);
+                let started = this.start_reviewed_branch_operation(
+                    self.workspace.clone(),
+                    request,
+                    &self.warned_turns,
+                    cx,
+                );
                 if started {
                     this.git.task_worktree = self.task.clone();
                 }
@@ -1468,6 +1529,39 @@ impl Render for BranchForm {
                         })),
                 )
             };
+        }
+        // Only a warning actually displayed for these turns authorizes submit.
+        self.warned_turns.clear();
+        let action = match &self.kind {
+            FormKind::Create if self.toggle => Some(git::BranchAction::Create {
+                name: String::new(),
+                checkout: true,
+            }),
+            FormKind::Confirm(action) => Some(action.clone()),
+            _ => None,
+        };
+        if let Some(action) = action
+            && let Some(app) = self.app.upgrade()
+        {
+            let request = git::BranchRequest {
+                action,
+                ..self.request.clone()
+            };
+            self.warned_turns = app
+                .read(cx)
+                .branch_run_conflicts(&self.workspace, &request)
+                .unwrap_or_default();
+        }
+        if !self.warned_turns.is_empty() {
+            body = body.child(
+                div()
+                    .id("branch-run-warning")
+                    .debug_selector(|| "branch-run-warning".into())
+                    .text_color(rgb(palette().danger_text))
+                    .child(conduit::i18n::text_static(
+                        "git_branches.running_worktree_warning",
+                    )),
+            );
         }
         if let Some(error) = &self.error {
             body = body.child(

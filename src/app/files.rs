@@ -4788,6 +4788,61 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
+    fn commit_generation_accepts_unstaged_files_during_a_run(cx: &mut TestAppContext) {
+        let _locale = crate::test_support::chinese();
+        let repo = Repo::new();
+        let (app, cx) = commit_panel(cx, &repo);
+        repo.git(&["reset", "-q", "HEAD", "--", "src/main.rs"]);
+        let snapshot = git::load(&repo.0, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert_eq!(snapshot.staged_count(), 0);
+        let (runtime, _sender) = crate::chat_runtime::ChatRuntime::test_channel();
+        cx.update(|window, cx| {
+            app.update(cx, |a, cx| {
+                a.session_control.runs.insert(
+                    1,
+                    crate::app::ActiveRun::new(
+                        runtime,
+                        repo.0.clone(),
+                        "turn-0".into(),
+                        Default::default(),
+                        None,
+                        Default::default(),
+                    ),
+                );
+                a.git.snapshot = Some(snapshot);
+                a.git.drafts[&repo.0]
+                    .input
+                    .update(cx, |input, cx| input.set_value("draft", window, cx));
+                // Stop at the launch gate without contacting a real model.
+                for provider in crate::domain::Provider::ALL {
+                    a.store.cli.set_enabled(provider, false);
+                }
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "git-commit");
+        click(cx, "git-generate-message");
+        cx.update(|_, cx| {
+            let a = app.read(cx);
+            assert!(a.git.operation.is_none());
+            assert!(
+                a.notifications
+                    .center
+                    .records()
+                    .iter()
+                    .any(|notice| notice.source == NoticeSource::Git
+                        && notice.message.contains("已停用"))
+            );
+        });
+        assert!(
+            repo.git_output(&["diff", "--cached", "--name-only"])
+                .trim()
+                .is_empty()
+        );
+    }
+
+    #[gpui_kit::test]
     fn commit_generation_button_stops_and_rejects_late_success(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         let repo = Repo::new();
@@ -5094,8 +5149,9 @@ mod git_navigation_tests {
             assert_eq!(snapshot.staged_count(), 2);
             assert_eq!(snapshot.unstaged_count(), 0);
             assert_eq!(snapshot.untracked_count(), 1);
-            assert!(snapshot.staged_diff.contains("+latest tracked edit"));
-            assert!(snapshot.staged_diff.contains("+latest manually added edit"));
+            let staged = repo.git_output(&["diff", "--cached"]);
+            assert!(staged.contains("+latest tracked edit"));
+            assert!(staged.contains("+latest manually added edit"));
             assert!(!a.git.auto_stage_after_refresh);
         });
         cx.update(|_, cx| {
@@ -5131,8 +5187,7 @@ mod git_navigation_tests {
             assert_eq!(snapshot.unstaged_count(), 0);
             assert_eq!(snapshot.untracked_count(), 1);
             assert!(
-                snapshot
-                    .staged_diff
+                repo.git_output(&["diff", "--cached"])
                     .contains("+edited after manual staging")
             );
             assert!(

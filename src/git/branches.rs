@@ -107,17 +107,36 @@ pub struct BranchRequest {
     pub action: BranchAction,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunConflict {
+    Confirm,
+    Block,
+}
+
 impl BranchRequest {
     /// Coordinate writes with the affected branch and worktree, rather than
     /// every running conversation in a repository with shared refs.
-    pub fn conflicts_with_run(
+    pub fn run_conflict(
         &self,
         workspace: &Path,
         worktree: &Path,
         branch: Option<&str>,
-    ) -> bool {
-        if repository_scope(workspace) != repository_scope(worktree) {
-            return false;
+    ) -> Option<RunConflict> {
+        if matches!(
+            self.action,
+            BranchAction::Fetch
+                | BranchAction::Create {
+                    checkout: false,
+                    ..
+                }
+                | BranchAction::Worktree {
+                    new_branch: Some(_),
+                    ..
+                }
+        ) || matches!(&self.action, BranchAction::Push { remote, .. } if remote != ".")
+            || repository_scope(workspace) != repository_scope(worktree)
+        {
+            return None;
         }
         let canonical = |path: &Path| {
             let root = worktree_root(path);
@@ -140,15 +159,24 @@ impl BranchRequest {
             _ => false,
         };
         if writes_worktree && same_worktree {
-            return true;
+            return Some(match self.action {
+                BranchAction::Continue(_)
+                | BranchAction::Abort(_)
+                | BranchAction::RemoveWorktree { .. } => RunConflict::Block,
+                _ => RunConflict::Confirm,
+            });
         }
+        // A confirmed checkout can change HEAD during a turn. Protect the new branch too.
         let Some(branch) = branch else {
-            // Detached or unreadable HEAD cannot establish branch independence.
-            return true;
+            return Some(RunConflict::Block);
+        };
+        let branch = if same_worktree {
+            current.unwrap_or(branch)
+        } else {
+            branch
         };
         let named = |name: &str| branch.strip_prefix("refs/heads/") == Some(name);
-        match &self.action {
-            BranchAction::Fetch => true,
+        let conflicts = match &self.action {
             BranchAction::Create { name, .. } => named(name),
             BranchAction::Rename(name) => selected == Some(branch) || named(name),
             BranchAction::Worktree { new_branch, .. } => new_branch
@@ -165,7 +193,8 @@ impl BranchRequest {
             | BranchAction::Abort(_)
             | BranchAction::RemoveWorktree { .. } => current == Some(branch),
             _ => selected == Some(branch),
-        }
+        };
+        conflicts.then_some(RunConflict::Block)
     }
 }
 

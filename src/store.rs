@@ -469,7 +469,7 @@ impl EncouragerVerbosity {
     }
 }
 
-pub const DEFAULT_COMMIT_PROMPT: &str = "根据 Git 已暂存变更生成一条简洁准确的中文提交说明。第一行为 conventional commit 风格的标题；必要时空一行后用简短条目补充原因。不要虚构测试结果。";
+pub const DEFAULT_COMMIT_PROMPT: &str = "根据勾选的 Git 变更生成一条简洁准确的中文提交说明。第一行为 conventional commit 风格的标题；必要时空一行后用简短条目补充原因。不要虚构测试结果。";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1873,7 +1873,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_prompt_uses_saved_preferences_and_appends_staged_context() {
+    fn commit_prompt_uses_saved_preferences_and_appends_selected_context() {
         let _locale = crate::test_support::chinese();
         let mut settings = GitSettings {
             auto_fetch_incoming: false,
@@ -1888,7 +1888,9 @@ mod tests {
         let prompt = settings.generation_prompt(&["src/中文.rs"], "+a staged change");
         assert!(prompt.starts_with(&settings.commit_message_prompt));
         assert!(!prompt.contains(DEFAULT_COMMIT_PROMPT));
-        assert!(prompt.contains("src/中文.rs\n<staged-diff>\n+a staged change\n</staged-diff>"));
+        assert!(
+            prompt.contains("src/中文.rs\n<selected-diff>\n+a staged change\n</selected-diff>")
+        );
         settings.commit_message_prompt = " \n ".into();
         assert!(
             settings

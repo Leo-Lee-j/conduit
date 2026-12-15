@@ -1006,22 +1006,12 @@ impl ConduitApp {
             .into_any_element()
     }
 
-    /// Checked files whose whole change is in the index (the staged patch that
-    /// commit-message generation reads).
-    fn checked_staged_files(&self, path: &Path, snapshot: &git::Snapshot) -> Vec<String> {
-        let selected = self.git.selected_files.get(path);
-        snapshot
-            .files
-            .iter()
-            .filter(|file| {
-                file.fully_staged() && selected.is_some_and(|set| set.contains(&file.path))
-            })
-            .map(|file| file.path.clone())
-            .collect()
-    }
-
     /// Checked files that the commit will include, as they are on disk.
-    fn checked_files(&self, path: &Path, snapshot: &git::Snapshot) -> Vec<String> {
+    fn checked_files<'a>(
+        &self,
+        path: &Path,
+        snapshot: &'a git::Snapshot,
+    ) -> Vec<&'a git::ChangedFile> {
         let selected = self.git.selected_files.get(path);
         snapshot
             .files
@@ -1031,7 +1021,6 @@ impl ConduitApp {
                     && (file.staged() || file.unstaged() || file.untracked())
                     && selected.is_some_and(|set| set.contains(&file.path))
             })
-            .map(|file| file.path.clone())
             .collect()
     }
 
@@ -1075,11 +1064,7 @@ impl ConduitApp {
         // matches the files on disk instead of an older staged portion.
         let mut stage = vec![];
         let mut files = vec![];
-        for file in snapshot
-            .files
-            .iter()
-            .filter(|file| selected.contains(&file.path))
-        {
+        for file in selected {
             if file.unstaged() || file.untracked() {
                 stage.push(file.path.clone());
                 if matches!(file.worktree, 'R' | 'C') {
@@ -1321,11 +1306,11 @@ impl ConduitApp {
             );
             return;
         };
-        let selected = self.checked_staged_files(&path, snapshot);
+        let selected = self.checked_files(&path, snapshot);
         if selected.is_empty() {
             self.git_feedback(
                 path,
-                conduit::i18n::text_static("git_ui.select_staged_files_before_generating_a_commit"),
+                conduit::i18n::text_static("git_ui.select_files_to_commit"),
                 true,
                 cx,
             );
@@ -1372,16 +1357,21 @@ impl ConduitApp {
             .get(&path)
             .map(|draft| draft.input.read(cx).value().to_string())
             .unwrap_or_default();
-        let files: Vec<_> = selected.iter().map(String::as_str).collect();
-        let patch = git::selected_staged_patch(snapshot, &selected);
-        let prompt = self.store.git.generation_prompt(&files, &patch);
+        let workspace = path.clone();
+        let target = snapshot.target.clone();
+        let files: Vec<_> = selected.into_iter().cloned().collect();
+        let settings = self.store.git.clone();
         self.git.generation = Some(CommitGeneration {
             cancelled: false,
             path: path.clone(),
-            runtime: ChatRuntime::start_text_with_route_in(
+            runtime: ChatRuntime::start_text_with_prompt_in(
                 provider,
                 executable,
-                prompt,
+                move |cancel| {
+                    let patch = git::generation_patch(&workspace, &target, &files, cancel)?;
+                    let names: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+                    Ok(settings.generation_prompt(&names, &patch))
+                },
                 model,
                 route,
                 path.clone(),
@@ -1887,10 +1877,6 @@ impl ConduitApp {
             Some(conduit::i18n::text_static(
                 "git_ui.a_git_operation_or_ai_generation_is",
             ))
-        } else if self.worktree_has_runs(&path) {
-            Some(conduit::i18n::text_static(
-                "git_ui.a_session_task_is_running_in_this",
-            ))
         } else if self.git.probe.is_some() {
             Some(conduit::i18n::text_static(
                 "git_ui.refreshing_git_status_please_wait",
@@ -1922,9 +1908,13 @@ impl ConduitApp {
         } else {
             None
         };
-        let disabled = blocked.is_some();
-        let commit_blocked =
-            blocked.or_else(|| {
+        let can_generate = blocked.is_none();
+        let commit_blocked = blocked
+            .or_else(|| {
+                self.worktree_has_runs(&path)
+                    .then(|| conduit::i18n::text_static("git_ui.a_session_task_is_running_in_this"))
+            })
+            .or_else(|| {
                 draft.input.read(cx).value().trim().is_empty().then_some(
                     conduit::i18n::text_static(
                         "git_ui.enter_a_commit_message_or_generate_one_c1c756",
@@ -1932,7 +1922,6 @@ impl ConduitApp {
                 )
             });
         let can_commit = commit_blocked.is_none();
-        let can_generate = !disabled;
         let generate_tip = if generating {
             conduit::i18n::text_static("git_ui.cancel_generation")
         } else if stopping {

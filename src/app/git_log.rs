@@ -716,17 +716,10 @@ impl Render for GitLogView {
             Some("1 year ago") => conduit::i18n::text_static("git_log.last_year"),
             _ => conduit::i18n::text_static("git_log.all_time"),
         };
-        let busy = self.app.upgrade().is_none_or(|app| {
-            let app = app.read(cx);
-            !app.writable
-                || app.closing
-                || app.git.operation.is_some()
-                || app.git.generation.is_some()
-                || self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|path| app.worktree_has_runs(path))
-        });
+        let busy = self
+            .app
+            .upgrade()
+            .is_none_or(|app| app.read(cx).git_write_blocked().is_some());
         let mut history = v_flex().flex_1().min_w_0().min_h_0().overflow_hidden();
         if let Some(error) = &self.error {
             history = history.child(

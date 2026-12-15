@@ -55,12 +55,20 @@ fn branch_operations_only_block_runs_on_affected_branches_or_worktrees() {
     ] {
         let request = branch_request(&repo, "other", action);
         assert!(
-            !request.conflicts_with_run(&repo.path, &repo.path, Some("refs/heads/main")),
+            request
+                .run_conflict(&repo.path, &repo.path, Some("refs/heads/main"))
+                .is_none(),
             "{:?}",
             request.action
         );
-        assert!(
-            request.conflicts_with_run(&repo.path, &repo.path, None),
+        assert_eq!(
+            request.run_conflict(&repo.path, &repo.path, None).is_some(),
+            !matches!(
+                request.action,
+                BranchAction::Push { .. }
+                    | BranchAction::Create { .. }
+                    | BranchAction::Worktree { .. }
+            ),
             "{:?}",
             request.action
         );
@@ -77,8 +85,9 @@ fn branch_operations_only_block_runs_on_affected_branches_or_worktrees() {
         },
     ] {
         let request = branch_request(&repo, "other", action);
-        assert!(
-            request.conflicts_with_run(&repo.path, &repo.path, Some("refs/heads/main")),
+        assert_eq!(
+            request.run_conflict(&repo.path, &repo.path, Some("refs/heads/main")),
+            Some(RunConflict::Confirm),
             "{:?}",
             request.action
         );
@@ -88,14 +97,18 @@ fn branch_operations_only_block_runs_on_affected_branches_or_worktrees() {
         BranchAction::Rename("renamed".into()),
         BranchAction::Track(None),
     ] {
-        assert!(branch_request(&repo, "main", action).conflicts_with_run(
-            &repo.path,
-            &repo.path,
-            Some("refs/heads/main")
-        ));
+        assert!(
+            branch_request(&repo, "main", action)
+                .run_conflict(&repo.path, &repo.path, Some("refs/heads/main"))
+                .is_some()
+        );
     }
     let request = branch_request(&repo, "other", BranchAction::Rename("main".into()));
-    assert!(request.conflicts_with_run(&repo.path, &repo.path, Some("refs/heads/main")));
+    assert!(
+        request
+            .run_conflict(&repo.path, &repo.path, Some("refs/heads/main"))
+            .is_some()
+    );
     let request = branch_request(
         &repo,
         "other",
@@ -105,9 +118,31 @@ fn branch_operations_only_block_runs_on_affected_branches_or_worktrees() {
             set_upstream: false,
         },
     );
-    assert!(request.conflicts_with_run(&repo.path, &repo.path, Some("refs/heads/main")));
+    assert!(
+        request
+            .run_conflict(&repo.path, &repo.path, Some("refs/heads/main"))
+            .is_some()
+    );
+    for action in [
+        BranchAction::Fetch,
+        BranchAction::Push {
+            remote: "origin".into(),
+            destination: "main".into(),
+            set_upstream: true,
+        },
+    ] {
+        let request = branch_request(&repo, "main", action);
+        assert_eq!(
+            request.run_conflict(&repo.path, &repo.path, Some("refs/heads/main")),
+            None
+        );
+    }
     let unrelated = seeded_branch_repo();
-    assert!(!request.conflicts_with_run(&repo.path, &unrelated.path, Some("refs/heads/main")));
+    assert!(
+        request
+            .run_conflict(&repo.path, &unrelated.path, Some("refs/heads/main"))
+            .is_none()
+    );
 }
 
 #[test]
@@ -125,16 +160,28 @@ fn branch_run_scope_resolves_linked_worktrees_and_workspace_aliases() {
         Some("refs/heads/other")
     );
     let request = branch_request(&repo, "main", BranchAction::Update { rebase: false });
-    assert!(!request.conflicts_with_run(&repo.path, &linked, Some("refs/heads/other")));
+    assert!(
+        request
+            .run_conflict(&repo.path, &linked, Some("refs/heads/other"))
+            .is_none()
+    );
     let request = branch_request(&repo, "other", BranchAction::Update { rebase: false });
-    assert!(request.conflicts_with_run(&repo.path, &linked, Some("refs/heads/other")));
+    assert!(
+        request
+            .run_conflict(&repo.path, &linked, Some("refs/heads/other"))
+            .is_some()
+    );
     std::fs::create_dir(repo.path.join("alias")).unwrap();
     let request = branch_request(&repo, "other", BranchAction::Checkout);
-    assert!(request.conflicts_with_run(
-        &repo.path.join("alias/.."),
-        &repo.path,
-        Some("refs/heads/main")
-    ));
+    assert!(
+        request
+            .run_conflict(
+                &repo.path.join("alias/.."),
+                &repo.path,
+                Some("refs/heads/main")
+            )
+            .is_some()
+    );
     repo.run(&["switch", "--detach"]);
     assert_eq!(worktree_branch(&repo.path), None);
 }

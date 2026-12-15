@@ -371,25 +371,57 @@ fn branch_update_runs_alongside_a_conversation_on_another_branch(cx: &mut TestAp
             assert!(app.start_branch_operation(repo.0.clone(), request("other"), cx));
         })
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let done = cx.update(|window, cx| {
-            app.update(cx, |app, cx| {
-                app.poll_git_actions(window, cx);
-                app.git.operation.is_none()
-            })
-        });
-        if done {
-            break;
+    let wait_for_operation = |cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.poll_git_actions(window, cx);
+                    app.git.operation.is_none()
+                })
+            });
+            if done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "branch update did not finish");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(Instant::now() < deadline, "branch update did not finish");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    };
+    wait_for_operation(cx);
     assert_eq!(
         repo.git(&["rev-parse", "other"]),
         repo.git(&["rev-parse", "main"])
     );
     assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+    let refreshed = git::load_repository(&repo.0, &AtomicBool::new(false)).unwrap();
+    cx.update(|window, cx| {
+        app.update(cx, |_, cx| {
+            let checkout = git::BranchRequest {
+                expected: refreshed.context.clone(),
+                selected: refreshed
+                    .branch_info
+                    .iter()
+                    .find(|branch| branch.name == "other")
+                    .cloned(),
+                action: git::BranchAction::Checkout,
+            };
+            git_branches::open_form(
+                cx.entity(),
+                repo.0.clone(),
+                refreshed,
+                checkout,
+                git_branches::FormKind::Confirm(git::BranchAction::Checkout),
+                window,
+                cx,
+            );
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("branch-run-warning").is_some());
+    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+    click(cx, "branch-form-submit");
+    wait_for_operation(cx);
+    assert_eq!(repo.git(&["branch", "--show-current"]), "other");
     cx.update(|_, cx| {
         assert!(app.read(cx).session_control.runs.contains_key(&1));
     });

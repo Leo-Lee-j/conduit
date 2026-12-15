@@ -21,8 +21,8 @@ mod review;
 mod selected;
 mod stash;
 pub use branches::{
-    BranchAction, BranchContext, BranchInfo, BranchRequest, IntegrationState, repository_scope,
-    worktree_branch,
+    BranchAction, BranchContext, BranchInfo, BranchRequest, IntegrationState, RunConflict,
+    repository_scope, worktree_branch,
 };
 pub use compare::{
     Comparison, ComparisonKind, ComparisonRequest, load_comparison, load_comparison_diff,
@@ -51,7 +51,7 @@ use std::{
 /// Files listed in the panel; beyond this only a note is shown.
 pub const MAX_FILES: usize = 2_000;
 pub const MAX_BRANCHES: usize = 2_000;
-/// Bytes of the staged diff kept for commit-message generation.
+/// Bytes of the selected diff kept for commit-message generation.
 pub const MAX_DIFF_BYTES: usize = 200 * 1024;
 /// Hard cap on the bytes read from one Git command (the rest is drained).
 const MAX_COMMAND_BYTES: usize = 512 * 1024;
@@ -162,78 +162,103 @@ pub struct Snapshot {
     pub branch: String,
     pub tags: Vec<String>,
     pub files: Vec<ChangedFile>,
-    /// Staged patch used only for commit-message generation.
-    pub staged_diff: String,
     pub notes: Vec<String>,
     pub target: CommitTarget,
 }
 
-/// Filter the bounded generation patch using exact Git-quoted file headers.
-/// Include both sides of renames, including when rename detection is disabled.
-pub fn selected_staged_patch(snapshot: &Snapshot, selected: &[String]) -> String {
-    let mut headers = std::collections::HashSet::new();
-    for file in snapshot
-        .files
-        .iter()
-        .filter(|file| file.fully_staged() && selected.contains(&file.path))
-    {
-        let original = file.original.as_deref().unwrap_or(&file.path);
-        for quote_unicode in [false, true] {
-            for (from, to) in [
-                (original, file.path.as_str()),
-                (original, original),
-                (&file.path, &file.path),
-            ] {
-                headers.insert(format!(
-                    "diff --git {} {}",
-                    quote_diff_path(&format!("a/{from}"), quote_unicode),
-                    quote_diff_path(&format!("b/{to}"), quote_unicode)
-                ));
-            }
+/// Match the commit panel's whole-file selection without staging anything.
+/// Read on demand so a busy workspace can keep editing after the last refresh.
+pub fn generation_patch(
+    workspace: &Path,
+    target: &CommitTarget,
+    files: &[ChangedFile],
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let git = resolve_git()
+        .ok_or_else(|| anyhow!(conduit::i18n::text("git.git_exe_not_found_install_git_or")))?;
+    let root = worktree_root(workspace);
+    let check_target = || -> Result<()> {
+        if commit_target(&git, &root, cancel)? != *target {
+            bail!(conduit::i18n::text(
+                "git.branch_or_staging_area_changed_while_reading"
+            ));
         }
-    }
-    let mut include = false;
+        Ok(())
+    };
+    check_target()?;
     let mut patch = String::new();
-    for line in snapshot.staged_diff.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            include = headers.contains(line.trim_end_matches(['\r', '\n']));
-        }
-        if include {
-            patch.push_str(line);
-        }
-    }
-    patch
-}
-
-fn quote_diff_path(path: &str, quote_unicode: bool) -> String {
-    if !path
-        .bytes()
-        .any(|b| b < 32 || b == 127 || b == b'"' || b == b'\\' || (quote_unicode && b >= 128))
-    {
-        return path.into();
-    }
-    let mut out = String::from("\"");
-    for ch in path.chars() {
-        match ch {
-            '\x07' => out.push_str("\\a"),
-            '\x08' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\x0b' => out.push_str("\\v"),
-            '\x0c' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            ch if ch.is_ascii_control() || (quote_unicode && !ch.is_ascii()) => {
-                for b in ch.encode_utf8(&mut [0; 4]).bytes() {
-                    out.push_str(&format!("\\{b:03o}"));
+    if let Some(head) = target.head.as_deref() {
+        // Bound the Windows command line and keep both sides of renames together.
+        for batch in files.chunks(64) {
+            let mut args = vec![
+                "--no-optional-locks",
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                head,
+                "--",
+            ];
+            let base = args.len();
+            for file in batch.iter().filter(|file| !file.untracked()) {
+                args.push(&file.path);
+                if (file.index == 'R' || file.worktree == 'R')
+                    && let Some(original) = &file.original
+                {
+                    args.push(original);
                 }
             }
-            ch => out.push(ch),
+            if args.len() == base {
+                continue;
+            }
+            let output = run_git_bounded(
+                &git,
+                &root,
+                &args,
+                cancel,
+                MAX_DIFF_BYTES + 1,
+                COMMAND_TIMEOUT,
+                true,
+            )?;
+            patch.push_str(&output.text);
+            if patch.len() > MAX_DIFF_BYTES {
+                break;
+            }
         }
     }
-    out.push('"');
-    out
+    // Git diff omits untracked files. Only open explicitly checked regular files.
+    for file in files
+        .iter()
+        .filter(|file| file.untracked() || target.head.is_none())
+    {
+        if cancel.load(Ordering::Acquire) {
+            bail!(conduit::i18n::text("git.git_read_cancelled"));
+        }
+        if patch.len() > MAX_DIFF_BYTES {
+            break;
+        }
+        if file.worktree == 'D' {
+            continue;
+        }
+        let path = conflicts::checked_path(&root, &file.path)?;
+        if !path.is_file() {
+            bail!(conduit::i18n::format(
+                "git.unable_to_read_file",
+                &[("path", file.path.clone())]
+            ));
+        }
+        let content = read_file_content(&root, &file.path)?;
+        patch.push_str(&added_file_patch(&file.path, content.text.as_deref()));
+    }
+    check_target()?;
+    if patch.is_empty() {
+        bail!(conduit::i18n::text("git.generation_no_changes"));
+    }
+    Ok(truncate_diff(patch))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -792,25 +817,6 @@ fn load_with_tags(
         ));
     }
 
-    let staged_diff = run_git(
-        &git,
-        workspace,
-        &[
-            "--no-optional-locks",
-            "--no-pager",
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--cached",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-        ],
-        cancel,
-    )?;
-    let staged_diff = truncate_diff(staged_diff, &mut notes);
     if files.iter().any(|file| file.untracked()) {
         notes.push(
             conduit::i18n::text_static("git.untracked_files_are_shown_as_added_files").into(),
@@ -829,7 +835,6 @@ fn load_with_tags(
         branch,
         tags,
         files,
-        staged_diff,
         notes,
         target,
     })
@@ -2131,22 +2136,12 @@ pub fn parse_status(bytes: &[u8]) -> Vec<ChangedFile> {
     files
 }
 
-fn truncate_diff(diff: String, notes: &mut Vec<String>) -> String {
-    if diff.len() <= MAX_DIFF_BYTES {
-        return diff;
+fn truncate_diff(mut diff: String) -> String {
+    if diff.len() > MAX_DIFF_BYTES {
+        diff.truncate(diff.floor_char_boundary(MAX_DIFF_BYTES));
+        diff.push_str(conduit::i18n::text_static("git.truncated"));
     }
-    // Keep the prefix on a UTF-8 boundary so prompts never cut a glyph.
-    let mut end = MAX_DIFF_BYTES;
-    while end > 0 && !diff.is_char_boundary(end) {
-        end -= 1;
-    }
-    notes.push(conduit::i18n::format(
-        "git.staged_diff_truncated_to_the_first_kib",
-        &[("arg0", format!("{}", MAX_DIFF_BYTES / 1024))],
-    ));
-    let mut truncated = diff[..end].to_string();
-    truncated.push_str(conduit::i18n::text_static("git.truncated"));
-    truncated
+    diff
 }
 
 fn read_available(
@@ -2644,16 +2639,95 @@ mod tests {
         for quote in ["true", "false"] {
             repo.run(&["config", "core.quotePath", quote]);
             let snapshot = load(&repo.path, &AtomicBool::new(false)).unwrap();
-            let patch =
-                selected_staged_patch(&snapshot, &["file[1].txt".into(), "中文 空格.txt".into()]);
+            let selected: Vec<_> = snapshot
+                .files
+                .into_iter()
+                .filter(|f| f.path != "file1.txt")
+                .collect();
+            let patch = generation_patch(
+                &repo.path,
+                &snapshot.target,
+                &selected,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
             assert!(patch.contains("+file[1].txt content"), "{patch}");
             assert!(patch.contains("+中文 空格.txt content"), "{patch}");
             assert!(!patch.contains("+file1.txt content"), "{patch}");
-            assert!(selected_staged_patch(&snapshot, &[]).is_empty());
+            assert!(
+                generation_patch(&repo.path, &snapshot.target, &[], &AtomicBool::new(false))
+                    .is_err()
+            );
         }
         fs::write(repo.path.join("file[1].txt"), "edited after staging\n").unwrap();
         let snapshot = load(&repo.path, &AtomicBool::new(false)).unwrap();
-        assert!(selected_staged_patch(&snapshot, &["file[1].txt".into()]).is_empty());
+        let patch = generation_patch(
+            &repo.path,
+            &snapshot.target,
+            &snapshot.files,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(patch.contains("+edited after staging"));
+    }
+
+    #[test]
+    fn generation_patch_reads_checked_worktree_changes_without_touching_index() {
+        let Some(repo) = TestRepository::new() else {
+            return;
+        };
+        for name in ["file[1].txt", "file1.txt", "tracked.txt", "staged.txt"] {
+            fs::write(repo.path.join(name), "before\n").unwrap();
+        }
+        repo.run(&["add", "."]);
+        repo.run(&["commit", "-qm", "base"]);
+        fs::write(repo.path.join("file[1].txt"), "partial\n").unwrap();
+        fs::write(repo.path.join("file1.txt"), "unchecked\n").unwrap();
+        fs::write(repo.path.join("staged.txt"), "staged edit\n").unwrap();
+        repo.run(&["add", "."]);
+        fs::write(repo.path.join("file[1].txt"), "latest edit\n").unwrap();
+        fs::write(repo.path.join("tracked.txt"), "unstaged edit\n").unwrap();
+        fs::write(repo.path.join("new.txt"), "new file\n").unwrap();
+        fs::write(repo.path.join("secret.txt"), "unchecked\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = load(&repo.path, &cancel).unwrap();
+        let selected: Vec<_> = snapshot
+            .files
+            .into_iter()
+            .filter(|f| !matches!(f.path.as_str(), "file1.txt" | "secret.txt"))
+            .collect();
+        let index = fs::read(repo.path.join(".git/index")).unwrap();
+        let patch = generation_patch(
+            &repo.path.join("empty-hooks"),
+            &snapshot.target,
+            &selected,
+            &cancel,
+        )
+        .unwrap();
+        for expected in [
+            "+latest edit",
+            "+unstaged edit",
+            "+staged edit",
+            "+new file",
+        ] {
+            assert!(patch.contains(expected), "{patch}");
+        }
+        assert!(
+            !patch.contains("unchecked") && !patch.contains("partial"),
+            "{patch}"
+        );
+        assert_eq!(fs::read(repo.path.join(".git/index")).unwrap(), index);
+        assert!(
+            generation_patch(
+                &repo.path,
+                &snapshot.target,
+                &selected,
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
+        repo.run(&["add", "new.txt"]);
+        assert!(generation_patch(&repo.path, &snapshot.target, &selected, &cancel).is_err());
     }
 
     struct TestRepository {
@@ -4151,16 +4225,12 @@ mod tests {
     #[test]
     fn diff_truncation_keeps_utf8_and_notes_the_cut() {
         let _locale = crate::test_support::chinese();
-        let mut notes = vec![];
         let diff = "汉".repeat(MAX_DIFF_BYTES);
-        let truncated = truncate_diff(diff, &mut notes);
+        let truncated = truncate_diff(diff);
         assert!(truncated.len() < MAX_DIFF_BYTES + 64);
         assert!(truncated.ends_with("…（已截断）\n"));
-        assert!(notes.iter().any(|note| note.contains("截断")));
         let small = "tiny".to_string();
-        let mut notes = vec![];
-        assert_eq!(truncate_diff(small.clone(), &mut notes), small);
-        assert!(notes.is_empty());
+        assert_eq!(truncate_diff(small.clone()), small);
     }
 
     #[test]
@@ -4170,7 +4240,6 @@ mod tests {
             branch: "main".into(),
             tags: vec![],
             files: parse_status(b"M  staged\0 M worktree\0MM both\0?? new\0"),
-            staged_diff: String::new(),
             notes: vec![],
             target: CommitTarget::default(),
         };
@@ -4278,7 +4347,6 @@ mod tests {
                 .iter()
                 .any(|file| file.path == "new.txt" && file.untracked())
         );
-        assert!(snapshot.staged_diff.is_empty());
         // Loading the panel must not touch the repository (no index lock, no
         // staging, no commits).
         assert_eq!(read_repository_bytes(&directory), before);
