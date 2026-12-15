@@ -482,9 +482,9 @@ impl SidebarState {
         Some((row.clone(), offset))
     }
 
-    pub(super) fn reveal_workspace(&mut self, path: &Path) {
+    pub(in crate::app) fn reveal_workspace(&mut self, path: &Path) {
         if let Some(&index) = self.workspace_headers.iter().find(
-            |&&index| matches!(&self.rows[index], Row::Workspace { path: p, .. } if p == path),
+            |&&index| matches!(&self.rows[index], Row::Workspace { path: p, .. } | Row::RemoteWorkspace { path: p, .. } if p == path),
         ) {
             self.keyboard_row = Some(self.rows[index].clone());
             // Direct offset also works before the virtual list has laid out its new rows.
@@ -507,7 +507,13 @@ impl SidebarState {
 
     pub(super) fn reveal_keyboard_row(&self, index: usize) {
         // Child focus must remain below its sticky parent, including the More row.
-        let inset = if matches!(self.rows[index], Row::Session { .. } | Row::More { .. }) {
+        let inset = if matches!(
+            self.rows[index],
+            Row::Session { .. }
+                | Row::More { .. }
+                | Row::RemoteSession { .. }
+                | Row::RemoteMore { .. }
+        ) {
             ROW_HEIGHT
         } else {
             0.

@@ -183,6 +183,12 @@ struct Pending {
 }
 
 impl RemoteReader {
+    pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut App) {
+        if !self.detached {
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    }
+
     #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn set_test_draft(
         &mut self,

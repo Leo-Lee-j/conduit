@@ -47,6 +47,7 @@ fn full_transcript_hosts_render_with_desktop_chat_rows(cx: &mut gpui_kit::TestAp
                 },
                 protected_token: "fixture".into(),
             });
+            app.input.read(cx).focus_handle(cx).focus(window, cx);
             app.open_remote_session(&target, window, cx);
             app.remote.desktop.readers[&target].clone()
         });
@@ -113,7 +114,7 @@ fn full_transcript_hosts_render_with_desktop_chat_rows(cx: &mut gpui_kit::TestAp
                 input.set_value("remote draft", window, cx);
                 input.set_selected_range(12..12, cx);
             });
-            reader.input.read(cx).focus_handle(cx).focus(window, cx);
+            assert!(reader.input.read(cx).focus_handle(cx).is_focused(window));
             cx.notify();
         });
     });

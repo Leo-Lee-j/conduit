@@ -26,6 +26,10 @@ impl ConduitApp {
                                     let index = app.sidebar.workspace_index(path)?;
                                     app.sidebar_workspace(index, *count, *last, cx)
                                 }
+                                #[cfg(feature = "remote")]
+                                cache::Row::RemoteWorkspace { .. } => {
+                                    app.render_remote_sidebar_row(&row, true, ROW_HEIGHT, cx)
+                                }
                                 _ => return None,
                             };
                             Some((

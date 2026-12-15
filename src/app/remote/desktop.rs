@@ -648,20 +648,27 @@ impl ConduitApp {
 
     pub(in crate::app) fn toggle_remote_sessions(&mut self, key: &Path, cx: &mut Context<Self>) {
         let expanded = &mut self.remote.desktop.expanded_sessions;
-        if !expanded.remove(key) {
+        let compact = expanded.remove(key);
+        if !compact {
             expanded.insert(key.to_owned());
         }
         self.refresh_sidebar();
+        if compact {
+            self.sidebar.reveal_workspace(key);
+        }
         self.notify_remote_desktop(cx);
     }
 
     pub(in crate::app) fn toggle_remote_workspace(&mut self, key: &Path, cx: &mut Context<Self>) {
-        let key = key.to_string_lossy().into_owned();
         let collapsed = &mut self.remote.desktop.collapsed;
-        if !collapsed.remove(&key) {
-            collapsed.insert(key);
+        let closing = !collapsed.remove(key.to_string_lossy().as_ref());
+        if closing {
+            collapsed.insert(key.to_string_lossy().into_owned());
         }
         self.refresh_sidebar();
+        if closing {
+            self.sidebar.reveal_workspace(key);
+        }
         self.notify_remote_desktop(cx);
     }
 
@@ -732,6 +739,17 @@ impl ConduitApp {
     fn remote_document_reader(&self, id: u64) -> Option<&Entity<reader::RemoteReader>> {
         let target = self.remote.desktop.documents.get(&id)?;
         self.remote.desktop.readers.get(target)
+    }
+
+    pub(in crate::app) fn focus_remote_document(
+        &self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reader) = self.remote_document_reader(id) {
+            reader.update(cx, |reader, cx| reader.focus_composer(window, cx));
+        }
     }
 
     /// Shows one remote tab and pauses every other reader's polling.
@@ -869,6 +887,64 @@ mod tests {
         if cx.debug_bounds("workspace-item-1").is_some() {
             assert!(remote > top(cx, "workspace-item-1"));
         }
+    }
+
+    #[gpui_kit::test]
+    fn long_remote_list_keeps_host_visible_and_returns_to_header_on_collapse(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = crate::app::queue::tests::fixture(cx, "remote-sticky");
+        cx.simulate_resize(size(px(1200.), px(720.)));
+        cx.update(|_,cx|app.update(cx,|app,cx| {
+            app.startup=None;
+            app.remote.desktop.loaded=true;
+            app.store.ui.sessions_per_workspace=2;
+            let profile = HostProfile {id:HostId("sticky".into()),name:"Remote".into(),origin:"http://127.0.0.1:1".into(),transport:Transport::Manual,credential_id:"fixture".into()};
+            app.remote.hosts.add(profile.clone());
+            let state=app.remote.hosts.hosts.get_mut(&profile.id).unwrap();
+            state.snapshot.workspaces=vec![json!({"id":"w1","name":"Remote workspace"})];
+            state.snapshot.sessions.insert("w1".into(),(1..=60).map(|id|json!({"id":id.to_string(),"title":format!("Task {id}"),"state":"idle"})).collect());
+            app.notify_remote_desktop(cx);
+        }));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(cx);
+        let point = cx
+            .debug_bounds("remote-workspace-more-sticky-w1")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.debug_bounds("remote-session-row-sticky-3").is_some());
+        cx.simulate_keystrokes("up");
+        draw(cx);
+        let header = cx
+            .debug_bounds("sticky-workspace-row")
+            .expect("sticky remote header");
+        assert!(
+            header.contains(
+                &cx.debug_bounds("remote-host-badge-sticky-w1")
+                    .unwrap()
+                    .center()
+            )
+        );
+        assert!(
+            cx.debug_bounds("remote-session-row-sticky-60")
+                .unwrap()
+                .top()
+                >= header.bottom()
+        );
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert!(cx.debug_bounds("remote-workspace-row-sticky-w1").is_some());
+        assert!(cx.debug_bounds("remote-session-row-sticky-3").is_none());
+        cx.update(|_, cx| assert_eq!(app.read(cx).selected_session, Some(1)));
     }
 
     #[gpui_kit::test]

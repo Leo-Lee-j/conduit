@@ -474,9 +474,7 @@ impl RemoteReader {
                 }
             }))
             .on_click(cx.listener(|reader, _, window, cx| {
-                if !reader.detached {
-                    reader.input.read(cx).focus_handle(cx).focus(window, cx);
-                }
+                reader.focus_composer(window, cx);
             }))
             .child(
                 div()

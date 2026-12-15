@@ -536,6 +536,11 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn focus_main_content(&self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "remote")]
+        if let Some(id) = self.active_remote {
+            self.focus_remote_document(id, window, cx);
+            return;
+        }
         if let Some(id) = self.active_file
             && let Some(document) = self.files.documents.get(&id)
         {

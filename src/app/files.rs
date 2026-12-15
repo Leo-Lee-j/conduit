@@ -564,6 +564,7 @@ impl ConduitApp {
                 self.active_diff = None;
                 self.active_remote = Some(id);
                 self.activate_remote_document(Some(id), cx);
+                self.focus_main_content(window, cx);
                 cx.notify();
             }
             DocumentTab::PullRequest(id) => {
