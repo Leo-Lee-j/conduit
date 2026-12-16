@@ -41,8 +41,12 @@ struct ProxyEditor {
 }
 
 impl ProxyEditor {
-    fn new(app: Entity<ConduitApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = app.read(cx).store.network.proxy.clone();
+    fn new(
+        app: Entity<ConduitApp>,
+        settings: ProxySettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut input = |value: &str, placeholder: &str, masked: bool, cx: &mut Context<Self>| {
             let value = value.to_owned();
             let placeholder = text(placeholder);
@@ -346,7 +350,11 @@ impl ConduitApp {
             return;
         }
         let app = cx.entity();
-        let editor = cx.new(|cx| ProxyEditor::new(app, window, cx));
+        // Clone settings while this app update is active. The editor constructor
+        // must not read the same entity again: this method is called from a
+        // `view.update` callback and a nested entity read would panic at runtime.
+        let settings = self.store.network.proxy.clone();
+        let editor = cx.new(|cx| ProxyEditor::new(app, settings, window, cx));
         window.open_dialog(cx, move |dialog, window, _| {
             let editor = editor.clone();
             dialog
