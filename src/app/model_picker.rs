@@ -5,7 +5,17 @@ use super::settings::settings_choice;
 use super::*;
 use gpui_kit::component::tag::Tag;
 
-pub(super) fn permission_icon(warning: bool, scale: f32, offset: f32, opacity: f32) -> AnyElement {
+pub(super) fn permission_icon(
+    permission: PermissionLevel,
+    scale: f32,
+    offset: f32,
+    opacity: f32,
+) -> AnyElement {
+    let (icon, color) = match permission {
+        PermissionLevel::ReadOnly => (FullIconName::Eye, palette().muted),
+        PermissionLevel::WorkspaceWrite => (FullIconName::SquarePen, palette().muted),
+        PermissionLevel::FullAccess => (FullIconName::Shield, palette().warning_text),
+    };
     div()
         .absolute()
         .size_full()
@@ -15,19 +25,7 @@ pub(super) fn permission_icon(warning: bool, scale: f32, offset: f32, opacity: f
         .items_center()
         .justify_center()
         .opacity(opacity)
-        .child(
-            Icon::new(if warning {
-                FullIconName::TriangleAlert
-            } else {
-                FullIconName::Shield
-            })
-            .size(px(14. * scale))
-            .text_color(rgb(if warning {
-                palette().warning_text
-            } else {
-                palette().faint
-            })),
-        )
+        .child(Icon::new(icon).size(px(14. * scale)).text_color(rgb(color)))
         .into_any_element()
 }
 
@@ -904,10 +902,13 @@ impl ConduitApp {
         let run = self
             .send_target(true)
             .and_then(|id| self.session_control.runs.get(&id));
-        let warning = permission == PermissionLevel::FullAccess
-            || run.is_some_and(|run| {
-                run.launch_permission == PermissionLevel::FullAccess || run.full_access_requested
-            });
+        let icon_permission = if run.is_some_and(|run| {
+            run.launch_permission == PermissionLevel::FullAccess || run.full_access_requested
+        }) {
+            PermissionLevel::FullAccess
+        } else {
+            permission
+        };
         let label = if run.is_some() {
             conduit::i18n::format(
                 "model_picker.next_permission",
@@ -925,13 +926,16 @@ impl ConduitApp {
             .searchable(false)
             .menu_width(px(320.))
             .disabled(!self.writable || self.closing)
+            .when(self.writable && !self.closing, |picker| {
+                picker.cursor_pointer()
+            })
             .render_trigger(move |window, cx| {
                 let glyph = window.use_keyed_state("permission-glyph", cx, |_, _| {
                     glyph_swap::GlyphSwap::default()
                 });
                 glyph
                     .read(cx)
-                    .render("permission-icon", warning, 14., cx, permission_icon)
+                    .render("permission-icon", icon_permission, 14., cx, permission_icon)
             })
             .choices(move |mut list, _, _| {
                 for option in [
@@ -979,7 +983,7 @@ impl ConduitApp {
         let (icon, color) = match option {
             PermissionLevel::ReadOnly => (FullIconName::Eye, palette().muted),
             PermissionLevel::WorkspaceWrite => (FullIconName::SquarePen, palette().muted),
-            PermissionLevel::FullAccess => (FullIconName::TriangleAlert, palette().warning_text),
+            PermissionLevel::FullAccess => (FullIconName::Shield, palette().warning_text),
         };
         h_flex()
             .w_full()

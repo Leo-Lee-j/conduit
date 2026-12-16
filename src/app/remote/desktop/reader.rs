@@ -159,7 +159,7 @@ pub(super) struct RemoteReader {
     realtime: realtime::Realtime,
     input: Entity<TextareaState>,
     action_glyph: crate::app::glyph_swap::GlyphSwap<bool>,
-    permission_glyph: crate::app::glyph_swap::GlyphSwap<bool>,
+    permission_glyph: crate::app::glyph_swap::GlyphSwap<crate::domain::PermissionLevel>,
     draft_revision: u64,
     clear_draft: Option<(String, u64)>,
     pending: Option<Pending>,

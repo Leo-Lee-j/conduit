@@ -97,7 +97,6 @@ impl RemoteReader {
 
     pub(super) fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.permissions.as_ref()?;
-        let warning = state.permission == PermissionLevel::FullAccess;
         let label = state.permission.label();
         let view = cx.entity();
         let trigger = Button::new("remote-permission-edit")
@@ -114,10 +113,13 @@ impl RemoteReader {
             }))
             .selected(self.permission_edit.is_some())
             .disabled(!self.can_change_permission())
+            .when(self.can_change_permission(), |button| {
+                button.cursor_pointer()
+            })
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.permission_glyph.render(
                 "remote-permission-glyph",
-                warning,
+                state.permission,
                 14.,
                 cx,
                 crate::app::model_picker::permission_icon,
