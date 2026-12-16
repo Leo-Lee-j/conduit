@@ -7,6 +7,7 @@ impl ConduitApp {
         let mut hash = std::hash::DefaultHasher::new();
         serde_json::to_string(&(
             session.permission,
+            self.store.media.policy(session.id).read_only,
             session.provider,
             session.archived,
             self.store.design.conversation_owner(session.id).is_some(),
@@ -53,7 +54,7 @@ impl ConduitApp {
         let session = self.remote_target(id)?;
         let confined = self.store.design.conversation_owner(id).is_some();
         let choices = if confined {
-            vec![PermissionLevel::WorkspaceWrite]
+            vec![self.store.media.policy(id).permission()]
         } else {
             vec![
                 PermissionLevel::ReadOnly,
@@ -77,7 +78,7 @@ impl ConduitApp {
         Ok(
             json!({"session_id":id.to_string(), "version":self.remote_permission_version(host, session),
             "engine":engine_id(session.provider),
-            "permission":if confined { PermissionLevel::WorkspaceWrite } else { session.permission },
+            "permission":if confined { choices[0] } else { session.permission },
             "choices":choices, "descriptions":descriptions, "confined":confined,
             "can_change":self.remote_writable() && !confined && !session.archived && self.remote_permission_idle(id)}),
         )
@@ -100,7 +101,7 @@ impl ConduitApp {
             return Err(Fault::new(
                 422,
                 "permission_confined",
-                "Design conversations use a fixed workspace permission.",
+                "Design permissions can only be changed on the host.",
             ));
         }
         if session.archived || !self.remote_permission_idle(id) {

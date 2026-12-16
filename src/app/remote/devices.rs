@@ -276,13 +276,6 @@ impl ConduitApp {
             .gap_2()
             .min_w_0()
             .child(count_text(devices.len()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(palette().muted))
-                    .whitespace_normal()
-                    .child(self.remote_settings_text("devices_hint")),
-            )
             .when(devices.is_empty(), |panel| {
                 panel.child(
                     div()
@@ -447,6 +440,13 @@ impl ConduitApp {
                             v_flex().min_w_0().child(row)
                         }
                     })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette().muted))
+                    .whitespace_normal()
+                    .child(self.remote_settings_text("devices_hint")),
             )
     }
 }

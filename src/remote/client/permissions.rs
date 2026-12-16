@@ -25,7 +25,9 @@ impl Permissions {
     pub(crate) fn parse(value: Value, session: &str) -> Result<Self, Error> {
         let state: Self = serde_json::from_value(value).map_err(|_| Error::InvalidResponse)?;
         validate_id(&state.session_id)?;
-        let expected = if state.confined {
+        let expected = if state.confined && state.permission == PermissionLevel::ReadOnly {
+            vec![PermissionLevel::ReadOnly]
+        } else if state.confined {
             vec![PermissionLevel::WorkspaceWrite]
         } else {
             vec![

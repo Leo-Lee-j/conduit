@@ -247,6 +247,8 @@ impl ModelProvider {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct RuntimeRoute {
+    #[serde(skip)]
+    pub design_server: Option<Value>,
     pub config: serde_json::Map<String, Value>,
     pub default_model: Option<String>,
     pub acp_variant: Option<String>,

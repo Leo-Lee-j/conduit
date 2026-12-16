@@ -719,13 +719,6 @@ impl ConduitApp {
                     .pb_3()
                     .gap_2()
                     .child(toolbar)
-                    .child(settings_description(conduit::i18n::text_static(if mcp {
-                        "settings.extensions.connection_session_hint"
-                    } else if self.extensions_ui.workspace.is_some() {
-                        "settings.extensions.workspace_scope_hint"
-                    } else {
-                        "settings.extensions.global_scope_hint"
-                    })))
                     .when(
                         matches!(
                             self.extensions_ui.engine,
@@ -751,35 +744,8 @@ impl ConduitApp {
                     .child(
                         v_flex()
                             .size_full()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(settings_group_border())
-                            .overflow_hidden()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .flex_shrink_0()
-                                    .px_3()
-                                    .py_2()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .justify_between()
-                                    .bg(chrome_background(palette().surface))
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().muted))
-                                    .child(if mcp {
-                                        conduit::i18n::text_static(
-                                            "settings.extensions.service_connection_address",
-                                        )
-                                        .to_owned()
-                                    } else {
-                                        conduit::i18n::text_static(
-                                            "settings.extensions.skill_description",
-                                        )
-                                        .to_owned()
-                                    })
-                                    .child(div().child(info)),
-                            )
+                            .gap_2()
+                            .child(settings_section_heading(info, None))
                             .child(
                                 div()
                                     .id("extensions-list")
@@ -787,6 +753,11 @@ impl ConduitApp {
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(settings_divider())
+                                    .bg(rgb(palette().surface))
+                                    .overflow_hidden()
                                     .child(rows)
                                     .vertical_scrollbar(&list_state),
                             ),
@@ -992,12 +963,6 @@ fn render_extension_row(
                         .w_full()
                         .gap_2()
                         .items_start()
-                        .child(
-                            div().w(px(20.)).h(px(32.)).flex_shrink_0()
-                                .flex().items_center().justify_center()
-                                .child(Icon::new(if mcp { FullIconName::Server } else { FullIconName::Blocks })
-                                    .small().text_color(rgb(palette().muted))),
-                        )
                         .child(
                             v_flex().flex_1().min_w_0().gap_1()
                                 .child(

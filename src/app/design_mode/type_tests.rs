@@ -32,6 +32,34 @@ fn press_space(cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn design_permission_button_opens_and_narrows_only_this_conversation(cx: &mut TestAppContext) {
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "design-media-permission");
+    let id = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.create_design(&root, "Prototype".into(), "Goal".into(), vec![], window, cx)
+                .unwrap();
+            app.persistence.flush();
+            app.poll_design(window, cx);
+            app.selected_session.unwrap()
+        })
+    });
+    click(cx, "permission-picker-trigger");
+    click(cx, "media.write");
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            assert!(app.store.media.policy(id).read_only);
+            assert!(!app.store.media.policy(id + 1).read_only);
+            let prompt =
+                app.design_turn_prompt(id, &root, &RequestIntent::Message, "Review".into());
+            assert!(prompt.contains("Review only"));
+            assert!(!prompt.contains("full working access"));
+            app.persistence.flush();
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn game_asset_dialog_capture_and_coding_handoff_keep_the_typed_baseline(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "design-game-assets");

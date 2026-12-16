@@ -293,7 +293,7 @@ fn require_scanned_entry(files: &[SnapshotFile], entry: &Path) -> DesignResult<(
         })
 }
 
-fn source_files(root: &Path, limits: CaptureLimits) -> DesignResult<Vec<SnapshotFile>> {
+pub(super) fn source_files(root: &Path, limits: CaptureLimits) -> DesignResult<Vec<SnapshotFile>> {
     let source = directory(root, false)?;
     Ok(scan(&source.path, limits, true, None)?.files)
 }
@@ -640,7 +640,7 @@ impl Drop for Stage {
 }
 
 #[cfg(windows)]
-fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
+pub(super) fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let old: Vec<u16> = stage.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -661,7 +661,7 @@ fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
+pub(super) fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     unsafe extern "C" {
         fn renameat2(
@@ -685,7 +685,7 @@ fn publish(stage: &Path, destination: &Path) -> DesignResult<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn publish(_stage: &Path, _destination: &Path) -> DesignResult<()> {
+pub(super) fn publish(_stage: &Path, _destination: &Path) -> DesignResult<()> {
     Err("Atomic non-replacing design publication is not supported on this platform yet.".into())
 }
 

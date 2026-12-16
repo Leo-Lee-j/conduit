@@ -16,22 +16,26 @@ pub(super) fn resource_row() -> Div {
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .px_3()
-        .py_2()
+        .min_h(ui_text_size(56.))
+        .justify_center()
+        .px_4()
+        .py_3()
         .gap_1()
         .border_b_1()
-        .border_color(settings_group_border())
+        .border_color(settings_divider())
         .text_size(ui_text_size(14.))
 }
 
+/// The same surface as [`settings_list`]; rows draw their own separators.
 pub(super) fn resource_list() -> Div {
     v_flex()
         .w_full()
         .min_w_0()
         .flex_shrink_0()
         .border_1()
-        .border_color(settings_group_border())
-        .rounded(px(8.))
+        .border_color(settings_divider())
+        .rounded(px(6.))
+        .bg(rgb(palette().surface))
         .overflow_hidden()
 }
 

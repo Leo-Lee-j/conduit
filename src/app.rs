@@ -952,8 +952,6 @@ impl ConduitApp {
                 review_experience_edit: None,
                 review_experience_error: None,
                 naming_expanded: false,
-                navigation_expanded: Default::default(),
-                navigation_glyphs: std::array::from_fn(|_| Default::default()),
                 git_expanded: false,
                 prompt_expanded: false,
             },

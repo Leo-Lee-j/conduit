@@ -210,6 +210,11 @@ impl ConduitApp {
                 .collect::<Vec<_>>();
             crate::file_ref::compose_prompt(text, &references)
         };
+        if self.store.media.policy(id).read_only {
+            return format!(
+                "Conduit design context (read only):\n{context}\n\nReview only. Do not modify files or generate media.\n\n{prompt}"
+            );
+        }
         format!(
             "Conduit design context for this turn (current selection supersedes older working-copy locations):\n{context}\n\n\
              This session runs in the application-managed execution_directory, where you have full working access. Save all generated files there. \

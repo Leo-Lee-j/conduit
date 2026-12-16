@@ -43,15 +43,6 @@ impl AppearanceGroup {
             Self::Background => 2,
         }
     }
-
-    fn scope(self) -> &'static str {
-        conduit::i18n::text_static(match self {
-            Self::Interface => "settings.appearance.interface_group_scope",
-            Self::Chat => "settings.appearance.chat_typography_scope",
-            Self::Code => "settings.appearance.code_typography_scope",
-            _ => "settings.appearance.application_scope",
-        })
-    }
 }
 
 struct Property {
@@ -117,7 +108,7 @@ impl RenderOnce for PropertyList {
                 .iter()
                 .any(|p| p.group == *group && p.exact_match(&query))
         });
-        let mut list = v_flex().w_full().min_w_0().gap_6();
+        let mut list = v_flex().w_full().min_w_0().gap_8();
         for group in groups {
             let mut fields: Vec<_> = self
                 .properties
@@ -141,70 +132,41 @@ impl RenderOnce for PropertyList {
                 self.available_width - (56. + if side_by_side { 284. } else { 0. }) * scale;
             let changed = self.changed_groups[group as usize];
             let reset = self.view.clone();
-            let heading = v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .min_h(ui_text_size(32.))
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_size(ui_text_size(14.))
-                                .font_semibold()
-                                .child(group.label()),
-                        )
-                        .child(div().flex_1())
-                        .when(changed, |header| {
-                            header.child(
-                                Button::new(("appearance-reset-group", group as usize))
-                                    .debug_selector(move || {
-                                        format!("appearance-reset-group-{}", group as usize)
-                                    })
-                                    .settings_control()
-                                    .ghost()
-                                    .text_color(rgb(palette().muted))
-                                    .label(conduit::i18n::text_static(
-                                        "settings.appearance.reset_group",
-                                    ))
-                                    .accessibility_label(format!(
-                                        "{}: {}",
-                                        conduit::i18n::text_static(
-                                            "settings.appearance.reset_group"
-                                        ),
-                                        group.label()
-                                    ))
-                                    .disabled(disabled || !changed)
-                                    .on_click(move |_, window, cx| {
-                                        reset.update(cx, |app, cx| {
-                                            app.reset_appearance_group(group, window, cx);
-                                            if app.settings_ui.appearance_modified_only {
-                                                app.settings_ui
-                                                    .search
-                                                    .read(cx)
-                                                    .focus_handle(cx)
-                                                    .focus(window, cx);
-                                            } else {
-                                                // The reset action disappears once this group
-                                                // matches its defaults. Keep keyboard focus in
-                                                // the settings workspace after removing it.
-                                                app.settings_ui.focus.focus(window, cx);
-                                            }
-                                        })
-                                    }),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(ui_text_size(12.))
-                        .line_height(relative(1.5))
-                        .text_color(rgb(palette().muted))
-                        .child(group.scope()),
-                );
-            let mut controls = v_flex().w_full().min_w_0().gap_1();
+            let reset_action = changed.then(|| {
+                Button::new(("appearance-reset-group", group as usize))
+                    .debug_selector(move || format!("appearance-reset-group-{}", group as usize))
+                    .small()
+                    .ghost()
+                    .text_color(rgb(palette().muted))
+                    .label(conduit::i18n::text_static(
+                        "settings.appearance.reset_group",
+                    ))
+                    .accessibility_label(format!(
+                        "{}: {}",
+                        conduit::i18n::text_static("settings.appearance.reset_group"),
+                        group.label()
+                    ))
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        reset.update(cx, |app, cx| {
+                            app.reset_appearance_group(group, window, cx);
+                            if app.settings_ui.appearance_modified_only {
+                                app.settings_ui
+                                    .search
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                            } else {
+                                // The reset action disappears once this group
+                                // matches its defaults. Keep keyboard focus in
+                                // the settings workspace after removing it.
+                                app.settings_ui.focus.focus(window, cx);
+                            }
+                        })
+                    })
+                    .into_any_element()
+            });
+            let mut rows = Vec::with_capacity(fields.len());
             for property in fields {
                 let options = RenderOptions::new()
                     .with_item_ix(property_index(property.id))
@@ -215,40 +177,18 @@ impl RenderOnce for PropertyList {
                     } else {
                         Axis::Horizontal
                     });
-                controls = controls.child(
-                    h_flex()
+                rows.push(
+                    div()
                         .id(property.id)
                         .debug_selector(move || format!("appearance-property-{}", property.id))
                         .w_full()
                         .min_w_0()
                         .refine_style(&settings_row_style())
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(4.))
-                                .flex_shrink_0()
-                                .when(property.changed, |mark| {
-                                    mark.h(px(4.)).rounded_full().bg(rgb(palette().focus))
-                                }),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                property
-                                    .item
-                                    .clone()
-                                    .icon(match group {
-                                        AppearanceGroup::Theme => FullIconName::Palette,
-                                        AppearanceGroup::Interface => FullIconName::Settings,
-                                        AppearanceGroup::Chat => FullIconName::MessageSquare,
-                                        AppearanceGroup::Code => FullIconName::SquareTerminal,
-                                        AppearanceGroup::Background => FullIconName::Image,
-                                    })
-                                    .render_item(&options, window, cx),
-                            ),
-                        ),
+                        .child(property.item.clone().render_item(&options, window, cx))
+                        .into_any_element(),
                 );
             }
+            let controls = settings_list(rows);
             let fields = if let Some(preview) = preview {
                 if side_by_side {
                     h_flex()
@@ -271,14 +211,11 @@ impl RenderOnce for PropertyList {
             } else {
                 controls.into_any_element()
             };
-            list = list.child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .child(heading)
-                    .child(fields),
-            );
+            list = list.child(settings_block(
+                Some(group.label().into()),
+                reset_action,
+                fields,
+            ));
         }
         list
     }
@@ -355,7 +292,7 @@ impl ConduitApp {
             })
             .collect();
         let empty = properties.is_empty();
-        let mut list = settings_scroll_area("appearance-properties-scroll").gap_3();
+        let mut list = settings_page_body("appearance-properties-scroll");
         if empty {
             let clear = view.clone();
             list = list.child(
@@ -491,9 +428,9 @@ impl ConduitApp {
                         .min_w_0()
                         .gap_3()
                         .p_3()
-                        .rounded(px(8.))
+                        .rounded(px(6.))
                         .border_1()
-                        .border_color(rgb(palette().border))
+                        .border_color(settings_divider())
                         .bg(rgb(palette().surface))
                         .child(
                             div()

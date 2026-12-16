@@ -56,94 +56,73 @@ impl ConduitApp {
             .filter(|p| p.engine == engine)
             .enumerate()
             .collect();
-        let mut list = v_flex()
-            .id("service-list")
-            .test_support()
-            .debug_selector(|| "service-list".into())
-            .w_full()
-            .min_w_0()
-            .gap_1()
-            .child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .text_size(ui_text_size(12.))
-                    .font_medium()
-                    .text_color(rgb(palette().muted))
-                    .child(service_text("settings.services.browse_services")),
-            );
-        for (index, provider) in &providers {
-            let index = *index;
-            let channel = ModelChannel::Provider(provider.id.clone());
-            let active = selected == &channel;
-            let current = defaults.channel == channel;
+        let mut rows = vec![];
+        let row = |id: SharedString,
+                   selector: String,
+                   title: String,
+                   description: Option<String>,
+                   current: bool,
+                   channel: ModelChannel| {
             let open = view.clone();
-            list = list.child(
-                Button::new(SharedString::from(format!("service-row-{}", provider.id)))
-                    .debug_selector(move || format!("service-row-{index}"))
-                    .accessibility_label(provider.name.clone())
-                    .tooltip(provider.base_url.clone())
-                    .ghost()
-                    .selected(active)
-                    .w_full()
-                    .min_w_0()
-                    .h_auto()
-                    .min_h(ui_text_size(40.))
-                    .px_2()
-                    .py_2()
-                    .rounded_md()
-                    .when(active, |row| {
-                        row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
+            settings_list_row()
+                .id(id)
+                .debug_selector(move || selector.clone())
+                .cursor_pointer()
+                .hover(|row| row.bg(rgb(palette().surface_hover)))
+                .when(selected == &channel, |row| {
+                    row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
+                })
+                .child(settings_row_text(title, description.map(Into::into)))
+                .when(current, |row| {
+                    row.child(service_badge(service_text(
+                        "settings.services.current_default",
+                    )))
+                })
+                .child(
+                    Icon::new(FullIconName::ChevronRight)
+                        .small()
+                        .text_color(rgb(palette().muted)),
+                )
+                .on_click(move |_, window, cx| {
+                    open.update(cx, |app, cx| {
+                        app.open_service_details(
+                            engine,
+                            channel.clone(),
+                            DetailTab::Overview,
+                            window,
+                            cx,
+                        );
                     })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ui_text_size(14.))
-                                    .font_medium()
-                                    .child(provider.name.clone()),
-                            )
-                            .when(current, |row| {
-                                row.child(service_badge(service_text(
-                                    "settings.services.current_default",
-                                )))
-                            })
-                            .child(
-                                Icon::new(FullIconName::ChevronRight)
-                                    .small()
-                                    .text_color(rgb(palette().muted)),
-                            ),
-                    )
-                    .on_click(move |_, window, cx| {
-                        open.update(cx, |app, cx| {
-                            app.open_service_details(
-                                engine,
-                                channel.clone(),
-                                DetailTab::Overview,
-                                window,
-                                cx,
-                            );
-                        })
-                    }),
-            );
+                })
+                .into_any_element()
+        };
+        for (index, provider) in &providers {
+            let channel = ModelChannel::Provider(provider.id.clone());
+            rows.push(row(
+                SharedString::from(format!("service-row-{}", provider.id)),
+                format!("service-row-{index}"),
+                provider.name.clone(),
+                Some(provider.base_url.clone()).filter(|url| !url.is_empty()),
+                defaults.channel == channel,
+                channel,
+            ));
         }
+        rows.push(row(
+            "service-native-row".into(),
+            "service-native-row".into(),
+            service_text("settings.defaults.native_cli_configuration").into(),
+            None,
+            defaults.channel == ModelChannel::Cli,
+            ModelChannel::Cli,
+        ));
         if providers.is_empty() {
             let add = view.clone();
-            list = list.child(
-                v_flex()
-                    .p_3()
-                    .gap_3()
-                    .items_start()
-                    .text_size(ui_text_size(12.))
-                    .text_color(rgb(palette().muted))
-                    .child(service_text(
-                        "settings.models.no_model_services_yet_add_endpoints_and",
+            rows.insert(
+                0,
+                settings_list_row()
+                    .child(settings_row_text(
+                        service_text("settings.models.no_model_services_yet_add_endpoints_and"),
+                        None,
                     ))
                     .child(
                         Button::new("service-empty-add")
@@ -158,56 +137,14 @@ impl ConduitApp {
                             .on_click(move |_, window, cx| {
                                 add.update(cx, |app, cx| app.open_provider_editor(None, window, cx))
                             }),
-                    ),
+                    )
+                    .into_any_element(),
             );
         }
-        let native = view;
-        list.child(
-            Button::new("service-native-row")
-                .accessibility_label(service_text("settings.defaults.native_cli_configuration"))
-                .debug_selector(|| "service-native-row".into())
-                .ghost()
-                .w_full()
-                .h_auto()
-                .min_w_0()
-                .min_h(ui_text_size(40.))
-                .px_2()
-                .py_2()
-                .rounded(px(4.))
-                .when(*selected == ModelChannel::Cli, |row| {
-                    row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
-                })
-                .selected(*selected == ModelChannel::Cli)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(ui_text_size(14.))
-                                .child(service_text("settings.defaults.native_cli_configuration")),
-                        )
-                        .when(defaults.channel == ModelChannel::Cli, |row| {
-                            row.child(service_badge(service_text(
-                                "settings.services.current_default",
-                            )))
-                        }),
-                )
-                .on_click(move |_, window, cx| {
-                    native.update(cx, |app, cx| {
-                        app.open_service_details(
-                            engine,
-                            ModelChannel::Cli,
-                            DetailTab::Overview,
-                            window,
-                            cx,
-                        );
-                    })
-                }),
-        )
-        .into_any_element()
+        settings_list(rows)
+            .id("service-list")
+            .test_support()
+            .debug_selector(|| "service-list".into())
+            .into_any_element()
     }
 }

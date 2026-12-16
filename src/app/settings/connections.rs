@@ -123,17 +123,7 @@ impl ConduitApp {
             let group = if self.settings_ui.group == Some(1) {
                 self.settings_new_session_defaults_group(disabled, view.clone())
             } else {
-                let detail_view = view.clone();
-                settings_section(conduit::i18n::text_static(
-                    "settings.connections.engine_maintenance",
-                ))
-                .item(SettingItem::render(move |_, _, cx| {
-                    detail_view.read(cx).settings_provider_detail(
-                        engine,
-                        disabled,
-                        detail_view.clone(),
-                    )
-                }))
+                self.settings_engine_maintenance_group(engine, disabled, view.clone())
             };
             let page = settings_page("", FullIconName::Settings).group(group);
             return SettingsContent::new(settings_controls(
@@ -159,7 +149,7 @@ impl ConduitApp {
                 groups.push(self.models_source_group(engine, view.clone()));
             }
         } else {
-            groups.push(self.settings_provider_group(engine, disabled, view.clone()));
+            groups.push(self.settings_cli_status_group(disabled, view.clone()));
         }
         let page = SettingPage {
             page: gpui_kit::component::setting::SettingPage::new("")
@@ -185,7 +175,7 @@ impl ConduitApp {
         ))
     }
 
-    /// A short form keeps labels beside their task, with maintenance out of the way.
+    /// Status, new-session defaults and maintenance, each one standard section.
     fn settings_connection_overview(
         &self,
         available_width: f32,
@@ -193,40 +183,22 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> SettingsContent {
         let engine = self.connection_settings.engine;
-        let status_view = view.clone();
-        let status = SettingItem::render(move |_, _, cx| {
-            status_view
-                .read(cx)
-                .settings_cli_status(disabled, status_view.clone())
-        });
         let actions_view = view.clone();
         let actions = SettingItem::render(move |_, _, cx| {
             actions_view
                 .read(cx)
                 .settings_connection_actions(disabled, actions_view.clone())
         });
-        let saving = self.connection_settings.saving;
         let page = settings_page("", FullIconName::Settings)
-            .group(
-                SettingGroup::new()
-                    .variant(GroupBoxVariant::Normal)
-                    .content_style(&settings_group_style().p_3().gap_0())
-                    .item(status),
-            )
+            .group(self.settings_cli_status_group(disabled, view.clone()))
             .group(
                 self.settings_new_session_defaults_group(disabled, view.clone())
                     .title(conduit::i18n::text_static(
                         "settings.connections.conversation_setup",
                     ))
-                    .item(actions)
-                    .footer(move |_, _| {
-                        settings_description(conduit::i18n::text_static(if saving {
-                            "settings.connections.saving_defaults"
-                        } else {
-                            "settings.services.new_sessions_only"
-                        }))
-                    }),
-            );
+                    .item(actions),
+            )
+            .group(self.settings_engine_maintenance_group(engine, disabled, view.clone()));
         SettingsContent::new(div().size_full().child(settings_controls(
             "connection-overview",
             page.into_page(None, view.clone()),
@@ -241,87 +213,61 @@ impl ConduitApp {
         ))
     }
 
-    fn settings_cli_status(&self, disabled: bool, view: Entity<Self>) -> Div {
+    fn settings_cli_status_group(&self, disabled: bool, view: Entity<Self>) -> SettingGroup {
         let engine = self.connection_settings.engine;
         let available = cli::resolve(engine, &self.store.cli).is_ok();
         let enabled = self.store.cli.enabled(engine);
         let disabled = disabled || self.cli_installing();
         let toggle = view.clone();
-        let choose = view;
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_3()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(ui_text_size(16.))
-                                    .font_semibold()
-                                    .child(engine.label()),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "connection-cli-status".into())
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().muted))
-                                    .child(conduit::i18n::text_static(if !enabled {
-                                        "settings.connections.disabled_status"
-                                    } else if available {
-                                        "settings.connections.ready"
-                                    } else {
-                                        "settings.connections.setup_needed"
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || {
-                                format!("connection-enabled-{}", engine as usize)
-                            })
-                            .child(
-                                gpui_kit::component::switch::Switch::new((
-                                    "connection-enabled",
-                                    engine as usize,
-                                ))
-                                .small()
-                                .checked(enabled)
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.enable_cli",
-                                ))
-                                .disabled(disabled)
-                                .on_click(
-                                    move |enabled, _, cx| {
-                                        toggle.update(cx, |app, cx| {
-                                            app.set_engine_enabled(engine, *enabled, cx)
-                                        })
-                                    },
-                                ),
-                            ),
-                    ),
+        let switch = SettingField::render(move |_, _, _| {
+            let toggle = toggle.clone();
+            div()
+                .debug_selector(move || format!("connection-enabled-{}", engine as usize))
+                .child(
+                    gpui_kit::component::switch::Switch::new((
+                        "connection-enabled",
+                        engine as usize,
+                    ))
+                    .small()
+                    .checked(enabled)
+                    .accessibility_label(format!(
+                        "{} · {}",
+                        engine.label(),
+                        conduit::i18n::text_static("settings.connections.enable_cli")
+                    ))
+                    .disabled(disabled)
+                    .on_click(move |enabled, _, cx| {
+                        toggle.update(cx, |app, cx| app.set_engine_enabled(engine, *enabled, cx))
+                    }),
+                )
+        });
+        let status = conduit::i18n::text_static(if !enabled {
+            "settings.connections.disabled_status"
+        } else if available {
+            "settings.connections.ready"
+        } else {
+            "settings.connections.setup_needed"
+        });
+        let mut items = vec![
+            SettingItem::new(
+                conduit::i18n::text_static("settings.connections.enable_cli"),
+                switch,
             )
-            .when(!available, |body| {
-                body.child(
+            .description(settings_description(status)),
+        ];
+        if !available {
+            let choose = view;
+            items.push(SettingItem::new(
+                conduit::i18n::format(
+                    "settings.connections.install_row",
+                    &[("engine", engine.label().to_string())],
+                ),
+                SettingField::render(move |_, _, _| {
+                    let choose = choose.clone();
                     h_flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(
-                            Button::new("connection-setup")
-                                .settings_control()
-                                .primary()
-                                .label(conduit::i18n::text_static(
-                                    "settings.connections.install_guide",
-                                ))
-                                .on_click(move |_, _, cx| cx.open_url(engine.descriptor().guide)),
-                        )
+                        .justify_end()
                         .child(
                             Button::new("connection-choose-cli")
                                 .debug_selector(|| "connection-choose-cli".into())
@@ -334,9 +280,20 @@ impl ConduitApp {
                                 .on_click(move |_, window, cx| {
                                     choose.update(cx, |app, cx| app.choose_cli(engine, window, cx))
                                 }),
-                        ),
-                )
-            })
+                        )
+                        .child(
+                            Button::new("connection-setup")
+                                .settings_control()
+                                .primary()
+                                .label(conduit::i18n::text_static(
+                                    "settings.connections.install_guide",
+                                ))
+                                .on_click(move |_, _, cx| cx.open_url(engine.descriptor().guide)),
+                        )
+                }),
+            ));
+        }
+        settings_section(engine.label()).items(items)
     }
 
     fn settings_connection_actions(&self, disabled: bool, view: Entity<Self>) -> Div {

@@ -571,6 +571,11 @@ test("execution permission forms reject invalid policies and respect design conf
   assert.deepEqual(f.get("permission-level").children.map(item => item.value), ["workspace_write"]);
   assert.match(f.get("permission-hint").textContent, /设计会话/);
   assert.equal(f.get("permission-save").disabled, true);
+  f.get("permission-dialog").close();
+  f.route(async () => response({...confined, permission:"read_only", choices:["read_only"]}));
+  await f.get("choose-permission").listeners.click();
+  assert.deepEqual(f.get("permission-level").children.map(item => item.value), ["read_only"]);
+  assert.equal(f.get("permission-save").disabled, true);
   f.run("delete model.system.session_permissions; controls()");
   assert.equal(f.get("choose-permission").hidden, true);
 });

@@ -1,5 +1,6 @@
 use super::*;
 use chrono::{Datelike, NaiveDate};
+use gpui_kit::component::stepper::{Stepper, StepperItem};
 
 const WEEKS: usize = 13;
 const CELL: f32 = 20.;
@@ -319,7 +320,9 @@ impl ConduitApp {
                                         .line_height(ui_text_size(22.)),
                                     ),
                             )
-                            .child(
+                            .children(self.onboarding_steps(cx))
+                            .when(self.onboarding_progress().is_none(), |this| {
+                                this.child(
                                 h_flex()
                                     .gap_3()
                                     .flex_wrap()
@@ -350,11 +353,90 @@ impl ConduitApp {
                                                 this.open_engine_settings(window, cx)
                                             })),
                                     ),
-                            ),
+                            )
+                            }),
                     )
                     .child(activity),
             )
             .into_any_element()
+    }
+}
+
+const ONBOARDING_STEPS: [&str; 3] = [
+    "sessions.onboarding_install_assistant",
+    "sessions.onboarding_add_service",
+    "sessions.onboarding_add_workspace",
+];
+
+impl ConduitApp {
+    fn onboarding_engine(&self) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|provider| {
+            self.store.cli.enabled(*provider)
+                && crate::cli::resolve(*provider, &self.store.cli).is_ok()
+        })
+    }
+
+    /// First unfinished setup step; `None` once an assistant is installed, an
+    /// API service exists and a workspace has been added.
+    pub(in crate::app) fn onboarding_progress(&self) -> Option<usize> {
+        [
+            self.onboarding_engine().is_some(),
+            !self.store.providers.is_empty(),
+            !self.store.workspaces.is_empty(),
+        ]
+        .iter()
+        .position(|done| !done)
+    }
+
+    fn onboarding_steps(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let step = self.onboarding_progress()?;
+        let stepper = Stepper::new("welcome-onboarding")
+            .selected_index(step)
+            .items(
+                ONBOARDING_STEPS
+                    .iter()
+                    .map(|key| StepperItem::new().child(conduit::i18n::text_static(key))),
+            );
+        let action = match step {
+            0 => Button::new("welcome-onboarding-assistant")
+                .label(conduit::i18n::text_static(
+                    "sessions.onboarding_view_assistants",
+                ))
+                .icon(FullIconName::SquareTerminal)
+                .on_click(cx.listener(|this, _, window, cx| this.open_engine_settings(window, cx))),
+            1 => Button::new("welcome-onboarding-service")
+                .label(conduit::i18n::text_static(
+                    "sessions.onboarding_add_service",
+                ))
+                .icon(FullIconName::Plus)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(engine) = this.onboarding_engine() {
+                        this.connection_settings.engine = engine;
+                    }
+                    this.open_provider_editor(None, window, cx)
+                })),
+            _ => Button::new("welcome-onboarding-workspace")
+                .label(conduit::i18n::text_static("sessions.add_workspace"))
+                .icon(FullIconName::FolderOpen)
+                .on_click(cx.listener(Self::add_workspace)),
+        };
+        Some(
+            v_flex()
+                .debug_selector(|| "welcome-onboarding".into())
+                .w_full()
+                .gap_5()
+                .child(stepper)
+                .child(
+                    h_flex().child(
+                        action
+                            .primary()
+                            .h(px(36.))
+                            .px_4()
+                            .disabled(!self.writable || self.closing),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 }
 

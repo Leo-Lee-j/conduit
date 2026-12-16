@@ -19,8 +19,6 @@ impl ConduitApp {
 
     pub(in crate::app) fn close_remote_document(&mut self, _: u64, _: &mut Context<Self>) {}
 
-    pub(in crate::app) fn open_remote_hosts(&mut self, _: &mut Window, _: &mut Context<Self>) {}
-
     pub(in crate::app) fn remote_mirror(&self, _: u64) -> Option<&SessionRecord> {
         None
     }

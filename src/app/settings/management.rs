@@ -45,7 +45,7 @@ pub(super) fn engine_tabs(
 ) -> AnyElement {
     let mut tabs = TabBar::new("management-engines")
         .small()
-        .segmented()
+        .underline()
         .flex_shrink_0()
         .min_w_0()
         .selected_index(

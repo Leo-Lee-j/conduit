@@ -115,6 +115,29 @@ mod tests {
     }
 
     #[test]
+    fn design_media_bridge_is_limited_to_writable_design_turns() {
+        for provider in [Provider::Claude, Provider::Codex] {
+            for native in [None, Some("resume".to_string())] {
+                let mut route = crate::providers::RuntimeRoute::default();
+                route.design_server = Some(
+                    json!({"command":"conduit","args":["--design-media-stdio","1000"],"env":{"CONDUIT_DESIGN_BRIDGE":"nonce"}}),
+                );
+                assert!(!serde_json::to_string(&route).unwrap().contains("nonce"));
+                let mut p = Protocol::new(provider, "C:/work".into(), "test".into(), native)
+                    .with_options(Default::default(), route)
+                    .with_permission(PermissionLevel::WorkspaceWrite);
+                assert!(!p.args().join(" ").contains("conduit_design"));
+                p = p.with_design_confinement(true);
+                assert!(p.args().join(" ").contains("conduit_design"));
+                p = p.with_permission(PermissionLevel::ReadOnly);
+                p.enable_full_access();
+                assert_eq!(p.permission, PermissionLevel::ReadOnly);
+                assert!(!p.args().join(" ").contains("conduit_design"));
+            }
+        }
+    }
+
+    #[test]
     fn design_sessions_never_reach_full_access_or_outside_writes() {
         let (base, root) = fixture("protocol");
         let cwd = root.to_string_lossy().into_owned();

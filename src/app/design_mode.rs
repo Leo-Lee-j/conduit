@@ -11,6 +11,7 @@ mod conversations;
 mod external;
 mod external_entry;
 mod feedback;
+mod media;
 mod preview;
 mod startup;
 mod storage;
@@ -52,6 +53,7 @@ pub(super) struct DesignUi {
     discovery_pending: bool,
     discovery_at: Option<std::time::Instant>,
     brief_panel_visible: bool,
+    media: media::Controller,
 }
 
 struct PendingSave {
@@ -390,6 +392,7 @@ impl ConduitApp {
     }
 
     pub(super) fn poll_design(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_media_tools(window, cx);
         if let Some(result) = self
             .design_ui
             .pending_save

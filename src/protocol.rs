@@ -381,15 +381,14 @@ impl Protocol {
         self.permission = self.confined_permission(tool_policy.permission(self.permission));
         self
     }
-    /// Design conversations work at workspace scope inside their managed
-    /// directory, whatever the session selected, and never escalate.
+    /// Design conversations can narrow access but can never escalate.
     pub fn with_design_confinement(mut self, confined: bool) -> Self {
         self.design_confined = confined;
         self.permission = self.confined_permission(self.permission);
         self
     }
     fn confined_permission(&self, permission: PermissionLevel) -> PermissionLevel {
-        if self.design_confined && self.tool_policy != ToolPolicy::Automation {
+        if self.design_confined && permission == PermissionLevel::FullAccess {
             PermissionLevel::WorkspaceWrite
         } else {
             permission
@@ -425,7 +424,10 @@ impl Protocol {
         if approval.is_user_input() {
             return self.text_only.then_some(false);
         }
-        if self.text_only || self.tool_policy == ToolPolicy::Automation {
+        if self.text_only
+            || self.tool_policy == ToolPolicy::Automation
+            || (self.design_confined && self.permission == PermissionLevel::ReadOnly)
+        {
             Some(false)
         } else if approval.kind == ApprovalKind::McpTool {
             Some(
@@ -538,6 +540,14 @@ impl Protocol {
 
     fn codex_config(&self) -> serde_json::Map<String, Value> {
         let mut config = self.route.config.clone();
+        if self.design_confined
+            && self.tool_policy == ToolPolicy::Chat
+            && !self.text_only
+            && self.permission == PermissionLevel::WorkspaceWrite
+            && let Some(server) = &self.route.design_server
+        {
+            config.insert("mcp_servers.conduit_design".into(), server.clone());
+        }
         if !self.text_only && self.permission == PermissionLevel::WorkspaceWrite {
             // Apply the same boundary to process startup, new threads and
             // resumes. Selected routes must not add external writable roots.
@@ -649,6 +659,17 @@ impl Protocol {
                 .map(String::from)
                 .into();
                 args.push(self.claude_permission_mode().into());
+                if self.design_confined
+                    && self.tool_policy == ToolPolicy::Chat
+                    && !self.text_only
+                    && self.permission == PermissionLevel::WorkspaceWrite
+                    && let Some(server) = &self.route.design_server
+                {
+                    args.extend([
+                        "--mcp-config".into(),
+                        json!({"mcpServers":{"conduit_design":server}}).to_string(),
+                    ]);
+                }
                 if !self.text_only
                     && self.tool_policy == ToolPolicy::Chat
                     && self.permission != PermissionLevel::ReadOnly

@@ -77,9 +77,7 @@ impl ConduitApp {
         }
         match &row {
             #[cfg(feature = "remote")]
-            cache::Row::RemoteHost { .. } if key == "enter" => {
-                self.remote_desktop_dialog(window, cx)
-            }
+            cache::Row::RemoteHost { .. } if key == "enter" => self.open_remote_hosts(window, cx),
             #[cfg(feature = "remote")]
             cache::Row::RemoteWorkspace { path, .. } => {
                 let collapsed = self

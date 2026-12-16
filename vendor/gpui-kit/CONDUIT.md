@@ -14,6 +14,8 @@ checkout without changing Cargo's cache or running a preparation script.
 
 - `crates/component/src/setting/group.rs` and `setting/item.rs`: optional per-item
   surfaces and leading icons let Conduit use compact individual settings cards.
+  `SettingGroup::item_dividers(color)` separates styled items with a hairline
+  instead of gaps, so a group renders as one grouped list.
   Group headings remain outside the cards; search, reset, disabled states and
   field identities continue through the existing renderers. Other groups retain
   their original appearance unless they opt into the new styling.

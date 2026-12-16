@@ -276,6 +276,7 @@ impl ConduitApp {
                 .into_any_element();
         }
         if let Some(id) = self.selected_session {
+            chat = chat.children(self.media_summary(id, cx));
             chat = chat.children(self.render_chat_approval(id, window, cx));
         }
         chat.child(self.render_composer(chat::ChatLayout::Design, window, cx))

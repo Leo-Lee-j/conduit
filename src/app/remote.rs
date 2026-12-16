@@ -11,6 +11,7 @@ use gpui_kit::component::{
 };
 use serde_json::{Value, json};
 mod activity;
+mod connections;
 mod desktop;
 mod devices;
 mod diffs;
@@ -470,7 +471,7 @@ impl ConduitApp {
             .is_some_and(|server| server.host.active())
         {
             return Err(std::io::Error::other(
-                "Stop the current Web control session first.",
+                "Stop the current remote access service first.",
             ));
         }
         let (host, requests) = start()?;
@@ -2238,122 +2239,6 @@ impl ConduitApp {
 
     fn remote_settings_text(&self, label: &str) -> String {
         conduit::i18n::text(&format!("remote.{label}"))
-    }
-
-    pub(super) fn remote_navigation_button(&self, cx: &mut Context<Self>) -> Button {
-        let active = self
-            .remote
-            .server
-            .as_ref()
-            .is_some_and(|server| server.host.active());
-        Button::new("navigation-remote")
-            .debug_selector(|| "navigation-remote".into())
-            .ghost()
-            .small()
-            .compact()
-            .focus_ring(true)
-            .w(px(32.))
-            .h(px(32.))
-            .flex_shrink_0()
-            .icon(FullIconName::Smartphone)
-            .selected(active)
-            .tooltip(self.remote_settings_text("title"))
-            .accessibility_label(self.remote_settings_text("title"))
-            .disabled(!active && !self.remote_writable())
-            .cursor_pointer()
-            .on_click(cx.listener(|app, _, window, cx| app.remote_setup_dialog(window, cx)))
-    }
-
-    pub(super) fn remote_settings_section(
-        &self,
-        view: Entity<Self>,
-        disabled: bool,
-    ) -> SettingGroup {
-        let server = self
-            .remote
-            .server
-            .as_ref()
-            .filter(|server| server.host.active());
-        let active = server.is_some();
-        let status = self.remote.error.clone().unwrap_or_else(|| {
-            if let Some(server) = server {
-                let mut status = format!(
-                    "{} · {}",
-                    server.host.origin(),
-                    self.remote_settings_text("device_scope")
-                );
-                status.push_str(&format!(
-                    " · {}",
-                    devices::count_text(server.host.paired_devices().len())
-                ));
-                status
-            } else {
-                self.remote_settings_text("off")
-            }
-        });
-        let setup = self.remote_settings_text("tailscale_setup");
-        let stop = self.remote_settings_text("stop");
-        let copy = self.remote_settings_text("copy_pair");
-        let manage = self.remote_settings_text("manage_devices");
-        let ready = !disabled && self.remote_writable();
-        settings::settings_section(self.remote_settings_text("title")).items(vec![
-            SettingItem::new(
-                self.remote_settings_text("status"),
-                settings::value_field(status),
-            ),
-            SettingItem::new(
-                self.remote_settings_text("access"),
-                SettingField::render(move |_, _, _| {
-                    let view = view.clone();
-                    let second = view.clone();
-                    let manage_view = view.clone();
-                    if active {
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                Button::new("remote-pair")
-                                    .small()
-                                    .label(copy.clone())
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |app, cx| app.copy_remote_pair(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("remote-manage-devices")
-                                    .small()
-                                    .label(manage.clone())
-                                    .on_click(move |_, window, cx| {
-                                        manage_view.update(cx, |app, cx| {
-                                            app.remote_setup_dialog(window, cx)
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("remote-stop")
-                                    .small()
-                                    .label(stop.clone())
-                                    .on_click(move |_, _, cx| {
-                                        second.update(cx, |app, cx| {
-                                            app.remote.revoke();
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .into_any_element()
-                    } else {
-                        Button::new("remote-start")
-                            .small()
-                            .label(setup.clone())
-                            .disabled(!ready)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |app, cx| app.remote_setup_dialog(window, cx));
-                            })
-                            .into_any_element()
-                    }
-                }),
-            ),
-        ])
     }
 
     fn copy_remote_pair(&mut self, cx: &mut Context<Self>) {

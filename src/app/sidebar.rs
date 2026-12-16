@@ -1133,26 +1133,6 @@ impl ConduitApp {
                                 this.open_search_dialog(window, cx)
                             })),
                     )
-                    .when(cfg!(feature = "remote"), |row| {
-                        row.child(
-                            Button::new("remote-hosts-add")
-                                .cursor_pointer()
-                                .debug_selector(|| "remote-hosts-add".into())
-                                .icon(FullIconName::Network)
-                                .small()
-                                .ghost()
-                                .w(px(32.))
-                                .h(px(32.))
-                                .p_0()
-                                .rounded(px(8.))
-                                .tooltip(conduit::i18n::text("remote_desktop.add_host"))
-                                .accessibility_label(conduit::i18n::text("remote_desktop.add_host"))
-                                .disabled(!can_edit)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_remote_hosts(window, cx)
-                                })),
-                        )
-                    })
                     .child(
                         Button::new("add-workspace")
                             .cursor_pointer()

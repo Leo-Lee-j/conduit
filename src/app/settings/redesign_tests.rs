@@ -117,6 +117,39 @@ fn select_page(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, page: usize
     draw(cx);
 }
 
+#[cfg(feature = "remote")]
+#[gpui_kit::test]
+fn network_settings_find_both_remote_roles_and_open_one_manager(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, Store::default());
+    let page = navigation::SettingsRoute::Network.index();
+    select_page(&app, cx, page);
+    assert!(cx.debug_bounds("network-proxy-configure").is_some());
+    assert!(cx.debug_bounds("remote-manage-connections").is_some());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for query in ["Web 远控", "远程主机", "Tailscale"] {
+                let result = app
+                    .settings_search_matches(query)
+                    .into_iter()
+                    .find(|entry| entry.page == page && entry.group == Some(1))
+                    .expect(query);
+                app.open_settings_result(result, window, cx);
+            }
+            app.writable = true;
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("network-proxy-configure").is_none());
+    click(cx, "remote-manage-connections");
+    assert!(cx.debug_bounds("remote-host-add").is_some());
+    assert!(cx.debug_bounds("remote-tab-access").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("remote-manage-connections").is_some());
+}
+
 fn query(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, text: &str) {
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
@@ -199,34 +232,36 @@ fn settings_tree_children_and_breadcrumbs_preserve_business_state(cx: &mut TestA
     let (app, cx) = fixture(cx, Store::default());
     select_page(&app, cx, 3);
     let before = business_state(&app, cx);
+    // One flat list of pages: no expand toggles or child rows in the sidebar.
     assert!(cx.debug_bounds("settings-nav-8").is_some());
-    click(cx, "settings-nav-expand-3");
-    assert!(cx.debug_bounds("settings-nav-8").is_none());
-    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.page), 3);
-    click(cx, "settings-nav-expand-3");
-    click(cx, "settings-nav-3-2");
-    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), Some(2));
-    assert!(cx.debug_bounds("engine-detail-heading").is_some());
-    assert!(cx.debug_bounds("settings-breadcrumbs").is_some());
-    assert!(cx.debug_bounds("settings-show-full-page").is_none());
+    assert!(cx.debug_bounds("settings-nav-expand-3").is_none());
+    assert!(cx.debug_bounds("settings-nav-3-2").is_none());
+    // Engine maintenance is part of the CLI page itself.
+    assert!(cx.debug_bounds("settings-check-updates-0").is_some());
+    // A direct link still focuses one section and offers the way back.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.settings_ui.group = Some(2);
+            cx.notify();
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("settings-page-header").is_some());
     click(cx, "settings-breadcrumb-parent");
     assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), None);
-    assert!(cx.debug_bounds("engine-detail-heading").is_none());
     assert_eq!(business_state(&app, cx), before);
 
-    // Start this branch with the CLI subtree folded so the child is visible.
-    click(cx, "settings-nav-expand-3");
+    // Former plugin sub-items are reachable from the plugin page.
     select_page(&app, cx, 11);
-    click(cx, "settings-nav-11-0");
-    assert!(cx.debug_bounds("run-configs-settings-card").is_some());
-    assert!(cx.debug_bounds("programmer-encourager-settings").is_none());
     assert!(control(cx, "run-configs-plugin-toggle").visible());
     assert_eq!(
         control(cx, "run-configs-plugin-toggle").disabled(),
         Some(true)
     );
+    click(cx, "plugins-open-encourager");
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), Some(1));
     click(cx, "settings-breadcrumb-parent");
-    assert!(cx.debug_bounds("run-configs-settings-card").is_none());
+    assert_eq!(app.read_with(cx, |app, _| app.settings_ui.group), None);
     assert_eq!(business_state(&app, cx), before);
 }
 
@@ -368,14 +403,13 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
                 && element.role() == Some(Role::Button)
                 && element.label() == Some(model_menu_label)
         })),
-        "the CLI submenu must expose the Models and services entry"
+        "navigation must expose the Models and services page"
     );
     let engine = app.read_with(cx, |app, _| app.connection_settings.engine);
     assert!(control(cx, ("default-channel", engine as usize)).visible());
     assert!(cx.debug_bounds("settings-nav-8").is_some());
     assert!(!app.read_with(cx, |app, _| app.connection_settings.advanced));
 
-    assert!(cx.debug_bounds("engine-detail-heading").is_none());
     click(cx, "settings-add-service");
     cx.update(|window, cx| assert_eq!(window.active_dialog_count(cx), 2));
     cx.simulate_keystrokes("escape");
@@ -390,13 +424,13 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
             navigation::SettingsRoute::from_index(app.settings_ui.page)
                 .unwrap()
                 .navigation_index(),
-            3,
-            "service management remains inside CLI settings"
+            8,
+            "service management is its own page"
         );
     });
     assert!(cx.debug_bounds("service-default-summary").is_none());
     assert!(cx.debug_bounds("service-workbench").is_some());
-    click(cx, "settings-breadcrumb-parent");
+    click(cx, "settings-nav-3");
     app.read_with(cx, |app, _| {
         assert_eq!((app.settings_ui.page, app.settings_ui.group), (3, None));
         assert_eq!(app.connection_settings.engine, engine);
@@ -405,15 +439,14 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
 
     click(cx, "settings-nav-10");
     assert!(control(cx, "default-session-permission").visible());
-    for selector in ["settings-nav-10-1", "settings-nav-10-2"] {
-        assert!(cx.debug_bounds(selector).is_none());
-    }
     for selector in [
+        "settings-nav-10-1",
+        "settings-nav-10-2",
         "settings-nav-10-3",
         "settings-nav-10-4",
         "settings-nav-10-5",
     ] {
-        assert!(cx.debug_bounds(selector).is_some());
+        assert!(cx.debug_bounds(selector).is_none());
     }
     assert!(cx.debug_bounds("management-engines").is_none());
     assert!(cx.debug_bounds("management-engine-picker").is_none());
@@ -439,19 +472,18 @@ fn settings_redesign_legacy_naming_route_and_migrated_search_reveal_real_targets
     let before = business_state(&app, cx);
     // Numeric identities and visible-category mapping are separate contracts.
     // Button selection styling is not a pixel/snapshot expectation.
-    for index in 0..=12 {
+    for index in 0..navigation::PAGES.len() {
         let route = navigation::SettingsRoute::from_index(index).unwrap();
         assert_eq!(route.index(), index);
         assert_eq!(
             route.navigation_index(),
             match index {
                 5 => 10,
-                8 => 3,
                 _ => index,
             }
         );
     }
-    assert!(navigation::SettingsRoute::from_index(13).is_none());
+    assert!(navigation::SettingsRoute::from_index(navigation::PAGES.len()).is_none());
     select_page(&app, cx, 5);
     assert!(
         cx.debug_bounds("settings-nav-5").is_none(),
@@ -812,17 +844,16 @@ fn settings_usage_preferences_reveal_secondary_tasks_and_save_visible_switches(
     select_page(&app, cx, 10);
     assert!(control(cx, "preferences-show-tools").visible());
     assert_eq!(control(cx, "preferences-show-tools").disabled(), Some(true));
-    assert!(!elements(cx).iter().any(|element| {
-        element.visible()
-            && element.role() == Some(Role::Switch)
-            && element.label()
-                == Some(conduit::i18n::text_static(
-                    "settings.defaults.automatic_naming",
-                ))
-    }));
-
     let before = business_state(&app, cx);
-    click(cx, "settings-nav-10-3");
+    // Naming lives on the same page instead of behind a navigation child.
+    assert!(cx.debug_bounds("settings-nav-10-3").is_none());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.settings_ui.group = Some(3);
+            cx.notify();
+        })
+    });
+    draw(cx);
     assert!(control(cx, "preferences-auto-rename").visible());
     assert_eq!(
         control(cx, "preferences-auto-rename").disabled(),

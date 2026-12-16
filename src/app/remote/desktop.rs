@@ -6,6 +6,8 @@ use crate::remote::{
     hosts::{HostId, HostProfile, HostStatus, RemoteSessionId},
 };
 use std::sync::mpsc;
+mod hosts_panel;
+pub(super) use hosts_panel::HostForm;
 mod mirror;
 mod notifications;
 mod reader;
@@ -215,9 +217,10 @@ impl ConduitApp {
         }
     }
 
-    fn scan_remote_lan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_remote_lan(&mut self, cx: &mut Context<Self>) {
         let desktop = &mut self.remote.desktop;
-        if desktop.discovery_job.is_some() || self.closing {
+        // UI fixtures seed discovery results locally and never broadcast on the LAN.
+        if cfg!(test) || desktop.discovery_job.is_some() || self.closing {
             return;
         }
         desktop.discovered.clear();
@@ -231,24 +234,35 @@ impl ConduitApp {
         self.notify_remote_desktop(cx);
     }
 
-    fn pair_remote_desktop(&mut self, name: String, link: String, cx: &mut Context<Self>) {
+    fn pair_remote_desktop(
+        &mut self,
+        name: String,
+        link: String,
+        expected_origin: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let desktop = &mut self.remote.desktop;
         if desktop.job.is_some() || desktop.load_failed || !self.writable || self.closing {
-            return;
+            return false;
         }
         let parsed = pairing_link(&link);
         if name.trim().is_empty() || name.trim().chars().count() > 80 || parsed.is_err() {
             desktop.error = Some(text("invalid_pair"));
             self.notify_remote_desktop(cx);
-            return;
+            return false;
         }
         let (origin, secret) = parsed.unwrap();
+        if expected_origin.is_some_and(|expected| expected != origin) {
+            desktop.error = Some(text("wrong_host"));
+            self.notify_remote_desktop(cx);
+            return false;
+        }
         let name = name.trim().to_owned();
         let mut store = desktop.store.clone();
         if store.hosts.len() >= 64 && !store.hosts.iter().any(|h| h.profile.origin == origin) {
             desktop.error = Some(text("host_limit"));
             self.notify_remote_desktop(cx);
-            return;
+            return false;
         }
         desktop.error = None;
         desktop.job = Some(store_job(move || {
@@ -283,6 +297,7 @@ impl ConduitApp {
             Ok(store)
         }));
         self.notify_remote_desktop(cx);
+        true
     }
 
     fn forget_remote_desktop(&mut self, id: &HostId, cx: &mut Context<Self>) {
@@ -297,172 +312,6 @@ impl ConduitApp {
             Ok(store)
         }));
         self.notify_remote_desktop(cx);
-    }
-
-    pub(in crate::app) fn remote_desktop_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.poll_remote_desktop(cx);
-        self.scan_remote_lan(cx);
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(text("name")));
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder(text("pair_link")));
-        let view = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (view, name, link) = (view.clone(), name.clone(), link.clone());
-            dialog
-                .w(px(520.))
-                .title(text("add_host"))
-                .content(move |content, window, cx| {
-                    let app = view.read(cx);
-                    let busy = app.remote.desktop.job.is_some();
-                    let disabled =
-                        busy || app.remote.desktop.load_failed || !app.writable || app.closing;
-                    let (submit, submit_name, submit_link) =
-                        (view.clone(), name.clone(), link.clone());
-                    let refresh_discovery = view.clone();
-                    let mut body = v_flex()
-                        .id("remote-desktop-pair-form")
-                        .max_h((window.viewport_size().height - px(160.)).max(px(120.)))
-                        .overflow_y_scroll()
-                        .gap_3()
-                        .text_sm()
-                        .child(text("pair_help"))
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(text(if app.remote.desktop.discovery_job.is_some() {
-                                    "discovery_searching"
-                                } else {
-                                    "discovery_title"
-                                }))
-                                .child(
-                                    Button::new("remote-hosts-discover-refresh")
-                                        .small()
-                                        .ghost()
-                                        .label(text("discovery_refresh"))
-                                        .disabled(app.remote.desktop.discovery_job.is_some())
-                                        .on_click(move |_, _, cx| {
-                                            refresh_discovery
-                                                .update(cx, |app, cx| app.scan_remote_lan(cx));
-                                        }),
-                                ),
-                        )
-                        .child(text("discovery_pairing_note"))
-                        .children(app.remote.desktop.discovered.iter().enumerate().map(
-                            |(index, host)| {
-                                let select_name = name.clone();
-                                let host_name = host.name.clone();
-                                let selector_origin = host.origin.clone();
-                                Button::new(("remote-discovered-host", index))
-                                    .debug_selector(move || {
-                                        format!("remote-discovered-host-{selector_origin}")
-                                    })
-                                    .small()
-                                    .ghost()
-                                    .w_full()
-                                    .label(format!("{} · {}", host.name, host.origin))
-                                    .on_click(move |_, window, cx| {
-                                        select_name.update(cx, |input, cx| {
-                                            input.set_value(host_name.clone(), window, cx)
-                                        });
-                                    })
-                            },
-                        ))
-                        .when(
-                            app.remote.desktop.discovered.is_empty()
-                                && app.remote.desktop.discovery_job.is_none()
-                                && app.remote.desktop.discovery_error.is_none(),
-                            |body| body.child(text("discovery_empty")),
-                        )
-                        .when_some(app.remote.desktop.discovery_error.clone(), |body, error| {
-                            body.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette().danger_text))
-                                    .child(format!("{}: {error}", text("discovery_failed"))),
-                            )
-                        })
-                        .child(Input::new(&name).disabled(busy))
-                        .child(Input::new(&link).disabled(busy))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette().muted))
-                                .child(text("transport_help")),
-                        )
-                        .child(
-                            Button::new("remote-desktop-pair")
-                                .label(text(if busy { "syncing" } else { "pair" }))
-                                .primary()
-                                .disabled(disabled)
-                                .on_click(move |_, window, cx| {
-                                    let host_name = submit_name.read(cx).value().to_string();
-                                    let pair_link = submit_link.read(cx).value().to_string();
-                                    submit.update(cx, |app, cx| {
-                                        app.pair_remote_desktop(host_name, pair_link, cx)
-                                    });
-                                    submit_link
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                }),
-                        );
-                    if let Some(error) = &app.remote.desktop.error {
-                        body = body.child(
-                            div()
-                                .text_color(rgb(palette().danger_text))
-                                .child(error.clone()),
-                        );
-                    }
-                    if app.remote.desktop.load_failed {
-                        let retry = view.clone();
-                        body = body.child(
-                            Button::new("remote-hosts-reload")
-                                .label(text("retry_store"))
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| {
-                                    retry.update(cx, |app, cx| {
-                                        app.remote.desktop.loaded = false;
-                                        app.poll_remote_desktop(cx);
-                                    })
-                                }),
-                        );
-                    }
-                    for saved in &app.remote.desktop.store.hosts {
-                        let forget = view.clone();
-                        let id = saved.profile.id.clone();
-                        body = body.child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().flex_1().min_w_0().child(saved.profile.name.clone()))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "remote-forget-{}",
-                                        id.0
-                                    )))
-                                    .small()
-                                    .ghost()
-                                    .label(text("forget"))
-                                    .disabled(disabled)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            forget.update(cx, |app, cx| {
-                                                app.forget_remote_desktop(&id, cx)
-                                            });
-                                        },
-                                    ),
-                                ),
-                        );
-                    }
-                    body = body.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette().muted))
-                            .child(text("forget_help")),
-                    );
-                    content.child(body)
-                })
-        });
     }
 
     /// Sidebar projection of every synced remote workspace. Hosts without a
@@ -524,14 +373,6 @@ impl ConduitApp {
             }
         }
         result
-    }
-
-    pub(in crate::app) fn open_remote_hosts(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.remote_desktop_dialog(window, cx);
     }
 
     pub(in crate::app) fn remote_host_summary(&self, host: &str) -> Option<RemoteHostSummary> {
@@ -827,6 +668,86 @@ mod tests {
     use serde_json::json;
 
     #[gpui_kit::test]
+    fn connections_keep_host_form_and_local_pairing_independent(cx: &mut TestAppContext) {
+        fn draw(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        fn click(cx: &mut VisualTestContext, selector: &'static str) {
+            let point = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        }
+        let _locale = crate::test_support::chinese();
+        let (app, cx, _) = fixture(cx, "remote-connections");
+        cx.simulate_resize(size(px(850.), px(500.)));
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.startup = None;
+                app.writable = true;
+                app.remote
+                    .desktop
+                    .discovered
+                    .push(crate::remote::discovery::DiscoveredHost {
+                        name: "Work PC".into(),
+                        origin: "http://127.0.0.1:1234".into(),
+                        expires_at: std::time::Instant::now() + std::time::Duration::from_secs(15),
+                    });
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "navigation-remote");
+        assert!(cx.debug_bounds("remote-host-add").is_some());
+        assert!(cx.debug_bounds("remote-setup-body").is_none());
+        click(cx, "remote-discovered-host-http://127.0.0.1:1234");
+        click(cx, "remote-host-link");
+        cx.simulate_input(&format!("http://127.0.0.1:5678/#pair={}", "a".repeat(43)));
+        let host = cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.remote.server.is_none());
+                assert!(app.remote.tailscale_task.is_none());
+                app.remote_start("", cx).unwrap();
+                app.remote.server.as_ref().unwrap().host.clone()
+            })
+        });
+        draw(cx);
+        click(cx, "remote-tab-access");
+        assert!(cx.debug_bounds("remote-host-link").is_none());
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        draw(cx);
+        click(cx, "remote-qr-toggle");
+        let link = host.link().unwrap();
+        assert!(cx.debug_bounds("remote-qr-image").is_some());
+        click(cx, "remote-tab-hosts");
+        click(cx, "remote-desktop-pair");
+        cx.update(|_, cx| {
+            let desktop = &app.read(cx).remote.desktop;
+            assert_eq!(desktop.error, Some(super::text("wrong_host")));
+            assert!(desktop.job.is_none());
+        });
+        click(cx, "remote-host-cancel");
+        click(cx, "remote-tab-access");
+        assert!(cx.debug_bounds("remote-qr-image").is_some());
+        assert_eq!(host.link().unwrap(), link);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            app.update(cx, |app, cx| {
+                assert!(app.remote.pairing_qr.is_none());
+                app.open_remote_hosts(window, cx);
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("remote-host-add").is_some());
+        assert!(host.active());
+        assert_eq!(host.link().unwrap(), link);
+        cx.update(|_, cx| app.update(cx, |app, _| app.remote.stop()));
+    }
+
+    #[gpui_kit::test]
     fn remote_workspaces_interleave_by_activity_and_follow_locals_in_manual_order(
         cx: &mut TestAppContext,
     ) {
@@ -996,7 +917,7 @@ mod tests {
             cx.debug_bounds("remote-host-badge-remote-work-w1")
                 .is_some()
         );
-        assert!(cx.debug_bounds("remote-hosts-add").is_some());
+        assert!(cx.debug_bounds("remote-hosts-add").is_none());
         let local = cx
             .debug_bounds("workspace-item-0")
             .expect("local workspace");

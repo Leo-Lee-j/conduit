@@ -647,7 +647,7 @@ fn settings_engine_management_is_readonly_and_disabled_launches_preserve_history
         })
     });
     draw(cx);
-    assert!(cx.debug_bounds("engine-enabled-1").is_some());
+    assert!(cx.debug_bounds("connection-enabled-1").is_some());
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.writable = true;
@@ -726,7 +726,8 @@ fn settings_cli_updates_report_versions_errors_and_discard_changed_paths(cx: &mu
             app.update(cx, |app, cx| {
                 app.connection_settings.engine = provider;
                 app.select_settings_page(3, window, cx);
-                app.settings_ui.group = Some(0);
+                // Version maintenance is the third section of the CLI page.
+                app.settings_ui.group = Some(2);
                 let path = cli::resolve(provider, &app.store.cli).unwrap().path;
                 let (probe, sender) = VersionProbe::test_pending(path, true);
                 app.probes.insert(provider, probe);
@@ -1445,10 +1446,7 @@ fn settings_service_actions_keep_history_and_revalidate_routes(cx: &mut TestAppC
         })
     });
     draw(cx);
-    let control = cx
-        .debug_bounds("settings-breadcrumb-parent")
-        .unwrap()
-        .center();
+    let control = cx.debug_bounds("settings-nav-3").unwrap().center();
     cx.simulate_mouse_down(control, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(control, MouseButton::Left, Modifiers::default());
     draw(cx);
@@ -1497,42 +1495,23 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     });
     draw(cx);
     settle_ai_save(&app, cx);
-    let list = cx.debug_bounds("service-list").expect("inline list");
-    let detail = cx.debug_bounds("service-details").expect("inline detail");
-    assert!(
-        list.right() <= detail.left(),
-        "details are beside, not over the list"
-    );
-    assert!(cx.debug_bounds("service-sessions-section").is_none());
+    // The list is shown first; nothing is selected until a row is opened.
+    assert!(cx.debug_bounds("service-list").is_some());
+    assert!(cx.debug_bounds("service-details").is_none());
     assert!(cx.debug_bounds("service-detail-back").is_none());
     assert!(cx.debug_bounds("service-default-summary").is_none());
-    assert!(cx.debug_bounds("service-models-heading").is_some());
-    assert!(cx.debug_bounds("service-models-section").is_none());
-    assert!(cx.debug_bounds("service-technical-heading").is_some());
-    assert!(cx.debug_bounds("service-delete-local").is_none());
     let before = cx.update(|_, cx| {
         app.read_with(cx, |app, _| {
             serde_json::to_value(&app.store.session_defaults).unwrap()
         })
     });
-    fn settle_details(cx: &mut VisualTestContext) {
-        // Accordion children have full layout bounds while MotionReveal still
-        // clips them. Drive the test platform's missing frame loop before
-        // measuring or clicking a control inside the revealed panel.
-        for _ in 0..60 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(16));
-            draw(cx);
-        }
-    }
     let click = |cx: &mut VisualTestContext, selector: &'static str| {
-        settle_details(cx);
+        draw(cx);
         super::redesign_tests::open_engine_picker_if_needed(cx, selector);
         if selector.starts_with("service-") {
             let viewport = cx.debug_bounds("model-services-scroll").unwrap();
             let target = cx.debug_bounds(selector).expect(selector);
-            // Laid-out controls can lie below the clipped viewport after an
-            // accordion opens. Reveal them with the same scrolling users need.
+            // Rows below the fold are revealed with the same scrolling users need.
             if target.top() < viewport.top() || target.bottom() > viewport.bottom() {
                 cx.simulate_event(ScrollWheelEvent {
                     position: viewport.center(),
@@ -1552,25 +1531,24 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
         let center = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
-        settle_details(cx);
+        draw(cx);
     };
-    click(cx, "service-technical-heading");
-    assert!(cx.debug_bounds("service-sessions-section").is_some());
-    assert!(cx.debug_bounds("service-endpoint").is_some());
-    assert!(cx.debug_bounds("service-delete-local").is_some());
-    click(cx, "service-technical-heading");
-    assert!(cx.debug_bounds("service-sessions-section").is_none());
-    assert!(cx.debug_bounds("service-delete-local").is_none());
-    click(cx, "service-models-heading");
-    assert!(cx.debug_bounds("service-models-section").is_some());
     click(cx, "service-row-1");
-    assert!(cx.debug_bounds("service-models-section").is_none());
-    assert!(cx.debug_bounds("service-sessions-section").is_none());
+    assert!(cx.debug_bounds("service-list").is_none());
+    assert!(cx.debug_bounds("service-details").is_some());
+    assert!(cx.debug_bounds("service-detail-back").is_some());
+    assert!(cx.debug_bounds("service-models-section").is_some());
+    assert!(cx.debug_bounds("service-sessions-section").is_some());
+    assert!(
+        cx.debug_bounds("service-delete-local").is_none(),
+        "imported services cannot be deleted here"
+    );
     cx.update(|_, cx| {
         app.read_with(cx, |app, _| {
             assert_eq!(
                 serde_json::to_value(&app.store.session_defaults).unwrap(),
-                before
+                before,
+                "opening a service never changes defaults"
             );
             assert_eq!(
                 app.connection_settings
@@ -1586,23 +1564,12 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
         cx.debug_bounds("service-edit-local").is_some(),
         "imported services can be edited locally"
     );
-    cx.simulate_resize(size(px(850.), px(700.)));
-    draw(cx);
-    assert!(cx.debug_bounds("service-list").is_none());
-    assert!(cx.debug_bounds("service-detail-back").is_some());
     click(cx, "service-detail-back");
     assert!(cx.debug_bounds("service-list").is_some());
     assert!(cx.debug_bounds("service-details").is_none());
     click(cx, "service-row-0");
     assert!(cx.debug_bounds("service-edit-local").is_some());
-    assert!(cx.debug_bounds("service-detail-back").is_some());
-    assert!(cx.debug_bounds("service-list").is_none());
-    assert!(cx.debug_bounds("service-model-default-1").is_none());
-    click(cx, "service-models-heading");
-    assert!(cx.debug_bounds("service-models-section").is_some());
-    click(cx, "service-models-heading");
-    assert!(cx.debug_bounds("service-model-default-1").is_none());
-    click(cx, "service-models-heading");
+    assert!(cx.debug_bounds("service-delete-local").is_some());
     click(cx, "service-model-default-1");
     settle_ai_save(&app, cx);
     cx.update(|_, cx| {
@@ -1630,13 +1597,14 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
             )
         })
     });
-    // Esc backs out of the inline detail before leaving the settings workspace.
+    // Esc backs out of the detail before leaving the settings workspace.
     cx.update(|window, cx| app.update(cx, |app, cx| app.settings_ui.focus.focus(window, cx)));
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(cx.debug_bounds("service-list").is_some());
     cx.update(|_, cx| app.read_with(cx, |app, _| assert!(app.settings_ui.open)));
-    // Engine changes must not leave another engine's service in the detail pane.
+    // Engine changes must not leave another engine's service in the detail.
+    click(cx, "service-row-0");
     click(cx, "settings-engine-0");
     cx.update(|_, cx| {
         app.read_with(cx, |app, _| {
@@ -1872,10 +1840,7 @@ fn settings_change_defaults_opens_new_session_controls(cx: &mut TestAppContext) 
     let (app, cx) = fixture(cx);
     cx.update(|window, cx| app.update(cx, |app, cx| app.select_settings_page(8, window, cx)));
     draw(cx);
-    let button = cx
-        .debug_bounds("settings-breadcrumb-parent")
-        .unwrap()
-        .center();
+    let button = cx.debug_bounds("settings-nav-3").unwrap().center();
     cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
     draw(cx);

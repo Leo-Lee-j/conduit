@@ -1,4 +1,4 @@
-//! 「通用 → 网络代理」：Conduit 请求与 CLI 子进程的出站代理。
+//! Network and remote connections, including the outbound proxy editor.
 use super::*;
 use conduit::network::{ProxyKind, ProxyMode, ProxySettings};
 
@@ -291,11 +291,19 @@ impl Render for ProxyEditor {
 }
 
 impl ConduitApp {
-    pub(super) fn network_settings_section(
-        &self,
-        view: Entity<Self>,
-        disabled: bool,
-    ) -> SettingGroup {
+    pub(super) fn settings_network_page(&self, disabled: bool, view: Entity<Self>) -> SettingPage {
+        settings_page(
+            conduit::i18n::text_static("settings.navigation.network"),
+            FullIconName::Network,
+        )
+        .groups(vec![
+            self.network_settings_section(view.clone(), disabled),
+            #[cfg(feature = "remote")]
+            self.remote_settings_section(view, disabled),
+        ])
+    }
+
+    fn network_settings_section(&self, view: Entity<Self>, disabled: bool) -> SettingGroup {
         let status = proxy_status(&self.store.network.proxy);
         settings_section(text("section")).items(vec![
             SettingItem::new(
@@ -324,7 +332,6 @@ impl ConduitApp {
                         )
                 }),
             )
-            .icon(FullIconName::Globe)
             .description(settings_description(text("description")))
             .disabled(disabled),
         ])

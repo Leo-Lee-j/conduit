@@ -22,6 +22,8 @@ pub struct EngineCapabilities {
     pub model_services: bool,
     pub mcp_toggle: bool,
     pub question_kinds: &'static [&'static str],
+    /// Shown nowhere in the UI; kept for the registry contract and its tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub protocol: &'static str,
 }
 

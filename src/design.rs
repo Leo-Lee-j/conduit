@@ -8,6 +8,7 @@
 mod artboards;
 pub(crate) mod board_manifest;
 mod capture;
+pub(crate) mod media;
 mod paths;
 mod project_types;
 pub(crate) mod revision_diff;

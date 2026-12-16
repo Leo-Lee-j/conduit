@@ -568,6 +568,8 @@ pub struct QueuedMessage {
 pub struct Store {
     #[serde(default)]
     pub design: crate::design::DesignState,
+    #[serde(default)]
+    pub media: crate::design::media::State,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub child_bindings: std::collections::HashMap<u64, crate::subagents::ChildBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -821,6 +823,7 @@ impl Store {
                 usage_ledger: Default::default(),
                 workflow: Default::default(),
                 design: Default::default(),
+                media: Default::default(),
                 reviews: Default::default(),
                 queued_messages: Default::default(),
                 cli: Default::default(),
@@ -849,6 +852,7 @@ impl Store {
         }
         let legacy = state.version == 1;
         state.design.validate().map_err(anyhow::Error::msg)?;
+        state.media.recover();
         let mut paths = HashSet::new();
         let mut usage_path_aliases = HashMap::new();
         let mut sessions = HashSet::new();
@@ -1528,6 +1532,7 @@ mod tests {
         let path = directory.join("state.json");
         let mut store = Store {
             design: Default::default(),
+            media: Default::default(),
             child_bindings: Default::default(),
             child_commands: Default::default(),
             version: 2,

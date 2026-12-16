@@ -386,6 +386,11 @@ impl ConduitApp {
         if let Some(reason) = target.and_then(|id| self.child_resume_blocked(id)) {
             return Err(reason);
         }
+        if self.media_saving()
+            && target.is_some_and(|id| self.store.design.conversation_owner(id).is_some())
+        {
+            return Err(conduit::i18n::text("media.changed"));
+        }
         #[cfg(feature = "remote")]
         if target.is_some_and(|id| self.remote_permission_save_pending(id)) {
             return Err(conduit::i18n::text("remote_desktop.permission_saving"));
@@ -640,11 +645,18 @@ impl ConduitApp {
             };
         let launch_permission =
             if design_confined && tool_policy != crate::cli_adapter::ToolPolicy::Automation {
-                PermissionLevel::WorkspaceWrite
+                self.store.media.policy(id).permission()
             } else {
                 tool_policy.permission(permission)
             };
-        let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
+        let mut prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
+        if design_confined
+            && launch_permission == PermissionLevel::WorkspaceWrite
+            && tool_policy == crate::cli_adapter::ToolPolicy::Chat
+            && matches!(intent, crate::commands::RequestIntent::Message)
+        {
+            self.attach_media_tools(id, provider, &prefix, &mut route, &mut prompt);
+        }
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
             provider,
@@ -655,7 +667,7 @@ impl ConduitApp {
             prompt,
             native_id,
             model: model.clone(),
-            permission,
+            permission: launch_permission,
             tool_policy,
             effort,
             route: std::mem::take(&mut route),

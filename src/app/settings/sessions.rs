@@ -39,9 +39,7 @@ fn preference_toggle(
 }
 
 fn preference_section(title: &'static str) -> SettingGroup {
-    settings_section(conduit::i18n::text_static(title))
-        .w_full()
-        .item_icon(FullIconName::MessageSquare)
+    settings_section(conduit::i18n::text_static(title)).w_full()
 }
 
 impl ConduitApp {
@@ -69,6 +67,9 @@ impl ConduitApp {
             return page.groups([
                 self.settings_conversation_display_group(disabled, view.clone()),
                 self.settings_conversation_permission_group(disabled, view.clone()),
+                preference_section("settings.preferences.naming").items(naming),
+                preference_section("settings.sessions.empty_cleanup").items(cleanup),
+                preference_section("settings.sessions.auto_archive").items(archive),
             ]);
         }
         page.groups([
@@ -207,21 +208,21 @@ impl ConduitApp {
                     menu
                 })
         });
-        preference_section("settings.preferences.permissions").item(
-            SettingItem::new(
-                conduit::i18n::text_static("settings.general.default_session_permission"),
-                permission_field,
-            )
-            .layout(gpui_kit::Axis::Horizontal)
-            .description(settings_description(conduit::i18n::text_static(
-                if permission == PermissionLevel::FullAccess {
-                    "settings.sessions.permission_risk"
-                } else {
-                    "settings.preferences.permissions_hint"
-                },
-            )))
-            .disabled(disabled),
+        let item = SettingItem::new(
+            conduit::i18n::text_static("settings.general.default_session_permission"),
+            permission_field,
         )
+        .layout(gpui_kit::Axis::Horizontal)
+        .disabled(disabled);
+        // Only the full-access risk is worth a line of copy.
+        let item = if permission == PermissionLevel::FullAccess {
+            item.description(settings_description(conduit::i18n::text_static(
+                "settings.sessions.permission_risk",
+            )))
+        } else {
+            item
+        };
+        preference_section("settings.preferences.permissions").item(item)
     }
 
     fn settings_conversation_display_group(

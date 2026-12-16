@@ -43,8 +43,7 @@ impl ConduitApp {
             .w_full()
             .flex_wrap()
             .gap_2()
-            .child(tabs)
-            .child(caption(text("application_scope")));
+            .child(tabs);
         SettingsContent::new(if discover {
             self.settings_plugin_catalog(view)
         } else {

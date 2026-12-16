@@ -179,25 +179,38 @@ fn accordion_fields(
     )
 }
 
-/// The same compact surface frames standard rows and custom settings content.
+/// A row inside a grouped list: no surface of its own, separated from its
+/// neighbours by the group's dividers.
 fn settings_row_style() -> StyleRefinement {
-    settings_group_style()
-        .min_h(ui_text_size(60.))
+    StyleRefinement::default()
+        .min_w_0()
+        .min_h(ui_text_size(56.))
         .justify_center()
         .px_4()
         .py_3()
 }
 
+/// One surface per section, with rows separated by hairlines, so a page reads
+/// as a few grouped lists rather than a stack of equally weighted cards.
 pub(super) fn settings_section(title: impl Into<SharedString>) -> SettingGroup {
     SettingGroup::new()
         .variant(GroupBoxVariant::Normal)
         .title(title)
         .gap_2()
-        .text_size(ui_text_size(14.))
-        .font_medium()
+        .text_size(ui_text_size(13.))
+        .font_semibold()
+        .text_color(rgb(palette().muted))
         .item_style(&settings_row_style())
-        .item_icon(FullIconName::Settings)
-        .content_style(&StyleRefinement::default().gap_1().font_normal())
+        .item_dividers(settings_divider())
+        .content_style(
+            &settings_group_style()
+                .p_0()
+                .gap_0()
+                .overflow_hidden()
+                .text_size(ui_text_size(14.))
+                .font_normal()
+                .text_color(rgb(palette().text)),
+        )
 }
 
 /// Plain library descriptions inherit the same 14px size as their labels.
@@ -557,6 +570,11 @@ mod extension_management;
 mod general;
 mod management;
 mod model_management;
+mod ui;
+use ui::{
+    settings_block, settings_divider, settings_list, settings_list_note, settings_list_row,
+    settings_page_body, settings_row, settings_row_text, settings_section_heading,
+};
 mod services;
 use management::{management_badge, management_body, management_toolbar};
 #[path = "settings/models.rs"]

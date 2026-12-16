@@ -58,6 +58,7 @@ impl ConduitApp {
         let (manage_host, manage_workspace) = (host.to_owned(), workspace.to_owned());
         let refresh_host = host.to_owned();
         let (menu_manage, menu_refresh) = (app.clone(), app.clone());
+        let menu_hosts = app.clone();
         let enabled = self.remote_create_engine(host, workspace, cx).is_some();
         let (host, workspace) = (host.to_owned(), workspace.to_owned());
         menu.min_w(px(150.))
@@ -91,6 +92,13 @@ impl ConduitApp {
                     .on_click(move |_, _, cx| {
                         menu_refresh
                             .update(cx, |this, cx| this.refresh_remote_host(&refresh_host, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(conduit::i18n::text("remote_desktop.manage_hosts"))
+                    .icon(FullIconName::Network)
+                    .on_click(move |_, window, cx| {
+                        menu_hosts.update(cx, |app, cx| app.open_remote_hosts(window, cx));
                     }),
             )
     }
@@ -479,7 +487,7 @@ impl ConduitApp {
                         gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.remote_desktop_dialog(window, cx);
+                        this.open_remote_hosts(window, cx);
                     }))
                     .child(
                         h_flex()

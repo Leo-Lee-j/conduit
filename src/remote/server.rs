@@ -232,7 +232,7 @@ impl Host {
                 let mut saved = super::access::Access::new(origin);
                 saved.devices = devices.iter().map(saved_device).collect();
                 super::access::save(path, &saved).map_err(|error| {
-                    std::io::Error::other(format!("Could not save Web control access: {error}"))
+                    std::io::Error::other(format!("Could not save remote access settings: {error}"))
                 })?;
                 devices
             }

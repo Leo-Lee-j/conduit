@@ -22,9 +22,10 @@ fn pet_setting_row(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.))
-        .px_3()
-        .py_1()
+        .gap_4()
+        .min_h(ui_text_size(56.))
+        .px_4()
+        .py_3()
         .child(
             div()
                 .flex_1()
@@ -359,15 +360,17 @@ impl ConduitApp {
                     }),
             );
         }
-        content = content.child(resources);
         if state.entries.is_empty() && !state.busy {
-            content = content.child(
-                v_flex()
-                    .py_4()
-                    .gap_2()
-                    .child(div().text_size(ui_text_size(14.)).child(text("empty"))),
+            resources = resources.child(
+                resource_row().child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .text_color(rgb(palette().muted))
+                        .child(text("empty")),
+                ),
             );
         }
+        content = content.child(resources);
         if !state.errors.is_empty() {
             content = content.child(
                 v_flex()
@@ -380,21 +383,52 @@ impl ConduitApp {
                     .children(state.errors.iter().map(|error| caption(error.clone()))),
             );
         }
+        // Built-in features that used to be navigation sub-items.
+        let pet_view = view.clone();
+        content = content.child(settings_block(
+            Some(text("features").into()),
+            None,
+            settings_list([
+                self.settings_run_configs_row(view),
+                settings_list_row()
+                    .id("plugins-open-encourager")
+                    .debug_selector(|| "plugins-open-encourager".into())
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(palette().surface_hover)))
+                    .child(settings_row_text(
+                        conduit::i18n::text_static("encourager.title"),
+                        None,
+                    ))
+                    .child(
+                        Icon::new(FullIconName::ChevronRight)
+                            .small()
+                            .text_color(rgb(palette().muted)),
+                    )
+                    .on_click(move |_, _, cx| {
+                        pet_view.update(cx, |app, cx| {
+                            app.settings_ui.group = Some(1);
+                            cx.notify();
+                        })
+                    })
+                    .into_any_element(),
+            ]),
+        ));
         content.into_any_element()
     }
 
     fn settings_run_configs(&self, view: Entity<Self>) -> AnyElement {
-        let title = conduit::i18n::text_static("run_configs.title");
-        h_flex()
+        settings_list([self.settings_run_configs_row(view)])
             .id("run-configs-settings-card")
             .debug_selector(|| "run-configs-settings-card".into())
-            .w_full()
-            .refine_style(&settings_group_style())
-            .gap_2()
-            .items_center()
-            .child(Icon::new(FullIconName::Play).small())
-            .child(div().flex_1().font_medium().child(title))
-            .child(
+            .into_any_element()
+    }
+
+    fn settings_run_configs_row(&self, view: Entity<Self>) -> AnyElement {
+        let title = conduit::i18n::text_static("run_configs.title");
+        settings_row(
+            title,
+            None,
+            Some(
                 Switch::new("run-configs-plugin-toggle")
                     .small()
                     .checked(self.store.ui.run_configs_enabled)
@@ -402,9 +436,10 @@ impl ConduitApp {
                     .disabled(!self.writable || self.closing)
                     .on_click(move |value, window, cx| {
                         view.update(cx, |app, cx| app.toggle_run_configs(*value, window, cx));
-                    }),
-            )
-            .into_any_element()
+                    })
+                    .into_any_element(),
+            ),
+        )
     }
 
     fn settings_encourager_content(&self, view: Entity<Self>) -> AnyElement {

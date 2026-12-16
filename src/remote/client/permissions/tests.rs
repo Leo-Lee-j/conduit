@@ -33,6 +33,10 @@ fn execution_permission_snapshots_reject_invalid_and_inconsistent_policies() {
     confined["choices"] = json!(["workspace_write"]);
     confined["can_change"] = json!(false);
     assert!(Permissions::parse(confined.clone(), "42").is_ok());
+    confined["permission"] = json!("read_only");
+    confined["choices"] = json!(["read_only"]);
+    assert!(Permissions::parse(confined.clone(), "42").is_ok());
+    confined["choices"] = json!(["full_access"]);
     confined["permission"] = json!("full_access");
     assert!(Permissions::parse(confined, "42").is_err());
     let mut busy = parsed.clone();

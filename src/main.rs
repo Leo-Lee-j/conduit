@@ -57,6 +57,15 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--design-media-stdio")
+    {
+        if design::media::bridge::stdio().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     // First, before anything can fail: release builds have no console, so
     // this bounded file is the only trace a panic leaves on a user machine.
     conduit::diagnostics::install_panic_hook();

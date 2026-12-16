@@ -1298,7 +1298,7 @@ $("model-form").addEventListener("submit", (event) => {
 const permissionLabels = {read_only:"只读", workspace_write:"工作区写入", full_access:"完全访问"};
 
 function validPermissions(state, id) {
-  const choices = state?.confined ? ["workspace_write"] : Object.keys(permissionLabels);
+  const choices = state?.confined ? [state.permission === "read_only" ? "read_only" : "workspace_write"] : Object.keys(permissionLabels);
   return state?.session_id === id && typeof state.version === "string" && state.version.length >= 3
     && state.version.length <= 128 && !/[\x00-\x1f\x7f]/.test(state.version)
     && ["claude","codex","opencode","qoder","gemini"].includes(state.engine)
@@ -1313,7 +1313,7 @@ function renderPermission() {
   const state = model.permissions;
   $("permission-description").textContent = state?.descriptions?.[$("permission-level").value] || "";
   $("permission-hint").textContent = model.permissionsStale ? "设置已变化或保存未完成，请重新打开执行权限后再保存。"
-    : state?.confined ? "设计会话固定使用工作区权限。"
+    : state?.confined ? "设计会话的权限只能在主机上修改。"
     : !state?.can_change ? "会话正在运行、排队或保存，请结束后再修改。" : "保存成功后对下一条消息生效。";
   controls();
 }

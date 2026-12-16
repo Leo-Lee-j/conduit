@@ -107,33 +107,20 @@ impl ConduitApp {
         let disabled = !self.writable || self.closing;
         let editor = self.settings_ui.review_experience_edit.clone();
         let workspace = selected_workspace.clone();
-        let rows = if workspaces.is_empty() {
-            div()
-                .w_full()
-                .py_6()
-                .text_color(rgb(palette().muted))
-                .child(label("settings.review_experiences.no_workspace"))
-                .into_any_element()
+        let rows: Vec<AnyElement> = if workspaces.is_empty() {
+            vec![settings_list_note(label(
+                "settings.review_experiences.no_workspace",
+            ))]
         } else if experiences.is_empty() {
-            div()
-                .w_full()
-                .py_6()
-                .text_color(rgb(palette().muted))
-                .child(if all_count == 0 {
-                    label("settings.review_experiences.empty")
-                } else {
-                    label("settings.review_experiences.no_results")
-                })
-                .into_any_element()
+            vec![settings_list_note(if all_count == 0 {
+                label("settings.review_experiences.empty")
+            } else {
+                label("settings.review_experiences.no_results")
+            })]
         } else {
-            v_flex()
-                .id("review-experience-list")
-                .debug_selector(|| "review-experience-list".into())
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .children(experiences.into_iter().map(|experience| {
+            experiences
+                .into_iter()
+                .map(|experience| {
                     let editing = editor
                         .as_ref()
                         .filter(|(editing_id, _)| *editing_id == experience.id)
@@ -145,80 +132,56 @@ impl ConduitApp {
                         disabled,
                         view.clone(),
                     )
-                }))
-                .into_any_element()
+                })
+                .collect()
         };
 
         let error = self.settings_ui.review_experience_error.clone();
         let count_label = format!("{filtered_count} / {all_count}");
-        let page = v_flex()
-            .id("review-experiences-page")
-            .debug_selector(|| "review-experiences-page".into())
-            .w_full()
-            .h_full()
-            .min_w_0()
-            .min_h_0()
-            .gap_3()
-            .px(settings_content_inset())
-            .py_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_medium()
-                            .text_size(ui_text_size(18.))
-                            .child(label("settings.review_experiences.title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .whitespace_normal()
-                            .child(label("settings.review_experiences.description")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(label("settings.review_experiences.workspace")),
-                    )
-                    .child(workspace_picker),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .debug_selector(|| "review-experience-filter".into())
-                            .flex_1()
-                            .min_w_0()
-                            .child(settings_input(&filter).w_full()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(count_label),
-                    ),
-            )
-            .when_some(error, |page, error| {
-                page.child(
+        let page = settings_page_body("review-experiences-page")
+            .child(settings_list([settings_row(
+                label("settings.review_experiences.workspace"),
+                None,
+                Some(
                     div()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().danger_text))
-                        .child(error),
-                )
-            })
-            .child(rows);
+                        .w(ui_text_size(280.))
+                        .max_w_full()
+                        .child(workspace_picker)
+                        .into_any_element(),
+                ),
+            )]))
+            .child(settings_block(
+                Some(
+                    format!(
+                        "{} {count_label}",
+                        label("settings.review_experiences.title")
+                    )
+                    .into(),
+                ),
+                Some(
+                    div()
+                        .debug_selector(|| "review-experience-filter".into())
+                        .w(ui_text_size(240.))
+                        .child(settings_input(&filter).w_full())
+                        .into_any_element(),
+                ),
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .when_some(error, |block, error| {
+                        block.child(
+                            div()
+                                .text_size(ui_text_size(12.))
+                                .text_color(rgb(palette().danger_text))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        settings_list(rows)
+                            .id("review-experience-list")
+                            .debug_selector(|| "review-experience-list".into()),
+                    ),
+            ));
         SettingsContent::new(page)
     }
 }
@@ -372,9 +335,8 @@ fn experience_row(
         .w_full()
         .min_w_0()
         .gap_2()
+        .px_4()
         .py_3()
-        .border_b_1()
-        .border_color(rgb(palette().border))
         .child(
             h_flex()
                 .w_full()
@@ -390,13 +352,12 @@ fn experience_row(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(ui_text_size(13.))
-                                .font_medium()
+                                .text_size(ui_text_size(14.))
                                 .child(experience.source_path),
                         )
                         .child(
                             div()
-                                .text_size(ui_text_size(11.))
+                                .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().muted))
                                 .child(source),
                         ),

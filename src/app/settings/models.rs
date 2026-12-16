@@ -791,7 +791,7 @@ impl Render for ProviderEditor {
 }
 
 impl ConduitApp {
-    pub(super) fn open_provider_editor(
+    pub(in crate::app) fn open_provider_editor(
         &mut self,
         provider: Option<ModelProvider>,
         window: &mut Window,

@@ -256,7 +256,7 @@ impl ConduitApp {
                     .flex_shrink_0()
                     .px(settings_content_inset())
                     .py_2()
-                    .child(self.settings_breadcrumbs(searching, view)),
+                    .child(self.settings_page_header(searching, view)),
             )
             .child(
                 v_flex()

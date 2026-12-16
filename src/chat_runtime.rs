@@ -348,8 +348,8 @@ impl ChatRuntime {
             prompt,
             native_id,
             model,
-            // Every engine starts a design run at workspace scope, never full access.
-            permission: if design_confined {
+            // Confinement is a ceiling, not a grant to a read-only conversation.
+            permission: if design_confined && permission == PermissionLevel::FullAccess {
                 PermissionLevel::WorkspaceWrite
             } else {
                 permission

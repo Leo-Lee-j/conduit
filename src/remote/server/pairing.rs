@@ -63,7 +63,7 @@ impl Host {
     pub(crate) fn pairing_link(&self, refresh: bool) -> std::io::Result<PairingLink> {
         let mut identity = self.identity();
         if !self.active() {
-            return Err(std::io::Error::other("Web control is stopped."));
+            return Err(std::io::Error::other("Remote access is stopped."));
         }
         if identity.pairing_scope.empty() {
             return Err(std::io::Error::other(conduit::i18n::text(

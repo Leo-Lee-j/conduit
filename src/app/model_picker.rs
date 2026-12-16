@@ -891,18 +891,16 @@ impl ConduitApp {
     pub(super) fn permission_picker(&self, view: Entity<Self>) -> AnyElement {
         let binding = self.composer_binding();
         let provider = self.composer_selection_for(&binding).engine;
-        // Design conversations always run confined to their managed directory.
-        let design = self
+        if let Some(id) = self.send_target(true)
+            && self.store.design.conversation_owner(id).is_some()
+        {
+            return self.design_permission_button(id, view);
+        }
+        let permission = self
             .send_target(true)
-            .is_some_and(|id| self.store.design.conversation_owner(id).is_some());
-        let permission = if design {
-            PermissionLevel::WorkspaceWrite
-        } else {
-            self.send_target(true)
-                .and_then(|id| self.session(id))
-                .map(|session| session.permission)
-                .unwrap_or(self.composer_permission())
-        };
+            .and_then(|id| self.session(id))
+            .map(|session| session.permission)
+            .unwrap_or(self.composer_permission());
         let run = self
             .send_target(true)
             .and_then(|id| self.session_control.runs.get(&id));
@@ -926,7 +924,7 @@ impl ConduitApp {
             .accessibility_label(label)
             .searchable(false)
             .menu_width(px(320.))
-            .disabled(!self.writable || self.closing || design)
+            .disabled(!self.writable || self.closing)
             .render_trigger(move |window, cx| {
                 let glyph = window.use_keyed_state("permission-glyph", cx, |_, _| {
                     glyph_swap::GlyphSwap::default()

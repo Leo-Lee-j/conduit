@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, SharedString, StyleRefinement, Styled,
+    AnyElement, App, Hsla, IntoElement, ParentElement as _, SharedString, StyleRefinement, Styled,
     Window, prelude::FluentBuilder as _,
 };
 
@@ -20,6 +20,7 @@ pub struct SettingGroup {
     content_style: StyleRefinement,
     item_style: Option<StyleRefinement>,
     item_icon: Option<Icon>,
+    item_dividers: Option<Hsla>,
     footer: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     variant: Option<GroupBoxVariant>,
     title_in_content: bool,
@@ -43,6 +44,7 @@ impl SettingGroup {
             content_style: StyleRefinement::default(),
             item_style: None,
             item_icon: None,
+            item_dividers: None,
             footer: None,
             variant: None,
             title_in_content: false,
@@ -97,6 +99,13 @@ impl SettingGroup {
     /// Default leading icon for rows that do not provide their own icon.
     pub fn item_icon(mut self, icon: impl Into<Icon>) -> Self {
         self.item_icon = Some(icon.into());
+        self
+    }
+
+    /// Separate styled items with a top border of `color` instead of gaps, so
+    /// the group reads as one list. Only applies with [`Self::item_style`].
+    pub fn item_dividers(mut self, color: impl Into<Hsla>) -> Self {
+        self.item_dividers = Some(color.into());
         self
     }
 
@@ -191,6 +200,10 @@ impl SettingGroup {
                     .w_full()
                     .min_w_0()
                     .refine_style(style)
+                    .when_some(
+                        self.item_dividers.filter(|_| visible_item_ix > 0),
+                        |row, color| row.border_t_1().border_color(color),
+                    )
                     .child(item)
                     .into_any_element()
             } else if title_inside {
