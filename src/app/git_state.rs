@@ -44,6 +44,7 @@ pub(super) struct GitUi {
     pub(super) tag_expanded: HashSet<PathBuf>,
     /// Row selection for file operations, independent of commit checkboxes.
     pub(super) highlighted_files: HashMap<PathBuf, HashSet<String>>,
+    pub(super) highlighted_file_anchor: HashMap<PathBuf, String>,
     pub(super) stash_active: bool,
     pub(super) stash_probe: Option<git::StashProbe>,
     pub(super) stashes: Option<Vec<git::StashEntry>>,
@@ -82,6 +83,7 @@ impl Default for GitUi {
             known_files: HashMap::new(),
             tag_expanded: HashSet::new(),
             highlighted_files: HashMap::new(),
+            highlighted_file_anchor: HashMap::new(),
             stash_active: false,
             stash_probe: None,
             stashes: None,

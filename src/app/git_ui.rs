@@ -294,6 +294,84 @@ impl ConduitApp {
             selected.clear();
             selected.insert(file.to_owned());
         }
+        self.git
+            .highlighted_file_anchor
+            .insert(workspace.to_path_buf(), file.to_owned());
+        cx.notify();
+    }
+
+    fn highlight_git_file_range(
+        &mut self,
+        workspace: &Path,
+        file: &str,
+        additive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_workspace_path().as_deref() != Some(workspace) {
+            return;
+        }
+        let mut ordered_files = Vec::new();
+        if let Some(snapshot) = &self.git.snapshot {
+            for kind in GitChangeGroup::ALL {
+                if self.git.collapsed_groups.contains(&(kind, None)) {
+                    continue;
+                }
+                let mut files: Vec<_> = snapshot
+                    .files
+                    .iter()
+                    .filter(|file| kind.contains(file))
+                    .collect();
+                if self.git.file_order == GitFileOrder::Review {
+                    crate::review::risk::prioritize_changes(&mut files);
+                }
+                if self.git.file_order == GitFileOrder::Status && kind == GitChangeGroup::Changes {
+                    for status in [
+                        git::ChangeKind::Added,
+                        git::ChangeKind::Modified,
+                        git::ChangeKind::Deleted,
+                    ] {
+                        if !self.git.collapsed_groups.contains(&(kind, Some(status))) {
+                            ordered_files.extend(
+                                files
+                                    .iter()
+                                    .filter(|file| kind.change_kind(file) == status)
+                                    .map(|file| &file.path),
+                            );
+                        }
+                    }
+                } else {
+                    ordered_files.extend(files.iter().map(|file| &file.path));
+                }
+            }
+        }
+        let anchor = self
+            .git
+            .highlighted_file_anchor
+            .entry(workspace.to_path_buf())
+            .or_insert_with(|| file.to_owned())
+            .clone();
+        let Some(anchor_index) = ordered_files.iter().position(|path| *path == &anchor) else {
+            self.highlight_git_file(workspace, file, additive, cx);
+            return;
+        };
+        let Some(file_index) = ordered_files.iter().position(|path| *path == file) else {
+            return;
+        };
+        let start = anchor_index.min(file_index);
+        let end = anchor_index.max(file_index);
+        let selected = self
+            .git
+            .highlighted_files
+            .entry(workspace.to_path_buf())
+            .or_default();
+        if !additive {
+            selected.clear();
+        }
+        selected.extend(
+            ordered_files[start..=end]
+                .iter()
+                .map(|path| (*path).clone()),
+        );
         cx.notify();
     }
 
@@ -2666,6 +2744,14 @@ impl ConduitApp {
                 if let Some(highlighted) = self.git.highlighted_files.get_mut(&path) {
                     highlighted.retain(|path| snapshot.files.iter().any(|file| file.path == *path));
                 }
+                if self
+                    .git
+                    .highlighted_file_anchor
+                    .get(&path)
+                    .is_some_and(|anchor| !snapshot.files.iter().any(|file| file.path == *anchor))
+                {
+                    self.git.highlighted_file_anchor.remove(&path);
+                }
                 self.refresh_diff_documents(&path, &snapshot, window, cx);
                 self.update_tree_git_status(&path, &snapshot);
                 self.git
@@ -3050,12 +3136,21 @@ impl ConduitApp {
                             }
                             row_app.update(cx, |this, cx| {
                                 this.git_files_focus.focus(window, cx);
-                                this.highlight_git_file(
-                                    &row_workspace,
-                                    &row_path,
-                                    event.modifiers().control,
-                                    cx,
-                                );
+                                if event.modifiers().shift {
+                                    this.highlight_git_file_range(
+                                        &row_workspace,
+                                        &row_path,
+                                        event.modifiers().control,
+                                        cx,
+                                    );
+                                } else {
+                                    this.highlight_git_file(
+                                        &row_workspace,
+                                        &row_path,
+                                        event.modifiers().control,
+                                        cx,
+                                    );
+                                }
                             });
                         })
                         .on_double_click(move |_, window, cx| {

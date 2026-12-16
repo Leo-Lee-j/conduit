@@ -4148,6 +4148,67 @@ mod git_navigation_tests {
     }
 
     #[gpui_kit::test]
+    fn commit_rows_shift_select_visible_ranges(cx: &mut TestAppContext) {
+        fn shift_click(cx: &mut VisualTestContext, selector: &'static str, control: bool) {
+            let point = cx.debug_bounds(selector).unwrap().center();
+            let modifiers = Modifiers {
+                shift: true,
+                control,
+                ..Modifiers::default()
+            };
+            cx.simulate_mouse_move(point, None, modifiers);
+            cx.simulate_mouse_down(point, MouseButton::Left, modifiers);
+            cx.simulate_mouse_up(point, MouseButton::Left, modifiers);
+            draw(cx);
+        }
+        let repo = Repo::new();
+        std::fs::write(repo.0.join("other.txt"), "other\n").unwrap();
+        let (app, cx) = commit_panel(cx, &repo);
+        click(cx, "git-group-Untracked");
+        let checked = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].clone());
+        let assert_selected = |cx: &mut VisualTestContext, paths: &[&str]| {
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(
+                    app.git.highlighted_files[&repo.0],
+                    paths.iter().map(|path| (*path).to_owned()).collect()
+                );
+                assert_eq!(app.git.selected_files[&repo.0], checked);
+            });
+        };
+        shift_click(cx, "git-change-file-Untracked-other.txt", false);
+        assert_selected(cx, &["other.txt"]);
+        shift_click(cx, "git-change-file-Changes-src/main.rs", false);
+        assert_selected(cx, &["src/main.rs", "new file.txt", "other.txt"]);
+        shift_click(cx, "git-change-file-Untracked-new file.txt", false);
+        assert_selected(cx, &["new file.txt", "other.txt"]);
+        click(cx, "git-change-file-Changes-src/main.rs");
+        shift_click(cx, "git-change-file-Untracked-other.txt", false);
+        assert_selected(cx, &["src/main.rs", "new file.txt", "other.txt"]);
+        click(cx, "git-change-file-Changes-src/main.rs");
+        let point = cx
+            .debug_bounds("git-change-file-Untracked-other.txt")
+            .unwrap()
+            .center();
+        let modifiers = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        cx.simulate_mouse_move(point, None, modifiers);
+        cx.simulate_mouse_down(point, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(point, MouseButton::Left, modifiers);
+        draw(cx);
+        shift_click(cx, "git-change-file-Untracked-new file.txt", true);
+        assert_selected(cx, &["src/main.rs", "new file.txt", "other.txt"]);
+        click(cx, "git-change-file-Changes-src/main.rs");
+        click(cx, "git-group-Changes");
+        shift_click(cx, "git-change-file-Untracked-other.txt", false);
+        assert_selected(cx, &["other.txt"]);
+        shift_click(cx, "git-change-file-Untracked-new file.txt", false);
+        assert_selected(cx, &["new file.txt", "other.txt"]);
+    }
+
+    #[gpui_kit::test]
     fn commit_rows_select_independently_and_batch_stage_unstage_delete(cx: &mut TestAppContext) {
         fn mouse_row(
             cx: &mut VisualTestContext,
