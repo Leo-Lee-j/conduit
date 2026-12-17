@@ -3,6 +3,104 @@
 use super::*;
 use std::borrow::Cow;
 
+pub(super) fn image_attachment_hover_card<E>(
+    id: impl Into<ElementId>,
+    path: PathBuf,
+    trigger: E,
+) -> AnyElement
+where
+    E: IntoElement + 'static,
+{
+    if !crate::workspace_files::is_image(&path) {
+        return trigger.into_any_element();
+    }
+
+    gpui_kit::component::hover_card::HoverCard::new(id)
+        .trigger(trigger)
+        .content(move |_, _, cx| cx.new(|cx| ImageAttachmentPreview::new(path.clone(), cx)))
+        .into_any_element()
+}
+
+struct ImageAttachmentPreview {
+    path: PathBuf,
+    image: Option<Arc<RenderImage>>,
+    loading: bool,
+    _task: Task<()>,
+}
+
+impl ImageAttachmentPreview {
+    fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut preview = Self {
+            path: path.clone(),
+            image: None,
+            loading: true,
+            _task: Task::ready(()),
+        };
+        preview._task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (workspace, filename) = path
+                        .parent()
+                        .zip(path.file_name())
+                        .ok_or_else(|| "invalid image path".to_owned())?;
+                    let file =
+                        crate::workspace_files::read_image(&crate::workspace_files::FileKey {
+                            workspace: workspace.to_path_buf(),
+                            relative: PathBuf::from(filename),
+                        })?;
+                    let mut pixels = image::imageops::thumbnail(&file.pixels, 640, 480);
+                    for pixel in pixels.pixels_mut() {
+                        // GPUI's RenderImage consumes BGRA pixel data.
+                        pixel.0.swap(0, 2);
+                    }
+                    Ok::<_, String>(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.image = result.ok();
+                this.loading = false;
+                cx.notify();
+            });
+        });
+        preview
+    }
+}
+
+impl Render for ImageAttachmentPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut card = v_flex().items_center().gap_2();
+        if let Some(image) = self.image.clone() {
+            card = card.child(img(image).max_w(px(420.)).max_h(px(320.)));
+            card = card.child(
+                div()
+                    .max_w(px(420.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(palette().muted))
+                    .child(crate::workspace_files::display_path(&self.path)),
+            );
+        } else if self.loading {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::text_static("catalog.loading")),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::text_static(
+                        "workspace_files.invalid_or_unsupported_image",
+                    )),
+            );
+        }
+        card
+    }
+}
+
 pub(super) fn activates_link(event: &ClickEvent) -> bool {
     match event {
         ClickEvent::Mouse(click) => {
@@ -1360,13 +1458,7 @@ impl ConduitApp {
             layout,
             ..
         } = row;
-        let Some(session) = self
-            .store
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.sessions)
-            .find(|session| session.id == session_id)
-        else {
+        let Some(session) = self.session(session_id) else {
             return div().into_any_element();
         };
         let Some(item) = session.messages.get(index) else {
@@ -1384,7 +1476,9 @@ impl ConduitApp {
                 .h(px(0.))
                 .into_any_element();
         }
-        let session_id = session.id;
+        // Keep the shared item alive while tool rows update the app's render caches.
+        let item = &item.clone();
+        let remote = session_id >= REMOTE_MIRROR_BASE;
         let provider = session.provider;
         let edit_group = group.filter(|group| group.edits && group.count > 1);
         let group = group.filter(|group| !group.edits);
@@ -1405,9 +1499,14 @@ impl ConduitApp {
                 cx,
             );
         }
+        let group_key = group.map(|group| session.messages[group.start].key.clone());
         let typography = self.chat_typography();
         let timestamp = message_timestamp(item.created_at.max(session.created_at));
-        let composer_binding = self.chat_composer_binding(session_id);
+        let composer_binding = if remote {
+            None
+        } else {
+            self.chat_composer_binding(session_id)
+        };
         let regenerable = composer_binding.is_some()
             && item.kind == ItemKind::Assistant
             && self.writable
@@ -1440,6 +1539,13 @@ impl ConduitApp {
                     .children(references.iter().enumerate().map(|(file_index, mention)| {
                         let path = Path::new(mention);
                         let link = mention.to_string();
+                        let preview_path = if path.is_absolute() {
+                            path.to_path_buf()
+                        } else {
+                            workspace
+                                .map(|workspace| workspace.path.join(path))
+                                .unwrap_or_else(|| path.to_path_buf())
+                        };
                         let name = path
                             .file_name()
                             .unwrap_or_default()
@@ -1452,7 +1558,7 @@ impl ConduitApp {
                                 .map(|workspace| display_path(&workspace.path.join(path)))
                                 .unwrap_or_else(|| mention.to_string())
                         };
-                        Button::new(SharedString::from(format!(
+                        let chip = Button::new(SharedString::from(format!(
                             "user-file-{index}-{file_index}"
                         )))
                         .ghost()
@@ -1488,6 +1594,15 @@ impl ConduitApp {
                                 .text_size(px(11.))
                                 .text_color(rgb(palette().muted))
                                 .child(name),
+                        );
+                        // A remote path must never resolve to a same-named local image.
+                        if remote {
+                            return chip.disabled(true).into_any_element();
+                        }
+                        image_attachment_hover_card(
+                            SharedString::from(format!("user-file-preview-{index}-{file_index}")),
+                            preview_path,
+                            chip,
                         )
                     }));
                 let copy_id = SharedString::from(format!("user-copy-{}-{}", session_id, item.key));
@@ -1593,7 +1708,6 @@ impl ConduitApp {
             ItemKind::Assistant => {
                 let link_app = cx.entity().downgrade();
                 let reply_range = assistant_reply_range(session, index);
-                let can_branch = crate::branching::point_for_reply(session, index).is_ok();
                 let reply_in_progress = reply_range.end == session.messages.len()
                     && (self.session_control.runs.contains_key(&session_id) || session.interrupted);
                 let show_actions = !reply_in_progress
@@ -1626,8 +1740,14 @@ impl ConduitApp {
                     SharedString::from(format!("reply-message-{}-{}", session_id, item.key));
                 let mut controls = h_flex()
                     .debug_selector(move || format!("reply-controls-{index}"))
-                    // Include both hit targets in layout even when metadata is long.
-                    .w(px(if regenerable { 71. } else { 45. }))
+                    // Each 24px action adds 26px with the gap; copy is pulled 5px left.
+                    .w(px(if remote {
+                        45.
+                    } else if regenerable {
+                        97.
+                    } else {
+                        71.
+                    }))
                     .flex_shrink_0()
                     .gap(px(2.))
                     .child(
@@ -1656,34 +1776,44 @@ impl ConduitApp {
                                 this.show_copied(copy_id.clone(), window, cx);
                             },
                         )),
+                    )
+                    .child(
+                        self.reply_card_button(session_id, index, &item.key, cx)
+                            .map(|button| reveal_message_action(button, message_group.clone()))
+                            .debug_selector(move || format!("reply-card-button-{index}")),
                     );
-                controls = controls.child(
-                    message_action_button(
-                        SharedString::from(format!("reply-branch-{session_id}-{index}")),
-                        Icon::new(FullIconName::GitFork),
-                        conduit::i18n::text_static(if can_branch {
-                            "workflow.branch_here"
-                        } else {
-                            "workflow.handoff_here"
-                        }),
-                    )
-                    .map(|button| reveal_message_action(button, message_group.clone()))
-                    .debug_selector(move || format!("reply-branch-button-{index}"))
-                    .disabled(
-                        can_branch
-                            && (!self.writable
-                                || self.closing
-                                || self.session_busy(session_id)
-                                || self.composer_save_pending()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if can_branch {
-                            this.branch_from_message(session_id, index, window, cx);
-                        } else {
-                            this.open_handoff_at(session_id, index, window, cx);
-                        }
-                    })),
-                );
+                if !remote {
+                    let can_branch = crate::branching::point_for_reply(session, index).is_ok();
+                    controls = controls.child(
+                        message_action_button(
+                            SharedString::from(format!("reply-branch-{session_id}-{index}")),
+                            Icon::new(FullIconName::GitFork),
+                            conduit::i18n::text_static(if can_branch {
+                                "workflow.branch_here"
+                            } else {
+                                "workflow.handoff_here"
+                            }),
+                        )
+                        .map(|button| reveal_message_action(button, message_group.clone()))
+                        .debug_selector(move || format!("reply-branch-button-{index}"))
+                        .disabled(
+                            can_branch
+                                && (!self.writable
+                                    || self.closing
+                                    || self.session_busy(session_id)
+                                    || self.composer_save_pending()),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if can_branch {
+                                    this.branch_from_message(session_id, index, window, cx);
+                                } else {
+                                    this.open_handoff_at(session_id, index, window, cx);
+                                }
+                            },
+                        )),
+                    );
+                }
                 if regenerable {
                     controls = controls.child(
                         message_action_button(
@@ -1831,10 +1961,11 @@ impl ConduitApp {
             }
             ItemKind::Tool if edit_group.is_some() => {
                 let group = edit_group.unwrap();
+                let edits = session.messages[group.start..group.end].to_vec();
                 edit_group::card(
                     session_id,
                     group,
-                    &session.messages[group.start..group.end],
+                    &edits,
                     &self.expanded_tools,
                     &typography,
                     (&mut self.tool_diffs, &mut self.tool_analysis),
@@ -1866,8 +1997,9 @@ impl ConduitApp {
                             value
                                 .files
                                 .iter()
-                                .take(8)
                                 .map(|diff| diff.path.clone())
+                                .chain(value.writes.iter().flat_map(|e| e.paths.iter().cloned()))
+                                .take(8)
                                 .collect()
                         })
                         .unwrap_or_default()
@@ -2312,12 +2444,11 @@ impl ConduitApp {
                     .into_any_element()
             }
         };
-        if let Some((start, end)) = tool_group
+        if let (Some((start, end)), Some(key)) = (tool_group, &group_key)
             && tool_group_expanded
             && index == start
         {
-            let group_key = session.messages[start].key.clone();
-            let header = self.tool_group_header(session_id, start, end, group_key, true, cx);
+            let header = self.tool_group_header(session_id, start, end, key.clone(), true, cx);
             element = v_flex()
                 .w_full()
                 .gap_1()
@@ -2381,25 +2512,23 @@ impl ConduitApp {
                         }
                     }),
             );
-        if let Some(group) = group.filter(|group| group.expanded) {
-            let group_key = session.messages[group.start].key.clone();
-            if let Some((generation, _)) = self
+        if let (Some(group), Some(group_key)) = (group, group_key)
+            && let Some((generation, _)) = self
                 .tool_group_motion_generation
                 .get(&(session_id, group_key))
                 .copied()
                 .filter(|(_, started)| started.elapsed() < Duration::from_millis(160))
-            {
-                return row
-                    .with_animation(
-                        SharedString::from(format!(
-                            "tool-group-expand-{session_id}-{}-{}-{generation}",
-                            group.start, item.key
-                        )),
-                        Animation::new(Duration::from_millis(160)),
-                        |row, progress| row.opacity(progress),
-                    )
-                    .into_any_element();
-            }
+        {
+            return row
+                .with_animation(
+                    SharedString::from(format!(
+                        "tool-group-expand-{session_id}-{}-{}-{generation}",
+                        group.start, item.key
+                    )),
+                    Animation::new(Duration::from_millis(160)),
+                    |row, progress| row.opacity(progress),
+                )
+                .into_any_element();
         }
         row.into_any_element()
     }

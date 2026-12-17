@@ -2,7 +2,6 @@
 use super::extension_catalog::resource_button;
 use super::*;
 use crate::app::shortcuts::{self, SHORTCUTS, Scope, Shortcut};
-use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState as ShortcutListState};
 
 struct ShortcutEditor {
     app: Entity<ConduitApp>,
@@ -324,273 +323,127 @@ struct ShortcutList {
 }
 
 impl RenderOnce for ShortcutList {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scale = self.view.read(cx).store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
-        let narrow = self.available_width < 720. * scale;
-        let list = window.use_keyed_state("settings-shortcut-list", cx, |window, cx| {
-            ShortcutListState::new(
-                ShortcutRows {
-                    narrow,
-                    view: self.view.downgrade(),
-                    shortcuts: [true, false].map(|global| {
-                        SHORTCUTS
-                            .iter()
-                            .filter(|shortcut| (shortcut.scope == Scope::Global) == global)
-                            .collect()
-                    }),
-                },
-                window,
-                cx,
-            )
-            .searchable(false)
-            .selectable(false)
-        });
-        list.update(cx, |list, _| list.delegate_mut().narrow = narrow);
-        List::new(&list)
-            .size_full()
-            .px(px(settings_content_inset()))
-            .py_2()
-            .text_size(ui_text_size(14.))
-    }
-}
-
-struct ShortcutRows {
-    narrow: bool,
-    view: WeakEntity<ConduitApp>,
-    shortcuts: [Vec<&'static Shortcut>; 2],
-}
-
-impl ListDelegate for ShortcutRows {
-    type Item = ListItem;
-
-    fn sections_count(&self, _: &App) -> usize {
-        self.shortcuts.len()
-    }
-
-    fn items_count(&self, section: usize, _: &App) -> usize {
-        self.shortcuts[section].len()
-    }
-
-    fn render_section_header(
-        &mut self,
-        section: usize,
-        _window: &mut Window,
-        cx: &mut Context<ShortcutListState<Self>>,
-    ) -> Option<impl IntoElement> {
-        let view = self.view.upgrade()?;
-        let app = view.read(cx);
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _ = self.available_width;
+        let app = self.view.read(cx);
         let disabled = !app.writable || app.closing;
-        let narrow = self.narrow;
-        Some(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                // List measures headers at min-content width. Bound its two
-                // rows so Chinese labels cannot inflate the virtual row gap.
-                .h(ui_text_size(64.))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(
-                    h_flex()
-                        .debug_selector(move || format!("shortcuts-section-{section}"))
-                        .w_full()
-                        .min_w_0()
-                        .min_h(ui_text_size(36.))
-                        .px_3()
-                        .py_1()
-                        .gap_2()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(settings_group_border())
-                        .text_size(ui_text_size(14.))
-                        .font_semibold()
-                        .child(conduit::i18n::text_static(if section == 0 {
+        let mut body = settings_page_body("settings-shortcuts-scroll");
+        for (section, global) in [(0usize, true), (1usize, false)] {
+            let mut rows = vec![];
+            for shortcut in SHORTCUTS
+                .iter()
+                .filter(|shortcut| (shortcut.scope == Scope::Global) == global)
+            {
+                let value = shortcuts::display(shortcut.id, &app.store.ui.shortcuts);
+                let customized = app.store.ui.shortcuts.contains_key(shortcut.id);
+                let mut notes = vec![];
+                if !global {
+                    notes.push(shortcut.scope.label().to_string());
+                }
+                if customized {
+                    notes.push(
+                        conduit::i18n::text_static("settings.shortcuts.customized")
+                            .trim_start_matches([' ', '·'])
+                            .to_string(),
+                    );
+                }
+                let edit = self.view.clone();
+                rows.push(
+                    settings_list_row()
+                        .min_h(ui_text_size(48.))
+                        .py_2()
+                        .child(
+                            settings_row_text(
+                                conduit::i18n::source(shortcut.label),
+                                (!notes.is_empty()).then(|| notes.join(" · ").into()),
+                            )
+                            .id(SharedString::from(format!(
+                                "shortcut-command-{}",
+                                shortcut.id
+                            ))),
+                        )
+                        .child(
+                            resource_button(SharedString::from(format!(
+                                "shortcut-edit-{}",
+                                shortcut.id
+                            )))
+                            .debug_selector(move || format!("shortcut-edit-{}", shortcut.id))
+                            .settings_control()
+                            .outline()
+                            .flex_shrink_0()
+                            .min_w(ui_text_size(120.))
+                            .max_w(ui_text_size(240.))
+                            .tooltip(value.clone())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family("monospace")
+                                    .child(value),
+                            )
+                            .accessibility_label(conduit::i18n::format(
+                                "settings.shortcuts.edit_shortcut_bde991",
+                                &[("arg0", conduit::i18n::source(shortcut.label).to_string())],
+                            ))
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                edit.update(cx, |app, cx| {
+                                    app.open_shortcut_editor(shortcut.id, window, cx)
+                                });
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let reset = (section == 0).then(|| {
+                let view = self.view.clone();
+                resource_button("shortcuts-reset-all")
+                    .debug_selector(|| "shortcuts-reset-all".into())
+                    .small()
+                    .ghost()
+                    .text_color(rgb(palette().muted))
+                    .label(conduit::i18n::text_static(
+                        "settings.shortcuts.restore_all_defaults",
+                    ))
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |app, cx| {
+                            if !app.writable || app.closing {
+                                return;
+                            }
+                            app.store.ui.shortcuts.clear();
+                            shortcuts::install(&app.store.ui.shortcuts, cx);
+                            app.double_shift.cancel();
+                            app.persist();
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            });
+            body = body.child(
+                settings_block(
+                    Some(
+                        conduit::i18n::text_static(if global {
                             "settings.shortcuts.global_shortcuts"
                         } else {
                             "settings.shortcuts.context_shortcuts"
-                        }))
-                        .when(section == 0, |header| {
-                            header.child(
-                                resource_button("shortcuts-reset-all")
-                                    .debug_selector(|| "shortcuts-reset-all".into())
-                                    .small()
-                                    .outline()
-                                    .flex_shrink_0()
-                                    .label(conduit::i18n::text_static(
-                                        "settings.shortcuts.restore_all_defaults",
-                                    ))
-                                    .disabled(disabled)
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |app, cx| {
-                                            if !app.writable || app.closing {
-                                                return;
-                                            }
-                                            app.store.ui.shortcuts.clear();
-                                            shortcuts::install(&app.store.ui.shortcuts, cx);
-                                            app.double_shift.cancel();
-                                            app.persist();
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                        }),
+                        })
+                        .into(),
+                    ),
+                    reset,
+                    settings_list(rows),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .px_3()
-                        .py_1()
-                        .gap_2()
-                        .text_size(ui_text_size(12.))
-                        .text_color(rgb(palette().muted))
-                        .child(div().flex_1().min_w_0().child(conduit::i18n::text_static(
-                            "settings.shortcuts.command_column",
-                        )))
-                        .child(
-                            div()
-                                .w(ui_text_size(220.))
-                                .max_w(relative(if narrow { 0.50 } else { 0.40 }))
-                                .child(conduit::i18n::text_static(
-                                    "settings.shortcuts.binding_column",
-                                )),
-                        )
-                        .when(!narrow, |row| {
-                            row.child(div().w(ui_text_size(160.)).flex_shrink_0().child(
-                                conduit::i18n::text_static("settings.shortcuts.scope_column"),
-                            ))
-                        }),
-                ),
-        )
-    }
-
-    fn render_item(
-        &mut self,
-        index: IndexPath,
-        _window: &mut Window,
-        cx: &mut Context<ShortcutListState<Self>>,
-    ) -> Option<ListItem> {
-        let view = self.view.upgrade()?;
-        let app = view.read(cx);
-        let shortcut = *self.shortcuts.get(index.section)?.get(index.row)?;
-        let value = shortcuts::display(shortcut.id, &app.store.ui.shortcuts);
-        let disabled = !app.writable || app.closing;
-        let customized = app.store.ui.shortcuts.contains_key(shortcut.id);
-        // Keep binding controls content-sized; extra width belongs to command
-        // names. At narrow widths scope moves below its command, not offscreen.
-        let narrow = self.narrow;
-        let scope = format!(
-            "{}{}",
-            shortcut.scope.label(),
-            conduit::i18n::text_static(if customized {
-                "settings.shortcuts.customized"
-            } else {
-                "settings.shortcuts.default"
-            }),
-        );
-        let scope_hint = scope.clone();
-        let title = conduit::i18n::source(shortcut.label).to_string();
-        let title_hint = title.clone();
-        Some(
-            ListItem::new(shortcut.id).py_0().child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(ui_text_size(if narrow { 48. } else { 40. }))
-                    .py_1()
-                    .border_b_1()
-                    .border_color(settings_group_border())
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "shortcut-command-{}",
-                                        shortcut.id
-                                    )))
-                                    .text_size(ui_text_size(14.))
-                                    .truncate()
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            title_hint.clone(),
-                                        )
-                                        .build(window, cx)
-                                    })
-                                    .child(title),
-                            )
-                            .when(narrow, |column| {
-                                column.child(
-                                    div()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(palette().muted))
-                                        .child(scope.clone()),
-                                )
-                            }),
-                    )
-                    .child(
-                        resource_button(SharedString::from(format!(
-                            "shortcut-edit-{}",
-                            shortcut.id
-                        )))
-                        .debug_selector(move || format!("shortcut-edit-{}", shortcut.id))
-                        .small()
-                        .outline()
-                        .w(ui_text_size(220.))
-                        .max_w(relative(if narrow { 0.50 } else { 0.40 }))
-                        .icon(FullIconName::Pencil)
-                        .tooltip(value.clone())
-                        .child(div().min_w_0().truncate().child(value))
-                        .accessibility_label(conduit::i18n::format(
-                            "settings.shortcuts.edit_shortcut_bde991",
-                            &[("arg0", conduit::i18n::source(shortcut.label).to_string())],
-                        ))
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |app, cx| {
-                                app.open_shortcut_editor(shortcut.id, window, cx)
-                            });
-                        }),
-                    )
-                    .when(!narrow, |row| {
-                        row.child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "shortcut-scope-{}",
-                                    shortcut.id
-                                )))
-                                .w(ui_text_size(160.))
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().muted))
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(scope_hint.clone())
-                                        .build(window, cx)
-                                })
-                                .child(scope),
-                        )
-                    }),
-            ),
-        )
-    }
-
-    fn set_selected_index(
-        &mut self,
-        _: Option<IndexPath>,
-        _: &mut Window,
-        _: &mut Context<ShortcutListState<Self>>,
-    ) {
+                .debug_selector(move || format!("shortcuts-section-{section}")),
+            );
+        }
+        body
     }
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::{ConduitApp, Store};
-    use gpui_kit::{AppContext as _, Entity, px};
+    use gpui_kit::{AppContext as _, Entity, Focusable as _, px};
     use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
 
     fn draw(cx: &mut VisualTestContext) {
@@ -613,6 +466,8 @@ mod tests {
         store: Store,
     ) -> (Entity<ConduitApp>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        // Shortcut dispatch is synchronous here; do not retain a closing modal.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let output = slot.clone();
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -676,6 +531,16 @@ mod tests {
         cx.simulate_keystrokes("escape");
         draw(cx);
         assert!(!app.read_with(cx, |app, _| app.settings_ui.open));
+        cx.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            assert!(
+                !app.read(cx)
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
         cx.simulate_keystrokes("ctrl-,");
         draw(cx);
         assert!(!app.read_with(cx, |app, _| app.settings_ui.open));

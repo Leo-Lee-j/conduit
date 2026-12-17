@@ -15,6 +15,7 @@ pub(super) struct Task {
     background: Option<bool>,
     ends_with_final_response: bool,
     has_prompt: bool,
+    continuation_queued: bool,
 }
 
 // Pending inputs may arrive before task_started. Retain only bounded metadata,
@@ -172,6 +173,7 @@ impl Protocol {
             }
             if !task.run_id.is_empty() {
                 task.ends_with_final_response = false;
+                task.continuation_queued = false;
                 task.tool_use_id.clear();
                 task.background = None;
                 task.has_prompt = false;
@@ -245,6 +247,18 @@ impl Protocol {
                 }
             }
             _ => {}
+        }
+        // The CLI queues a finished background task's notification and answers it in
+        // a turn of its own. task_updated may report completion before the notification.
+        if record.status.terminal()
+            && !task.continuation_queued
+            && task.background == Some(true)
+            && task.inline
+            && !task.ambient
+            && !task.ends_with_final_response
+        {
+            task.continuation_queued = true;
+            self.claude_continuation.queued = true;
         }
         if task.agent
             && let Some(native) = v["agent_id"]

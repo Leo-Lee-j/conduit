@@ -227,8 +227,13 @@ fn claude_structured_background_results_register_tasks_without_parsing_placehold
             "run-1",
         ));
         let done = p.accept(json!({"type":"system","subtype":"task_notification","task_id":"task","run_id":"run-1","status":"completed","summary":"ok"}));
-        assert!(done.done);
+        assert!(
+            !done.done,
+            "the CLI answers the notification in a turn of its own"
+        );
         assert_eq!(tool_state(&done, "tool"), Some(ToolStatus::Completed));
+        p.accept(json!({"type":"system","subtype":"init","session_id":"root"}));
+        assert!(p.accept(json!({"type":"result","subtype":"success"})).done);
     }
     let mut p = claude();
     p.accept(json!({"type":"user","tool_use_result":{"backgroundTaskId":"task","backgroundEndsWithFinalResponse":true},"message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"launched"}]}}));
@@ -238,6 +243,70 @@ fn claude_structured_background_results_register_tasks_without_parsing_placehold
         "CLI explicitly says no completion notification will follow"
     );
     assert_eq!(tool_state(&done, "tool"), Some(ToolStatus::Cancelled));
+}
+
+fn launch_background(p: &mut Protocol) {
+    p.accept(json!({"type":"system","subtype":"init","session_id":"root"}));
+    let mut started = start("bg", "local_bash", "tool", "run-1");
+    started["is_backgrounded"] = json!(true);
+    p.accept(started);
+    p.accept(json!({"type":"user","tool_use_result":{"backgroundTaskId":"bg"},"message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"launched"}]}}));
+}
+
+fn background_finished() -> [Value; 2] {
+    [
+        json!({"type":"system","subtype":"task_updated","task_id":"bg","run_id":"run-1","patch":{"status":"completed"}}),
+        json!({"type":"system","subtype":"task_notification","task_id":"bg","run_id":"run-1","tool_use_id":"tool","status":"completed","summary":"done"}),
+    ]
+}
+
+#[test]
+fn claude_background_completion_keeps_the_run_open_for_the_cli_continuation_turn() {
+    // Frame order captured by scripts/probe-claude-background-continuation.py
+    // (CLI 2.1.322): the task finishes after the turn's result, or during it.
+    let result = || json!({"type":"result","subtype":"success","session_id":"root"});
+    for during_turn in [false, true] {
+        let mut p = claude();
+        launch_background(&mut p);
+        if during_turn {
+            for frame in background_finished() {
+                assert!(!p.accept(frame).done);
+            }
+            assert!(
+                !p.accept(result()).done,
+                "the queued notification starts another turn"
+            );
+        } else {
+            assert!(!p.accept(result()).done);
+            for frame in background_finished() {
+                assert!(!p.accept(frame).done, "the CLI has not answered yet");
+            }
+        }
+        assert!(p.claude_continuation_tick().is_some());
+        assert!(
+            !p.accept(json!({"type":"system","subtype":"init","session_id":"root"}))
+                .done
+        );
+        assert!(p.claude_continuation_tick().is_none());
+        assert!(p.accept(result()).done);
+    }
+}
+
+#[test]
+fn claude_missing_continuation_turn_finishes_after_the_timeout() {
+    let mut p = claude();
+    launch_background(&mut p);
+    p.accept(json!({"type":"result","subtype":"success","session_id":"root"}));
+    for frame in background_finished() {
+        p.accept(frame);
+    }
+    let tick = p
+        .claude_continuation_tick()
+        .expect("waiting for the continuation");
+    assert!(!p.accept(tick.clone()).done);
+    p.claude_continuation.expire();
+    assert!(p.accept(tick).done);
+    assert!(p.claude_continuation_tick().is_none());
 }
 
 #[test]

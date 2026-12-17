@@ -126,7 +126,7 @@ impl Drop for Task {
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::network::agent_config()
         .https_only(true)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(15)))

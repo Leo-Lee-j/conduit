@@ -7,6 +7,7 @@ fn criterion(text: &str, done: bool) -> Criterion {
     Criterion {
         text: text.into(),
         done,
+        ..Default::default()
     }
 }
 

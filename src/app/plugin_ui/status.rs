@@ -160,6 +160,12 @@ impl ConduitApp {
         items.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
         items
             .into_iter()
+            .filter(|item| {
+                item.id.as_str() != builtins::RUN_STATUS
+                    || self
+                        .selected_workspace_path()
+                        .is_some_and(|workspace| self.toolbar_selected_run(&workspace).is_some())
+            })
             .map(|item| {
                 let binding = self
                     .plugins
@@ -189,16 +195,7 @@ impl ConduitApp {
                     .map(|c| if c.is_ascii() { 6. } else { 11. })
                     .sum();
                 let width = if item.id.as_str() == builtins::RUN_STATUS {
-                    let has_config = self
-                        .selected_workspace_path()
-                        .is_some_and(|workspace| self.toolbar_selected_run(&workspace).is_some());
-                    if has_config {
-                        (text_width + 76.).clamp(160., 240.)
-                    } else {
-                        // Only the title, play mark, chevron, padding and gaps.
-                        // Empty workspaces have no process actions to reserve space for.
-                        (text_width + 48.).min(240.)
-                    }
+                    (text_width + 76.).clamp(160., 240.)
                 } else {
                     (text_width + 16. + if item.icon.is_some() { 20. } else { 0. })
                         .clamp(40., ITEM_MAX_WIDTH)

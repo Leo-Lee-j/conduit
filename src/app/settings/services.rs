@@ -6,9 +6,9 @@ mod list;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DetailTab {
+    Overview,
     Models,
     Sessions,
-    Sources,
 }
 
 fn service_text(key: &'static str) -> &'static str {
@@ -133,142 +133,72 @@ impl ConduitApp {
     ) -> SettingsContent {
         let engine = self.connection_settings.engine;
         let supports_services = engine.descriptor().capabilities.model_services;
-        let sources = view.clone();
-        let native = view.clone();
-        let inset = settings_content_inset();
-        let split =
-            width - inset * 2. >= 720. * (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE);
         let selected = self.selected_service_channel(engine);
-        let detail_only = !split && self.connection_settings.service_detail_open;
-        let body = settings_scroll_area("model-services-scroll")
-            .pt_2()
-            .gap_3()
-            .text_size(ui_text_size(14.))
+        let detail_open = supports_services && self.connection_settings.service_detail_open;
+        let back = view.clone();
+        let body = settings_page_body("model-services-scroll")
             .test_support()
-            .track_scroll(if detail_only {
+            .when(!detail_open, |body| {
+                body.child(self.media_services(view.clone()))
+            })
+            .track_scroll(if detail_open {
                 &self.connection_settings.service_detail_scroll
             } else {
                 &self.connection_settings.service_scroll
             })
-            .when(!detail_only, |body| {
-                body.child(self.service_default_summary(engine, view.clone()))
-            })
-            .when(supports_services, |body| {
+            .when(supports_services && !detail_open, |body| {
                 body.child(
-                    h_flex()
+                    div()
                         .id("service-workbench")
                         .debug_selector(|| "service-workbench".into())
                         .w_full()
                         .min_w_0()
-                        .items_start()
-                        .gap_4()
-                        .when(!detail_only, |row| {
-                            row.child(
-                                div()
-                                    .min_w_0()
-                                    .when(split, |list| {
-                                        list.w(ui_text_size(248.))
-                                            .pr_3()
-                                            .border_r_1()
-                                            .border_color(settings_group_border())
-                                    })
-                                    .when(!split, |list| list.w_full().max_w(ui_text_size(440.)))
-                                    .flex_shrink_0()
-                                    .child(self.service_list(engine, &selected, view.clone())),
-                            )
-                        })
-                        .when(split || detail_only, |row| {
-                            let back = view.clone();
-                            row.child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .max_w(ui_text_size(680.))
-                                    .items_start()
-                                    .gap_3()
-                                    .when(detail_only, |detail| {
-                                        detail.child(
-                                            Button::new("service-detail-back")
-                                                .debug_selector(|| "service-detail-back".into())
-                                                .ghost()
-                                                .settings_control()
-                                                .icon(FullIconName::ArrowLeft)
-                                                .label(service_text(
-                                                    "settings.services.back_to_list",
-                                                ))
-                                                .on_click(move |_, _, cx| {
-                                                    back.update(cx, |app, cx| {
-                                                        app.connection_settings
-                                                            .service_detail_open = false;
-                                                        cx.notify();
-                                                    })
-                                                }),
-                                        )
-                                    })
-                                    .child(self.service_details(
-                                        engine,
-                                        &selected,
-                                        self.connection_settings.service_tab,
-                                        view.clone(),
-                                    )),
-                            )
-                        }),
+                        .child(settings_block(
+                            Some(service_text("settings.services.browse_services").into()),
+                            None,
+                            self.service_list(engine, &selected, view.clone()),
+                        )),
                 )
             })
-            .when(!supports_services, |body| {
+            .when(detail_open, |body| {
                 body.child(
-                    div()
+                    v_flex()
+                        .id("service-workbench")
+                        .debug_selector(|| "service-workbench".into())
                         .w_full()
-                        .max_w(ui_text_size(680.))
+                        .min_w_0()
+                        .gap_4()
+                        .child(
+                            h_flex().child(
+                                Button::new("service-detail-back")
+                                    .debug_selector(|| "service-detail-back".into())
+                                    .ghost()
+                                    .small()
+                                    .icon(FullIconName::ArrowLeft)
+                                    .label(service_text("settings.services.back_to_list"))
+                                    .on_click(move |_, _, cx| {
+                                        back.update(cx, |app, cx| {
+                                            app.connection_settings.service_detail_open = false;
+                                            cx.notify();
+                                        })
+                                    }),
+                            ),
+                        )
                         .child(self.service_details(
                             engine,
-                            &ModelChannel::Cli,
-                            DetailTab::Models,
+                            &selected,
+                            self.connection_settings.service_tab,
                             view.clone(),
                         )),
                 )
             })
-            .when(supports_services && !detail_only, |body| {
-                body.child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            Button::new("services-native-catalog")
-                                .settings_control()
-                                .ghost()
-                                .label(service_text("settings.services.native_catalog"))
-                                .on_click(move |_, window, cx| {
-                                    native.update(cx, |app, cx| {
-                                        app.open_service_details(
-                                            engine,
-                                            ModelChannel::Cli,
-                                            DetailTab::Models,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                }),
-                        )
-                        .child(
-                            Button::new("services-config-sources")
-                                .settings_control()
-                                .ghost()
-                                .label(service_text("settings.models.view_configuration_sources"))
-                                .on_click(move |_, window, cx| {
-                                    sources.update(cx, |app, cx| {
-                                        app.open_service_details(
-                                            engine,
-                                            ModelChannel::Cli,
-                                            DetailTab::Sources,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                }),
-                        ),
-                )
+            .when(!supports_services, |body| {
+                body.child(self.service_details(
+                    engine,
+                    &ModelChannel::Cli,
+                    DetailTab::Overview,
+                    view.clone(),
+                ))
             })
             .when_some(
                 self.engine_catalog(engine).and_then(|c| c.error.clone()),
@@ -302,7 +232,7 @@ impl ConduitApp {
         ))
     }
 
-    fn service_default_summary(&self, engine: Provider, view: Entity<Self>) -> AnyElement {
+    fn service_default_summary(&self, engine: Provider) -> AnyElement {
         let selection = self.default_selection(engine);
         let channel = selection.channel.clone();
         let label = if channel == ModelChannel::Cli {
@@ -319,18 +249,23 @@ impl ConduitApp {
                     .flatten()
             })
             .unwrap_or_else(|| service_text("settings.defaults.use_service_default_model").into());
-        h_flex()
+        v_flex()
             .debug_selector(|| "service-default-summary".into())
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .flex_wrap()
+            .px_3()
             .py_2()
-            .border_b_1()
+            .rounded(px(8.))
+            .border_1()
             .border_color(settings_group_border())
-            .gap_2()
+            .bg(chrome_background(palette().surface))
+            .gap_1()
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
                     .gap_2()
                     .flex_wrap()
                     .child(div().text_size(ui_text_size(14.)).font_semibold().child(
@@ -338,48 +273,67 @@ impl ConduitApp {
                             "settings.services.default_for_engine",
                             &[("engine", engine.label().into())],
                         ),
-                    ))
-                    .child(
-                        Button::new("services-default-catalog")
-                            .debug_selector(|| "services-default-catalog".into())
-                            .settings_control()
-                            .ghost()
-                            .label(service_text("settings.services.change_default"))
-                            .icon(FullIconName::ChevronRight)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |app, cx| {
-                                    app.select_settings_page(10, window, cx);
-                                    app.settings_ui.group = Some(0);
-                                    app.settings_ui.focus.focus(window, cx);
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    )),
             )
             .child(
                 h_flex()
+                    .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap_4()
                     .flex_wrap()
                     .child(
-                        div()
-                            .debug_selector(|| "services-default-name".into())
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(ui_text_size(14.))
-                            .font_medium()
-                            .child(label),
+                        h_flex()
+                            .flex_1()
+                            .min_w(ui_text_size(160.))
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(service_text("settings.services.service")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "services-default-name".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_size(14.))
+                                    .font_medium()
+                                    .child(label),
+                            ),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(model),
+                        h_flex()
+                            .flex_1()
+                            .min_w(ui_text_size(160.))
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(service_text("settings.services.model_label")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "services-default-model".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui_text_size(14.))
+                                    .font_medium()
+                                    .child(model),
+                            ),
                     ),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .line_height(relative(1.5))
+                    .text_color(rgb(palette().muted))
+                    .child(service_text("settings.services.new_sessions_only")),
             )
             .into_any_element()
     }
@@ -405,7 +359,7 @@ impl ConduitApp {
                 v_flex()
                     .gap_3()
                     .w_full()
-                    .child(app.service_default_summary(engine, view.clone()))
+                    .child(app.service_default_summary(engine))
                     .child(app.service_table(engine, width, view.clone()))
             })
             .keywords(keywords),
@@ -447,7 +401,7 @@ impl ConduitApp {
                     .py_2()
                     .gap_3()
                     .border_b_1()
-                    .border_color(rgb(palette().border))
+                    .border_color(settings_group_border())
                     .text_size(ui_text_size(12.))
                     .text_color(rgb(palette().muted))
                     .child(
@@ -676,7 +630,7 @@ impl ConduitApp {
                 div()
                     .w_full()
                     .when(index > 0, |row| {
-                        row.border_t_1().border_color(rgb(palette().border))
+                        row.border_t_1().border_color(settings_group_border())
                     })
                     .when(current, |row| {
                         row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0a))
@@ -699,8 +653,8 @@ impl ConduitApp {
         self.connection_settings
             .model_search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.connection_settings.models_expanded = true;
-        self.connection_settings.sources_expanded = true;
+        self.connection_settings.models_expanded = tab == DetailTab::Models;
+        self.connection_settings.sources_expanded = tab == DetailTab::Sessions;
         if self.connection_settings.service_selection.as_ref() != Some(&(engine, channel.clone())) {
             self.connection_settings
                 .service_detail_scroll

@@ -5,9 +5,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$taskExecutable = Join-Path $taskRoot 'target\debug\conduit.exe'
+# Resolve from the project so Cargo sees the same local config as check-core.ps1.
+Push-Location -LiteralPath $taskRoot
+try {
+    $metadataJson = & cargo metadata --locked --no-deps --format-version 1
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Cargo build directory.' }
+    $metadata = $metadataJson | ConvertFrom-Json
+} finally {
+    Pop-Location
+}
+$taskExecutable = Join-Path $metadata.target_directory 'debug\conduit.exe'
 if (-not (Test-Path -LiteralPath $taskExecutable)) {
     throw 'Run cargo build --locked first.'
+}
+$expected = ($metadata.packages | Where-Object { $_.name -eq 'conduit' }).version
+$actual = (Get-Item -LiteralPath $taskExecutable).VersionInfo.ProductVersion
+if (-not $expected -or $actual -ne $expected) {
+    throw "Expected Conduit $expected but found '$actual' at $taskExecutable. Run cargo build --locked first."
 }
 $taskData = Join-Path $taskRoot ('target\smoke-' + $View + '-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $taskData

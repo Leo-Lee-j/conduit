@@ -1,7 +1,7 @@
 use super::*;
 
 impl ConduitApp {
-    fn start_remote_tailscale(&mut self, enable: bool, cx: &mut Context<Self>) {
+    pub(super) fn start_remote_tailscale(&mut self, enable: bool, cx: &mut Context<Self>) {
         if self.remote.tailscale_task.is_some() || !self.remote_writable() {
             return;
         }
@@ -86,248 +86,248 @@ impl ConduitApp {
         }
     }
 
-    pub(super) fn remote_setup_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self
+    pub(super) fn remote_access_panel(
+        &self,
+        view: Entity<Self>,
+        input: Entity<InputState>,
+        window: &Window,
+    ) -> AnyElement {
+        let app = self;
+        let server = app
             .remote
             .server
             .as_ref()
-            .is_some_and(|server| server.host.active());
-        if !active && self.remote.tailscale_task.is_none() {
-            self.start_remote_tailscale(false, cx);
-        }
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://desktop.example.ts.net"));
-        let view = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            let input = input.clone();
-            dialog
-                .w(px(460.))
-                .title(remote_dialog_title())
-                .content(move |content, window, cx| {
-                    let app = view.read(cx);
-                    let server = app
-                        .remote
-                        .server
-                        .as_ref()
-                        .filter(|server| server.host.active());
-                    let task = app.remote.tailscale_task.is_some();
-                    let mut body = v_flex()
-                        .id("remote-setup-body")
-                        .max_h((window.viewport_size().height - px(150.)).max(px(120.)))
-                        .overflow_y_scroll()
+            .filter(|server| server.host.active());
+        let task = app.remote.tailscale_task.is_some();
+        let instance = div()
+            .id("remote-instance")
+            .debug_selector(|| "remote-instance".into())
+            .text_xs()
+            .text_color(rgb(palette().muted))
+            .child(format!(
+                "{} {} · PID {}",
+                app.remote_settings_text(if cfg!(debug_assertions) {
+                    "development_instance"
+                } else {
+                    "installed_instance"
+                }),
+                env!("CARGO_PKG_VERSION"),
+                std::process::id()
+            ));
+        let mut body = v_flex()
+            .id("remote-setup-body")
+            .debug_selector(|| "remote-setup-body".into())
+            .max_h((window.viewport_size().height - px(194.)).max(px(120.)))
+            .overflow_y_scroll()
+            .gap_2()
+            .text_sm()
+            .child(app.remote_pairing_scope_panel(view.clone()))
+            .child(app.remote_pairing_permission_panel(view.clone()));
+        if let Some(server) = server {
+            let copy_view = view.clone();
+            let stop_view = view.clone();
+            let copy_epoch = server.host.epoch().to_owned();
+            let stop_epoch = copy_epoch.clone();
+            body = body
+                .child(
+                    h_flex()
                         .gap_2()
-                        .text_sm()
-                        .child(remote_workspace_tag())
+                        .flex_wrap()
+                        .justify_between()
                         .child(
                             div()
-                                .id("remote-instance")
-                                .debug_selector(|| "remote-instance".into())
-                                .text_xs()
-                                .text_color(rgb(palette().muted))
-                                .child(format!(
-                                    "{} {} · PID {}",
-                                    app.remote_settings_text(if cfg!(debug_assertions) {
-                                        "development_instance"
-                                    } else {
-                                        "installed_instance"
-                                    }),
-                                    env!("CARGO_PKG_VERSION"),
-                                    std::process::id()
-                                )),
-                        );
-                    if let Some(server) = server {
-                        let copy_view = view.clone();
-                        let stop_view = view.clone();
-                        body = body
-                            .child(
-                                div()
-                                    .id("remote-address")
-                                    .debug_selector(|| "remote-address".into())
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .child(server.host.origin().to_owned()),
-                            )
-                            .when_some(app.remote.error.clone(), |body, message| {
-                                body.child(message)
-                            })
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("remote-pair")
-                                            .debug_selector(|| "remote-pair".into())
-                                            .primary()
-                                            .label(app.remote_settings_text("copy_pair"))
-                                            .on_click(move |_, _, cx| {
-                                                copy_view
-                                                    .update(cx, |app, cx| app.copy_remote_pair(cx))
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("remote-stop")
-                                            .debug_selector(|| "remote-stop".into())
-                                            .label(app.remote_settings_text("stop"))
-                                            .on_click(move |_, window, cx| {
-                                                stop_view.update(cx, |app, cx| {
-                                                    app.remote.revoke();
-                                                    cx.notify();
-                                                });
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            );
-                    } else {
-                        let enable_view = view.clone();
-                        let check_view = view.clone();
-                        let cancel_view = view.clone();
-                        let lan_view = view.clone();
-                        let advanced_view = view.clone();
-                        body = body
-                            .child(app.remote_settings_text("hint"))
-                            .when_some(app.remote.tailscale_status.clone(), |body, message| {
-                                body.child(
-                                    div()
-                                        .id("remote-tailscale-status")
-                                        .debug_selector(|| "remote-tailscale-status".into())
-                                        .text_xs()
-                                        .whitespace_normal()
-                                        .child(message),
-                                )
-                            })
-                            .when_some(app.remote.tailscale_authorization.clone(), |body, url| {
-                                body.child(
-                                    Button::new("remote-authorize")
-                                        .label(
-                                            app.remote_settings_text(
-                                                "tailscale_open_authorization",
-                                            ),
-                                        )
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                                )
-                            })
-                            .when_some(app.remote.error.clone(), |body, message| {
-                                body.child(message)
-                            })
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("remote-auto-enable")
-                                            .debug_selector(|| "remote-auto-enable".into())
-                                            .primary()
-                                            .label(app.remote_settings_text("tailscale_auto_setup"))
-                                            .disabled(task || !app.remote_writable())
-                                            .on_click(move |_, _, cx| {
-                                                enable_view.update(cx, |app, cx| {
-                                                    app.start_remote_tailscale(true, cx)
-                                                })
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("remote-tailscale-check")
-                                            .label(app.remote_settings_text("tailscale_check"))
-                                            .disabled(task)
-                                            .on_click(move |_, _, cx| {
-                                                check_view.update(cx, |app, cx| {
-                                                    app.start_remote_tailscale(false, cx)
-                                                })
-                                            }),
-                                    )
-                                    .when(task, |row| {
-                                        row.child(
-                                            Button::new("remote-tailscale-cancel")
-                                                .label(app.remote_settings_text("tailscale_cancel"))
-                                                .on_click(move |_, _, cx| {
-                                                    cancel_view.update(cx, |app, cx| {
-                                                        if let Some(task) =
-                                                            &app.remote.tailscale_task
-                                                        {
-                                                            task.cancel();
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new("remote-enable-lan")
-                                    .debug_selector(|| "remote-enable-lan".into())
-                                    .label(app.remote_settings_text("lan_setup"))
-                                    .disabled(task || !app.remote_writable())
-                                    .on_click(move |_, _, cx| {
-                                        lan_view.update(cx, |app, cx| {
-                                            match app.remote_start_lan(cx) {
-                                                Ok(()) => app.copy_remote_pair(cx),
-                                                Err(error) => {
-                                                    app.remote.error = Some(error.to_string());
-                                                    cx.notify();
-                                                }
-                                            }
-                                        })
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette().muted))
-                                    .child(app.remote_settings_text("lan_hint")),
-                            )
-                            .child(
-                                Button::new("remote-advanced")
-                                    .debug_selector(|| "remote-advanced".into())
-                                    .ghost()
-                                    .small()
-                                    .label(app.remote_settings_text("manual_setup"))
-                                    .on_click(move |_, _, cx| {
-                                        advanced_view.update(cx, |app, cx| {
-                                            app.remote.advanced = !app.remote.advanced;
-                                            cx.notify();
-                                        })
-                                    }),
-                            );
-                        if app.remote.advanced {
-                            let manual_view = view.clone();
-                            let manual_input = input.clone();
-                            body = body
-                                .child(
-                                    div()
-                                        .id("remote-origin")
-                                        .debug_selector(|| "remote-origin".into())
-                                        .child(Input::new(&input)),
-                                )
-                                .child(
-                                    Button::new("remote-enable")
-                                        .debug_selector(|| "remote-enable".into())
-                                        .label(app.remote_settings_text("tailscale_setup"))
-                                        .disabled(task)
-                                        .on_click(move |_, _, cx| {
-                                            let origin =
-                                                manual_input.read(cx).value().trim().to_owned();
-                                            manual_view.update(cx, |app, cx| {
-                                                if origin.is_empty() {
-                                                    app.remote.error =
-                                                        Some(app.remote_settings_text(
-                                                            "tailscale_required",
-                                                        ));
-                                                } else {
-                                                    match app.remote_start(&origin, cx) {
-                                                        Ok(()) => app.copy_remote_pair(cx),
-                                                        Err(error) => {
-                                                            app.remote.error =
-                                                                Some(error.to_string())
-                                                        }
-                                                    }
-                                                }
-                                                cx.notify();
-                                            });
-                                        }),
-                                );
-                        }
-                    }
-                    content.child(body)
+                                .id("remote-address")
+                                .debug_selector(|| "remote-address".into())
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(server.host.origin().to_owned()),
+                        )
+                        .child(instance),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("remote-pair")
+                                .debug_selector(|| "remote-pair".into())
+                                .primary()
+                                .label(app.remote_settings_text("copy_pair"))
+                                .on_click(move |_, _, cx| {
+                                    copy_view.update(cx, |app, cx| {
+                                        if app.remote.server.as_ref().is_some_and(|server| {
+                                            server.host.active()
+                                                && server.host.epoch() == copy_epoch
+                                        }) {
+                                            app.copy_remote_pair(cx);
+                                        }
+                                    })
+                                }),
+                        )
+                        .child(
+                            Button::new("remote-stop")
+                                .debug_selector(|| "remote-stop".into())
+                                .label(app.remote_settings_text("stop"))
+                                .on_click(move |_, window, cx| {
+                                    stop_view.update(cx, |app, cx| {
+                                        if !app
+                                            .remote
+                                            .server
+                                            .as_ref()
+                                            .is_some_and(|server| server.host.epoch() == stop_epoch)
+                                        {
+                                            return;
+                                        }
+                                        app.remote.revoke();
+                                        cx.notify();
+                                    });
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
+                .child(app.remote_pairing_panel(&server.host, view.clone()))
+                .child(app.remote_devices_panel(&server.host, view.clone()))
+                // Feedback must not move a device action out from under the pointer.
+                .when_some(app.remote.error.clone(), |body, message| {
+                    body.child(message)
+                });
+        } else {
+            let enable_view = view.clone();
+            let check_view = view.clone();
+            let cancel_view = view.clone();
+            let lan_view = view.clone();
+            let advanced_view = view.clone();
+            body = body
+                .child(instance)
+                .child(app.remote_settings_text("hint"))
+                .when_some(app.remote.tailscale_status.clone(), |body, message| {
+                    body.child(
+                        div()
+                            .id("remote-tailscale-status")
+                            .debug_selector(|| "remote-tailscale-status".into())
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(message),
+                    )
                 })
-        });
+                .when_some(app.remote.tailscale_authorization.clone(), |body, url| {
+                    body.child(
+                        Button::new("remote-authorize")
+                            .label(app.remote_settings_text("tailscale_open_authorization"))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })
+                .when_some(app.remote.error.clone(), |body, message| {
+                    body.child(message)
+                })
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("remote-auto-enable")
+                                .debug_selector(|| "remote-auto-enable".into())
+                                .primary()
+                                .label(app.remote_settings_text("tailscale_auto_setup"))
+                                .disabled(task || !app.remote_writable())
+                                .on_click(move |_, _, cx| {
+                                    enable_view
+                                        .update(cx, |app, cx| app.start_remote_tailscale(true, cx))
+                                }),
+                        )
+                        .child(
+                            Button::new("remote-tailscale-check")
+                                .label(app.remote_settings_text("tailscale_check"))
+                                .disabled(task || !app.remote_writable())
+                                .on_click(move |_, _, cx| {
+                                    check_view
+                                        .update(cx, |app, cx| app.start_remote_tailscale(false, cx))
+                                }),
+                        )
+                        .when(task, |row| {
+                            row.child(
+                                Button::new("remote-tailscale-cancel")
+                                    .label(app.remote_settings_text("tailscale_cancel"))
+                                    .on_click(move |_, _, cx| {
+                                        cancel_view.update(cx, |app, cx| {
+                                            if let Some(task) = &app.remote.tailscale_task {
+                                                task.cancel();
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    Button::new("remote-enable-lan")
+                        .debug_selector(|| "remote-enable-lan".into())
+                        .label(app.remote_settings_text("lan_setup"))
+                        .disabled(task || !app.remote_writable())
+                        .on_click(move |_, _, cx| {
+                            lan_view.update(cx, |app, cx| match app.remote_start_lan(cx) {
+                                Ok(()) => app.copy_remote_pair(cx),
+                                Err(error) => {
+                                    app.remote.error = Some(error.to_string());
+                                    cx.notify();
+                                }
+                            })
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette().muted))
+                        .child(app.remote_settings_text("lan_hint")),
+                )
+                .child(
+                    Button::new("remote-advanced")
+                        .debug_selector(|| "remote-advanced".into())
+                        .ghost()
+                        .small()
+                        .label(app.remote_settings_text("manual_setup"))
+                        .on_click(move |_, _, cx| {
+                            advanced_view.update(cx, |app, cx| {
+                                app.remote.advanced = !app.remote.advanced;
+                                cx.notify();
+                            })
+                        }),
+                );
+            if app.remote.advanced {
+                let manual_view = view.clone();
+                let manual_input = input.clone();
+                body = body
+                    .child(
+                        div()
+                            .id("remote-origin")
+                            .debug_selector(|| "remote-origin".into())
+                            .child(Input::new(&input)),
+                    )
+                    .child(
+                        Button::new("remote-enable")
+                            .debug_selector(|| "remote-enable".into())
+                            .label(app.remote_settings_text("tailscale_setup"))
+                            .disabled(task || !app.remote_writable())
+                            .on_click(move |_, _, cx| {
+                                let origin = manual_input.read(cx).value().trim().to_owned();
+                                manual_view.update(cx, |app, cx| {
+                                    if origin.is_empty() {
+                                        app.remote.error =
+                                            Some(app.remote_settings_text("tailscale_required"));
+                                    } else {
+                                        match app.remote_start(&origin, cx) {
+                                            Ok(()) => app.copy_remote_pair(cx),
+                                            Err(error) => {
+                                                app.remote.error = Some(error.to_string())
+                                            }
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    );
+            }
+        }
+        body.into_any_element()
     }
 }

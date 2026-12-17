@@ -545,7 +545,8 @@ impl CliAdapter for GeminiAdapter {
     }
     fn enable_full_access(&mut self) {
         // Restricted runs were launched with a restrictive native policy; never elevate them in place.
-        if !self.restricted() {
+        // Design runs stay at workspace scope; their writes go through approval.
+        if !self.restricted() && !self.request.design_confined {
             self.request.permission = PermissionLevel::FullAccess;
         }
     }

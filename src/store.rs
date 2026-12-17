@@ -64,6 +64,9 @@ pub struct UiSettings {
     pub remember_work_mode: bool,
     #[serde(default)]
     pub last_work_mode: crate::app::design_mode::WorkMode,
+    /// Durable coding location, independent of one-shot draft recovery files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_coding_target: Option<crate::app::design_mode::NavigationTarget>,
     /// Installed data plugins stay enabled unless explicitly disabled.
     #[serde(default)]
     pub plugins: conduit::plugin_packages::Preferences,
@@ -324,6 +327,7 @@ impl Default for UiSettings {
         Self {
             remember_work_mode: false,
             last_work_mode: Default::default(),
+            last_coding_target: None,
             plugins: Default::default(),
             encourager: Default::default(),
             run_configs_enabled: false,
@@ -465,7 +469,7 @@ impl EncouragerVerbosity {
     }
 }
 
-pub const DEFAULT_COMMIT_PROMPT: &str = "根据 Git 已暂存变更生成一条简洁准确的中文提交说明。第一行为 conventional commit 风格的标题；必要时空一行后用简短条目补充原因。不要虚构测试结果。";
+pub const DEFAULT_COMMIT_PROMPT: &str = "根据勾选的 Git 变更生成一条简洁准确的中文提交说明。第一行为 conventional commit 风格的标题；必要时空一行后用简短条目补充原因。不要虚构测试结果。";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -564,6 +568,8 @@ pub struct QueuedMessage {
 pub struct Store {
     #[serde(default)]
     pub design: crate::design::DesignState,
+    #[serde(default)]
+    pub media: crate::design::media::State,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub child_bindings: std::collections::HashMap<u64, crate::subagents::ChildBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -574,6 +580,9 @@ pub struct Store {
     pub reviews: crate::review::Reviews,
     #[serde(default)]
     pub workflow: crate::workflow::Workflow,
+    /// Knowledge cards; independent of message storage.
+    #[serde(default, skip_serializing_if = "crate::cards::Deck::is_empty")]
+    pub cards: crate::cards::Deck,
     #[serde(default)]
     pub usage_ledger: crate::usage_ledger::Ledger,
     #[serde(default)]
@@ -586,6 +595,9 @@ pub struct Store {
     pub ui: UiSettings,
     #[serde(default)]
     pub updates: conduit::update::Preferences,
+    /// Outbound proxy for Conduit requests and CLI launches.
+    #[serde(default, skip_serializing_if = "is_default_network")]
+    pub network: conduit::network::NetworkSettings,
     #[serde(default = "GitSettings::legacy")]
     pub git: GitSettings,
     #[serde(default, alias = "custom_providers")]
@@ -605,7 +617,11 @@ pub struct Store {
     >,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn is_default_network(settings: &conduit::network::NetworkSettings) -> bool {
+    *settings == Default::default()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDefaults {
     #[serde(default)]
     pub channel: crate::providers::ModelChannel,
@@ -809,12 +825,15 @@ impl Store {
                 scheduler: Default::default(),
                 usage_ledger: Default::default(),
                 workflow: Default::default(),
+                cards: Default::default(),
                 design: Default::default(),
+                media: Default::default(),
                 reviews: Default::default(),
                 queued_messages: Default::default(),
                 cli: Default::default(),
                 ui: Default::default(),
                 updates: Default::default(),
+                network: Default::default(),
                 git: Default::default(),
                 providers: vec![],
                 ccs_catalog: None,
@@ -837,6 +856,7 @@ impl Store {
         }
         let legacy = state.version == 1;
         state.design.validate().map_err(anyhow::Error::msg)?;
+        state.media.recover();
         let mut paths = HashSet::new();
         let mut usage_path_aliases = HashMap::new();
         let mut sessions = HashSet::new();
@@ -924,6 +944,13 @@ impl Store {
             .map(|path| usage_path_aliases.get(&path).cloned().unwrap_or(path))
             .filter(|path| paths.contains(path))
             .collect();
+        // Bookmarks must follow the same registered path migration, including
+        // Windows short names. Do not resolve an unrelated stale bookmark.
+        if let Some(target) = &mut state.ui.last_coding_target
+            && let Some(path) = usage_path_aliases.get(&target.workspace)
+        {
+            target.workspace.clone_from(path);
+        }
         for workspace in state
             .usage_ledger
             .observations
@@ -1509,17 +1536,20 @@ mod tests {
         let path = directory.join("state.json");
         let mut store = Store {
             design: Default::default(),
+            media: Default::default(),
             child_bindings: Default::default(),
             child_commands: Default::default(),
             version: 2,
             scheduler: Default::default(),
             usage_ledger: Default::default(),
             workflow: Default::default(),
+            cards: Default::default(),
             reviews: Default::default(),
             queued_messages: Default::default(),
             cli: Default::default(),
             ui: Default::default(),
             updates: Default::default(),
+            network: Default::default(),
             git: Default::default(),
             providers: vec![],
             ccs_catalog: None,
@@ -1533,6 +1563,7 @@ mod tests {
         };
         store.save_to(&path).unwrap();
         store.workspaces[0].sessions.push(SessionRecord {
+            command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),
             is_subagent: false,
@@ -1852,7 +1883,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_prompt_uses_saved_preferences_and_appends_staged_context() {
+    fn commit_prompt_uses_saved_preferences_and_appends_selected_context() {
         let _locale = crate::test_support::chinese();
         let mut settings = GitSettings {
             auto_fetch_incoming: false,
@@ -1867,7 +1898,9 @@ mod tests {
         let prompt = settings.generation_prompt(&["src/中文.rs"], "+a staged change");
         assert!(prompt.starts_with(&settings.commit_message_prompt));
         assert!(!prompt.contains(DEFAULT_COMMIT_PROMPT));
-        assert!(prompt.contains("src/中文.rs\n<staged-diff>\n+a staged change\n</staged-diff>"));
+        assert!(
+            prompt.contains("src/中文.rs\n<selected-diff>\n+a staged change\n</selected-diff>")
+        );
         settings.commit_message_prompt = " \n ".into();
         assert!(
             settings
@@ -1923,16 +1956,27 @@ mod tests {
         let value = serde_json::json!({
             "version": 2,
             "workspaces": [{"path": alias, "sessions": []}],
-            "ui": {"pinned_workspaces": [alias, missing]}
+            "ui": {
+                "pinned_workspaces": [alias, missing],
+                "last_coding_target": {"workspace": alias, "session": null}
+            }
         });
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let restored = Store::load_from(&path).unwrap();
         let canonical = directory.canonicalize().unwrap();
         assert_eq!(restored.workspaces[0].path, canonical);
+        assert_eq!(
+            restored.ui.last_coding_target.as_ref().unwrap().workspace,
+            canonical
+        );
         assert_eq!(restored.ui.pinned_workspaces, HashSet::from([canonical]));
         restored.save_to(&path).unwrap();
         let reloaded = Store::load_from(&path).unwrap();
         assert_eq!(reloaded.ui.pinned_workspaces, restored.ui.pinned_workspaces);
+        assert_eq!(
+            reloaded.ui.last_coding_target,
+            restored.ui.last_coding_target
+        );
         fs::remove_file(path).unwrap();
         fs::remove_dir(directory.join("child")).unwrap();
         // Empty workspaces create no transcript blobs.

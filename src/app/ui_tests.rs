@@ -368,7 +368,7 @@ fn error_retry_clears_cards_before_repeated_failures_and_preserves_output(cx: &m
 fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     use crate::domain::Provider;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton};
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent};
     cx.update(gpui_kit::init);
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let output = slot.clone();
@@ -417,12 +417,14 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
+        super::settings::redesign_tests::open_engine_picker_if_needed(cx, "settings-engine-0");
         let body = cx.debug_bounds("settings-workspace-body").unwrap();
         let engine_bounds = [
             "settings-engine-0",
             "settings-engine-1",
             "settings-engine-2",
             "settings-engine-3",
+            "settings-engine-4",
         ]
         .map(|selector| cx.debug_bounds(selector).expect(selector));
         for (index, bounds) in engine_bounds.iter().enumerate() {
@@ -434,7 +436,7 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
                         || bounds.right() <= previous.left()
                         || bounds.top() >= previous.bottom()
                         || bounds.bottom() <= previous.top(),
-                    "engine buttons must not overlap in either grid layout"
+                    "engine choices must not overlap"
                 );
             }
         }
@@ -443,41 +445,66 @@ fn settings_connections_switch_engines_and_guard_service_editors(cx: &mut TestAp
             ("settings-engine-3", Provider::Qoder),
             ("settings-engine-4", Provider::Gemini),
             ("settings-engine-2", Provider::OpenCode),
-            ("settings-nav-8", Provider::OpenCode),
-            ("settings-engine-0", Provider::Claude),
         ] {
-            if selector == "settings-nav-8" && compact {
-                super::settings::redesign_tests::keyboard_category(cx, 8);
-            } else {
-                if selector.starts_with("settings-engine-")
-                    && cx.debug_bounds(selector).is_none()
-                    && let Some(back) = cx.debug_bounds("engine-detail-back")
-                {
-                    cx.simulate_mouse_down(back.center(), MouseButton::Left, Modifiers::default());
-                    cx.simulate_mouse_up(back.center(), MouseButton::Left, Modifiers::default());
-                    cx.run_until_parked();
-                    cx.update(|window, cx| {
-                        let _ = window.draw(cx);
-                    });
-                }
-                super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
-                let bounds = cx.debug_bounds(selector).unwrap();
-                cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-                cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-            }
+            super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
             cx.update(|window, cx| {
                 let _ = window.draw(cx);
             });
             cx.update(|_, cx| assert_eq!(app.read(cx).connection_settings.engine, provider));
-            if selector == "settings-nav-8" {
-                cx.update(|_, cx| assert_eq!(app.read(cx).settings_ui.page, 8));
+        }
+        if cx.debug_bounds("settings-category-selector").is_some() {
+            super::settings::redesign_tests::keyboard_category(cx, 8);
+        } else {
+            let services = cx
+                .debug_bounds("settings-nav-8")
+                .expect("services navigation");
+            cx.simulate_mouse_down(services.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(services.center(), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        for (selector, provider) in [
+            ("settings-engine-2", Provider::OpenCode),
+            ("settings-engine-0", Provider::Claude),
+        ] {
+            super::settings::redesign_tests::open_engine_picker_if_needed(cx, selector);
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(app.connection_settings.engine, provider);
+                assert_eq!(app.settings_ui.page, 8);
+            });
+            if provider == Provider::OpenCode {
                 assert!(cx.debug_bounds("settings-add-service").is_none());
             }
         }
         let add = cx
             .debug_bounds("settings-add-service")
             .expect("Claude service action");
+        let viewport = cx.debug_bounds("settings-workspace-body").unwrap();
+        if add.top() < viewport.top() || add.bottom() > viewport.bottom() {
+            cx.simulate_event(ScrollWheelEvent {
+                position: viewport.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), viewport.center().y - add.center().y)),
+                ..Default::default()
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        let add = cx.debug_bounds("settings-add-service").unwrap();
         cx.simulate_mouse_down(add.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(add.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -591,6 +618,32 @@ fn opencode_session_permissions_respect_defaults_and_composer_selection(cx: &mut
                 app.session(id).unwrap().permission,
                 PermissionLevel::FullAccess
             );
+            let (runtime, _events) = crate::chat_runtime::ChatRuntime::test_channel();
+            let mut run = super::ActiveRun::new(
+                runtime,
+                std::env::temp_dir(),
+                "permission-turn".into(),
+                Default::default(),
+                None,
+                Default::default(),
+            );
+            run.launch_permission = PermissionLevel::FullAccess;
+            app.session_control.runs.insert(id, run);
+            app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
+            assert_eq!(
+                app.session(id).unwrap().permission,
+                PermissionLevel::ReadOnly
+            );
+            assert_eq!(
+                app.session_control.runs[&id].launch_permission,
+                PermissionLevel::FullAccess
+            );
+            app.set_session_permission(PermissionLevel::FullAccess, window, cx);
+            assert!(app.session_control.runs[&id].full_access_requested);
+            app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
+            assert!(app.session_control.runs[&id].full_access_requested);
+            app.session_control.runs.remove(&id);
+            app.set_session_permission(PermissionLevel::FullAccess, window, cx);
             app.new_session_provider = Provider::Claude;
             app.set_session_permission(PermissionLevel::ReadOnly, window, cx);
             assert_eq!(
@@ -880,6 +933,7 @@ fn concurrent_sessions_isolate_events_approvals_cancellation_and_history(cx: &mu
     use gpui_kit::AppContext as _;
 
     let session = |id, provider, native: &str| SessionRecord {
+        command_observations: Default::default(),
         task_list: None,
         subagents: Default::default(),
         is_subagent: false,
@@ -1398,6 +1452,7 @@ fn composer_files_paste_drafts_removal_and_failed_send(cx: &mut TestAppContext) 
     std::fs::write(&first, b"fn first() {}").unwrap();
     std::fs::write(&second, b"fn second() {}").unwrap();
     let session = |id| SessionRecord {
+        command_observations: Default::default(),
         task_list: None,
         subagents: Default::default(),
         is_subagent: false,
@@ -1654,6 +1709,18 @@ fn clipboard_images_are_collected_after_the_last_draft_or_history_reference(
         gpui_kit::component::Root::new(app, window, cx)
     });
     let app = slot.borrow().as_ref().unwrap().clone();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            assert!(
+                orphan.exists(),
+                "startup must wait for its dirty state to save"
+            );
+            assert!(this.attachments_cleanup_pending);
+            assert!(this.persist());
+            this.persistence.flush();
+            this.poll_persistence(cx);
+        });
+    });
     assert!(
         !orphan.exists(),
         "startup must collect leftovers from a discarded draft"
@@ -1706,6 +1773,11 @@ fn clipboard_images_are_collected_after_the_last_draft_or_history_reference(
             this.switch(0, None, window, cx);
             this.paste_attachments(&ClipboardItem::new_image(&image), window, cx);
             assert!(pasted.exists());
+            // The close path saves navigation and waits for persistence before
+            // discarding in-memory drafts. Match that ordering here.
+            assert!(this.persist());
+            this.persistence.flush();
+            this.poll_persistence(cx);
             this.discard_composer_attachments(cx);
             assert!(
                 !pasted.exists(),

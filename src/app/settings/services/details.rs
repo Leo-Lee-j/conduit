@@ -6,7 +6,7 @@ impl ConduitApp {
         &self,
         engine: Provider,
         channel: &ModelChannel,
-        tab: DetailTab,
+        _tab: DetailTab,
         view: Entity<Self>,
     ) -> AnyElement {
         let provider = match channel {
@@ -27,7 +27,8 @@ impl ConduitApp {
         }
         let native = *channel == ModelChannel::Cli;
         let imported = provider.is_some_and(|p| matches!(p.source, ProviderSource::Ccs { .. }));
-        let current = self.default_selection(engine).channel == *channel;
+        let defaults = self.default_selection(engine);
+        let current = defaults.channel == *channel;
         let label = if native {
             service_text("settings.defaults.native_cli_configuration").to_string()
         } else {
@@ -38,29 +39,140 @@ impl ConduitApp {
         } else {
             provider.map(|p| p.catalog().len()).unwrap_or_default()
         };
-        let mut header = h_flex()
-            .debug_selector(|| "service-detail-header".into())
-            .w_full()
-            .items_start()
-            .justify_between()
-            .flex_wrap()
-            .gap_2()
-            .pb_3()
-            .child(
-                h_flex().flex_1().min_w_0().items_start().gap_2().child(
+        let models_open = self.connection_settings.models_expanded;
+        let details_open = self.connection_settings.sources_expanded;
+        let models_view = view.clone();
+        let details_view = view.clone();
+        let models = if native {
+            NativeServiceContent {
+                engine,
+                sources: false,
+                view: view.clone(),
+            }
+            .into_any_element()
+        } else {
+            self.service_models_detail(engine, channel, provider, view.clone())
+        };
+        let mut technical: Vec<AnyElement> = vec![];
+        if let Some(provider) = provider {
+            technical.push(settings_row(
+                service_text("settings.models.request_address"),
+                Some(provider.base_url.clone().into()),
+                None,
+            ));
+            technical.push(settings_row(
+                service_text("settings.services.source"),
+                Some(
+                    if imported {
+                        format!("cc-switch · {}", display_path(&self.ccs.database_path))
+                    } else {
+                        service_text("settings.services.local").into()
+                    }
+                    .into(),
+                ),
+                None,
+            ));
+        } else {
+            technical.push(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .child(NativeServiceContent {
+                        engine,
+                        sources: true,
+                        view: view.clone(),
+                    })
+                    .into_any_element(),
+            );
+        }
+        technical.push(
+            settings_list_row()
+                .id("service-sessions-section")
+                .debug_selector(|| "service-sessions-section".into())
+                .items_start()
+                .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .gap_1()
                         .child(
+                            service_section_heading(
+                                service_text("settings.services.sessions"),
+                                Some(self.service_session_count(engine, channel)),
+                            )
+                            .debug_selector(|| "service-sessions-heading".into()),
+                        )
+                        .child(self.service_sessions_detail(engine, channel, provider)),
+                )
+                .into_any_element(),
+        );
+        if let Some(provider) = provider.filter(|provider| provider.source.is_local()) {
+            let delete_id = provider.id.clone();
+            let delete_view = view.clone();
+            let in_use = !self.provider_references(&provider.id).is_empty();
+            technical.push(settings_row(
+                service_text("settings.models.delete_provider"),
+                in_use.then(|| {
+                    service_text("settings.models.first_change_the_sessions_naming_settings_or")
+                        .into()
+                }),
+                Some(
+                    Button::new("service-delete-local")
+                        .debug_selector(|| "service-delete-local".into())
+                        .settings_control()
+                        .outline()
+                        .text_color(rgb(palette().danger_text))
+                        .label(service_text("settings.models.delete_provider"))
+                        .disabled(
+                            !self.writable
+                                || self.closing
+                                || self.connection_settings.saving
+                                || in_use,
+                        )
+                        .on_click(move |_, window, cx| {
+                            confirm_delete(delete_view.clone(), delete_id.clone(), window, cx)
+                        })
+                        .into_any_element(),
+                ),
+            ));
+        }
+        let summary = current.then(|| {
+            conduit::i18n::format(
+                "settings.services.default_model_summary",
+                &[(
+                    "model",
+                    defaults.model.clone().unwrap_or_else(|| {
+                        service_text("settings.defaults.use_service_default_model").into()
+                    }),
+                )],
+            )
+        });
+        let _ = (models_open, details_open, models_view, details_view);
+        v_flex()
+            .id("service-details")
+            .test_support()
+            .debug_selector(|| "service-details".into())
+            .w_full()
+            .min_w_0()
+            .gap_8()
+            .text_size(ui_text_size(14.))
+            .child(settings_list([settings_list_row()
+                .debug_selector(|| "service-detail-header".into())
+                .flex_wrap()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(ui_text_size(160.))
+                        .child(
                             h_flex()
-                                .w_full()
                                 .gap_2()
-                                .flex_wrap()
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(ui_text_size(16.))
                                         .font_semibold()
-                                        .text_size(ui_text_size(14.))
                                         .child(label),
                                 )
                                 .when(current, |row| {
@@ -69,139 +181,53 @@ impl ConduitApp {
                                     )))
                                 }),
                         )
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().muted))
-                                .child(service_text(if imported {
-                                    "settings.services.imported_editable"
-                                } else if native {
-                                    "settings.services.native_catalog"
-                                } else {
-                                    "settings.services.edit_here"
-                                })),
-                        ),
-                ),
-            );
-        header = header.child(self.service_detail_actions(engine, channel, view.clone()));
-        let mut detail = v_flex()
-            .id("service-details")
-            .test_support()
-            .debug_selector(|| "service-details".into())
-            .w_full()
-            .min_w_0()
-            .refine_style(&settings_group_style().p_0().border_0())
-            .text_size(ui_text_size(14.))
-            .child(header);
-        if let Some(provider) = provider {
-            detail = detail.child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .pb_3()
-                    .gap_2()
-                    .child(service_property(
-                        "service-endpoint",
-                        service_text("settings.models.request_address"),
-                        provider.base_url.clone(),
-                    ))
-                    .child(service_property(
-                        "service-source",
-                        service_text("settings.services.source"),
-                        if imported {
-                            format!("cc-switch · {}", display_path(&self.ccs.database_path))
-                        } else {
-                            service_text("settings.services.local").into()
-                        },
-                    )),
-            );
-        }
-        if native && engine.descriptor().capabilities.model_services {
-            let mut tabs = h_flex().w_full().pb_2().gap_2().flex_wrap();
-            for (index, (candidate, title)) in [
-                (
-                    DetailTab::Models,
-                    service_text("settings.services.native_catalog"),
-                ),
-                (
-                    DetailTab::Sources,
-                    service_text("settings.models.configuration_sources"),
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let select = view.clone();
-                tabs = tabs.child(
-                    Button::new(("service-detail-tab", index))
-                        .debug_selector(move || format!("service-detail-tab-{index}"))
-                        .ghost()
-                        .settings_control()
-                        .label(title)
-                        .selected(tab == candidate)
-                        .on_click(move |_, _, cx| {
-                            select.update(cx, |app, cx| {
-                                app.connection_settings.service_tab = candidate;
-                                cx.notify();
-                            })
+                        .when_some(summary, |text, summary| {
+                            text.child(
+                                div()
+                                    .mt_0p5()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(summary),
+                            )
                         }),
-                );
-            }
-            detail = detail.child(tabs);
-        }
-        let models = if native {
-            NativeServiceContent {
-                engine,
-                sources: tab == DetailTab::Sources,
-                view: view.clone(),
-            }
-            .into_any_element()
-        } else {
-            self.service_models_detail(engine, channel, provider, view.clone())
-        };
-        detail
+                )
+                .child(self.service_detail_actions(engine, channel, view.clone()))
+                .into_any_element()]))
             .child(
                 v_flex()
+                    .id("service-models-section")
                     .debug_selector(|| "service-models-section".into())
                     .w_full()
-                    .gap_2()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(palette().border))
-                    .child(
-                        service_section_heading(
-                            service_text(if native && tab == DetailTab::Sources {
-                                "settings.models.configuration_sources"
-                            } else {
-                                "settings.models.model_list"
-                            }),
-                            (!(native && tab == DetailTab::Sources)).then_some(model_count),
+                    .min_w_0()
+                    .child(if native {
+                        settings_block(
+                            Some(
+                                format!(
+                                    "{} {}",
+                                    service_text("settings.models.model_list"),
+                                    model_count
+                                )
+                                .into(),
+                            ),
+                            None,
+                            settings_list([div()
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .child(models)
+                                .into_any_element()]),
                         )
-                        .debug_selector(|| "service-models-heading".into()),
-                    )
-                    .child(models),
+                    } else {
+                        div().w_full().child(models)
+                    }),
             )
-            .child(
-                v_flex()
-                    .id("service-sessions-section")
-                    .debug_selector(|| "service-sessions-section".into())
-                    .w_full()
-                    .gap_2()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(palette().border))
-                    .child(
-                        service_section_heading(
-                            service_text("settings.services.sessions"),
-                            Some(self.service_session_count(engine, channel)),
-                        )
-                        .debug_selector(|| "service-sessions-heading".into()),
-                    )
-                    .child(self.service_sessions_detail(engine, channel, provider)),
-            )
+            .child(settings_block(
+                Some(service_text("settings.services.technical_details").into()),
+                None,
+                settings_list(technical),
+            ))
             .into_any_element()
     }
-
     fn service_models_detail(
         &self,
         engine: Provider,
@@ -250,7 +276,7 @@ impl ConduitApp {
                         .py_2()
                         .gap_1()
                         .border_b_1()
-                        .border_color(rgb(palette().border))
+                        .border_color(settings_group_border())
                         .child(
                             div()
                                 .min_w_0()
@@ -323,64 +349,33 @@ impl ConduitApp {
         if let Some(provider) = provider {
             let edit_view = view.clone();
             let id = provider.id.clone();
-            let delete_id = id.clone();
             let edit_id = id;
-            let delete_view = view.clone();
-            let in_use = !self.provider_references(&provider.id).is_empty();
             footer = footer.child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("service-edit-local")
-                            .debug_selector(|| "service-edit-local".into())
-                            .settings_control()
-                            .outline()
-                            .label(service_text(if imported {
-                                "settings.services.edit_imported"
-                            } else {
-                                "settings.extensions.edit"
-                            }))
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| {
-                                edit_view.update(cx, |app, cx| {
-                                    let provider = app
-                                        .store
-                                        .providers
-                                        .iter()
-                                        .find(|p| p.id == edit_id)
-                                        .cloned();
-                                    if let Some(provider) = provider {
-                                        app.open_provider_editor(Some(provider), window, cx);
-                                    }
-                                })
-                            }),
-                    )
-                    .when(!imported, |row| {
-                        row.child(
-                            Button::new("service-delete-local")
-                                .debug_selector(|| "service-delete-local".into())
-                                .settings_control()
-                                .ghost()
-                                .icon(FullIconName::Trash)
-                                .accessibility_label(service_text(
-                                    "settings.models.delete_provider",
-                                ))
-                                .tooltip(service_text(if in_use {
-                                    "settings.models.first_change_the_sessions_naming_settings_or"
-                                } else {
-                                    "settings.models.delete_provider"
-                                }))
-                                .disabled(disabled || in_use)
-                                .on_click(move |_, window, cx| {
-                                    confirm_delete(
-                                        delete_view.clone(),
-                                        delete_id.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                        )
-                    }),
+                h_flex().gap_1().child(
+                    Button::new("service-edit-local")
+                        .debug_selector(|| "service-edit-local".into())
+                        .settings_control()
+                        .outline()
+                        .label(service_text(if imported {
+                            "settings.services.edit_imported"
+                        } else {
+                            "settings.extensions.edit"
+                        }))
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            edit_view.update(cx, |app, cx| {
+                                let provider = app
+                                    .store
+                                    .providers
+                                    .iter()
+                                    .find(|p| p.id == edit_id)
+                                    .cloned();
+                                if let Some(provider) = provider {
+                                    app.open_provider_editor(Some(provider), window, cx);
+                                }
+                            })
+                        }),
+                ),
             );
         }
         footer = footer.when(!current, |footer| {
@@ -425,37 +420,6 @@ fn service_section_heading(label: &'static str, count: Option<usize>) -> Div {
                     .child(count.to_string()),
             )
         })
-}
-
-fn service_property(id: &'static str, label: &'static str, value: String) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .flex_wrap()
-        .child(
-            div()
-                .w(ui_text_size(120.))
-                .text_size(ui_text_size(12.))
-                .text_color(rgb(palette().muted))
-                .child(label),
-        )
-        .child(
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(ui_text_size(14.))
-                .tooltip({
-                    let value = value.clone();
-                    move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(value.clone()).build(window, cx)
-                    }
-                })
-                .child(value),
-        )
 }
 
 /// Render native fields in the page's own scroll area instead of reserving a
@@ -579,16 +543,6 @@ impl RenderOnce for ServiceModels {
             view,
         } = self;
         let query = search.read(cx).value().to_lowercase();
-        let mut list = v_flex().w_full().gap_0().child(
-            div()
-                .w_full()
-                .max_w(ui_text_size(320.))
-                .debug_selector(|| "service-model-search".into())
-                .child(
-                    settings_input(&search)
-                        .aria_label(service_text("settings.services.search_models")),
-                ),
-        );
         let total = models.len();
         let mut models: Vec<_> = models
             .iter()
@@ -601,58 +555,33 @@ impl RenderOnce for ServiceModels {
         // A model deep link uses its stable ID as the query. Put that exact row first.
         models.sort_by_key(|model| model.id.to_lowercase() != query.trim());
         let matches = models.len();
+        let mut rows = vec![];
         for (index, model) in models.into_iter().enumerate() {
             let selected =
                 defaults.channel == channel && defaults.model.as_ref() == Some(&model.id);
             let use_view = view.clone();
             let use_channel = channel.clone();
             let model_id = model.id.clone();
-            list = list.child(
-                h_flex()
+            let mut description = vec![];
+            if model.label != model.id {
+                description.push(model.id.clone());
+            }
+            if !model.note.is_empty() {
+                description.push(model.note.clone());
+            }
+            rows.push(
+                settings_list_row()
                     .debug_selector(move || format!("service-model-row-{index}"))
-                    .w_full()
-                    .justify_between()
-                    .gap_2()
-                    .flex_wrap()
-                    .py_2()
-                    .px_1()
-                    .when(index + 1 < matches, |row| row.border_b_1())
-                    .border_color(settings_group_border())
                     .when(model.id.to_lowercase() == query.trim(), |row| {
                         row.bg(rgb(palette().surface_strong))
                     })
                     .when(selected, |row| {
-                        row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x08))
-                            .border_color(gpui_kit::rgba((palette().activity_running << 8) | 0x55))
+                        row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
                     })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(ui_text_size(120.))
-                            .gap_1()
-                            .child(
-                                div()
-                                    .font_medium()
-                                    .text_size(ui_text_size(14.))
-                                    .child(model.label.clone()),
-                            )
-                            .when(model.label != model.id, |row| {
-                                row.child(
-                                    div()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(palette().muted))
-                                        .child(model.id),
-                                )
-                            })
-                            .when(!model.note.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .text_size(ui_text_size(12.))
-                                        .text_color(rgb(palette().muted))
-                                        .child(model.note),
-                                )
-                            }),
-                    )
+                    .child(settings_row_text(
+                        model.label.clone(),
+                        (!description.is_empty()).then(|| description.join(" · ").into()),
+                    ))
                     .child(
                         Button::new(("service-model-default", index))
                             .debug_selector(move || format!("service-model-default-{index}"))
@@ -676,23 +605,33 @@ impl RenderOnce for ServiceModels {
                                     );
                                 })
                             }),
-                    ),
+                    )
+                    .into_any_element(),
             );
         }
         if total == 0 {
-            list = list.child(
-                div()
-                    .py_4()
-                    .child(service_text("settings.services.no_models")),
-            );
+            rows.push(settings_list_note(service_text(
+                "settings.services.no_models",
+            )));
         }
         if total > 0 && matches == 0 {
-            list = list.child(div().py_3().text_color(rgb(palette().muted)).child(
-                conduit::i18n::text_static(
-                    "settings.model_management.no_matching_models_adjust_the_search",
-                ),
-            ));
+            rows.push(settings_list_note(conduit::i18n::text_static(
+                "settings.model_management.no_matching_models_adjust_the_search",
+            )));
         }
-        list
+        settings_block(
+            Some(format!("{} {}", service_text("settings.models.model_list"), total).into()),
+            Some(
+                div()
+                    .w(ui_text_size(240.))
+                    .debug_selector(|| "service-model-search".into())
+                    .child(
+                        settings_input(&search)
+                            .aria_label(service_text("settings.services.search_models")),
+                    )
+                    .into_any_element(),
+            ),
+            settings_list(rows),
+        )
     }
 }

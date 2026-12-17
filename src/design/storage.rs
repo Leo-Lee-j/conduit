@@ -63,12 +63,14 @@ pub(crate) fn assign(project: &mut DesignProject) {
 /// Used for a new, empty project. Large copies are only performed by prepare
 /// and import on a background worker.
 pub(crate) fn initialize(project: &mut DesignProject, data: &Path) -> DesignResult<()> {
+    project.ensure_supported()?;
     assign(project);
     paths::directory(&project.working_directory(data)?, true)?;
     Ok(())
 }
 
 pub(crate) fn execution_directory(project: &DesignProject, data: &Path) -> DesignResult<PathBuf> {
+    project.ensure_supported()?;
     Ok(paths::directory(&project.working_directory(data)?, false)?.path)
 }
 
@@ -195,6 +197,7 @@ pub(crate) fn import(
 /// nested entries; top-level HTML files work without any manual picker step.
 pub(crate) fn discover(project: &DesignProject, data: &Path) -> DesignResult<Vec<PathBuf>> {
     let working = execution_directory(project, data)?;
+    let preferred_entry = project.project_type.handler()?.preferred_entry();
     let mut files = board_manifest::entries(&working)?;
     let mut top = Vec::new();
     for child in std::fs::read_dir(&working)
@@ -213,7 +216,7 @@ pub(crate) fn discover(project: &DesignProject, data: &Path) -> DesignResult<Vec
     }
     top.sort_by_key(|p| {
         (
-            p.file_name().is_none_or(|name| name != "index.html"),
+            p.file_name().is_none_or(|name| name != preferred_entry),
             p.clone(),
         )
     });

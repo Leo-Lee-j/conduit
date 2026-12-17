@@ -481,7 +481,7 @@ impl ConduitApp {
             .unwrap_or_else(|| conduit::i18n::text_static("settings.extensions.global").into());
         let scope_view = view.clone();
         controls = controls.child(
-            settings_dropdown("extensions-scope")
+            settings_choice("extensions-scope")
                 .debug_selector(|| "extensions-scope".into())
                 .when_some(self.extensions_ui.workspace.as_ref(), |button, path| {
                     button.tooltip(display_path(path))
@@ -491,24 +491,27 @@ impl ConduitApp {
                     &[("current", current.to_string())],
                 ))
                 .max_w(px(240.))
-                .child(div().truncate().child(conduit::i18n::format(
+                .label(conduit::i18n::format(
                     "settings.extensions.scope",
                     &[("current", current.to_string())],
-                )))
-                .dropdown_menu(move |mut menu, _, _| {
+                ))
+                .choices(move |mut menu, _, cx| {
                     for (path, name) in &choices {
                         let path = path.clone();
                         let view = scope_view.clone();
-                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                            move |_, window, cx| {
-                                view.update(cx, |app, cx| {
-                                    app.extensions_ui.workspace = path.clone();
-                                    app.extensions_ui.feedback = None;
-                                    app.ensure_extensions(window, cx, false);
-                                    cx.notify();
-                                });
-                            },
-                        ));
+                        menu = menu.item(
+                            ChoiceItem::new(name.clone())
+                                .value(format!("{path:?}"))
+                                .checked(path == scope_view.read(cx).extensions_ui.workspace)
+                                .on_select(move |window, cx| {
+                                    view.update(cx, |app, cx| {
+                                        app.extensions_ui.workspace = path.clone();
+                                        app.extensions_ui.feedback = None;
+                                        app.ensure_extensions(window, cx, false);
+                                        cx.notify();
+                                    });
+                                }),
+                        );
                     }
                     menu
                 }),
@@ -631,14 +634,14 @@ impl ConduitApp {
         let toolbar = controls
             .when(!narrow, |row| row.child(search()))
             .child(
-                settings_dropdown("extensions-filter-trigger")
+                settings_choice("extensions-filter-trigger")
                     .debug_selector(|| "extensions-filter-trigger".into())
                     .label(filter.label())
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for option in Filter::ALL {
                             let view = filter_view.clone();
-                            menu = menu.item(PopupMenuItem::new(option.label()).on_click(
-                                move |_, _, cx| {
+                            menu = menu.item(ChoiceItem::new(option.label()).on_select(
+                                move |_, cx| {
                                     view.update(cx, |app, cx| {
                                         app.extensions_ui.filters[selected] = option;
                                         app.extensions_ui.lists = new_lists();
@@ -711,17 +714,11 @@ impl ConduitApp {
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(settings_content_inset()))
-                    .py_2()
-                    .gap_1()
+                    .px(settings_content_inset())
+                    .pt_3()
+                    .pb_3()
+                    .gap_2()
                     .child(toolbar)
-                    .child(settings_description(conduit::i18n::text_static(if mcp {
-                        "settings.extensions.connection_session_hint"
-                    } else if self.extensions_ui.workspace.is_some() {
-                        "settings.extensions.workspace_scope_hint"
-                    } else {
-                        "settings.extensions.global_scope_hint"
-                    })))
                     .when(
                         matches!(
                             self.extensions_ui.engine,
@@ -742,40 +739,13 @@ impl ConduitApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(px(settings_content_inset()))
+                    .px(settings_content_inset())
                     .pb_4()
                     .child(
                         v_flex()
                             .size_full()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(palette().border))
-                            .overflow_hidden()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .flex_shrink_0()
-                                    .px_3()
-                                    .py_2()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .justify_between()
-                                    .bg(rgb(palette().surface_strong))
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().muted))
-                                    .child(if mcp {
-                                        conduit::i18n::text_static(
-                                            "settings.extensions.service_connection_address",
-                                        )
-                                        .to_owned()
-                                    } else {
-                                        conduit::i18n::text_static(
-                                            "settings.extensions.skill_description",
-                                        )
-                                        .to_owned()
-                                    })
-                                    .child(div().child(info)),
-                            )
+                            .gap_2()
+                            .child(settings_section_heading(info, None))
                             .child(
                                 div()
                                     .id("extensions-list")
@@ -783,6 +753,11 @@ impl ConduitApp {
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(settings_divider())
+                                    .bg(rgb(palette().surface))
+                                    .overflow_hidden()
                                     .child(rows)
                                     .vertical_scrollbar(&list_state),
                             ),
@@ -988,12 +963,6 @@ fn render_extension_row(
                         .w_full()
                         .gap_2()
                         .items_start()
-                        .child(
-                            div().w(px(20.)).h(px(32.)).flex_shrink_0()
-                                .flex().items_center().justify_center()
-                                .child(Icon::new(if mcp { FullIconName::Server } else { FullIconName::Blocks })
-                                    .small().text_color(rgb(palette().muted))),
-                        )
                         .child(
                             v_flex().flex_1().min_w_0().gap_1()
                                 .child(

@@ -775,6 +775,7 @@ fn commit_generation_snapshot_replaces_stream_without_duplicate_text() {
 }
 pub(crate) fn session() -> SessionRecord {
     SessionRecord {
+        command_observations: Default::default(),
         task_list: None,
         subagents: Default::default(),
         is_subagent: false,

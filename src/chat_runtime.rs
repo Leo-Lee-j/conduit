@@ -93,6 +93,8 @@ pub struct StartRequest {
     pub executable: PathBuf,
     pub cwd: PathBuf,
     pub additional_directories: Vec<PathBuf>,
+    /// The session belongs to a design project; `cwd` is its managed directory.
+    pub design_confined: bool,
     pub prompt: String,
     pub native_id: Option<String>,
     pub model: Option<String>,
@@ -236,20 +238,50 @@ impl ChatRuntime {
         route: crate::providers::RuntimeRoute,
         cwd: PathBuf,
     ) -> Self {
-        let adapter = (provider.descriptor().adapter)(AdapterRequest {
-            intent: Default::default(),
-            cwd: cwd.clone(),
-            additional_directories: Vec::new(),
-            prompt,
-            native_id: None,
+        Self::start_text_with_prompt_in(
+            provider,
+            executable,
+            move |_| Ok(prompt),
             model,
-            permission: PermissionLevel::ReadOnly,
-            tool_policy: Default::default(),
-            effort: Default::default(),
             route,
-            text_only: true,
-        });
-        let mut runtime = Self::start_adapter_gated(adapter, executable, None, cwd, None);
+            cwd,
+        )
+    }
+
+    /// Prepare potentially expensive input on the cancellable CLI worker.
+    pub fn start_text_with_prompt_in(
+        provider: Provider,
+        executable: PathBuf,
+        prepare: impl FnOnce(&AtomicBool) -> Result<String> + Send + 'static,
+        model: Option<String>,
+        route: crate::providers::RuntimeRoute,
+        cwd: PathBuf,
+    ) -> Self {
+        let directory = cwd.clone();
+        let mut runtime = Self::start_adapter_factory(
+            move |stop| {
+                let prompt = prepare(stop)?;
+                let adapter = (provider.descriptor().adapter)(AdapterRequest {
+                    intent: Default::default(),
+                    cwd: directory,
+                    additional_directories: Vec::new(),
+                    design_confined: false,
+                    prompt,
+                    native_id: None,
+                    model,
+                    permission: PermissionLevel::ReadOnly,
+                    tool_policy: Default::default(),
+                    effort: Default::default(),
+                    route,
+                    text_only: true,
+                });
+                Ok(adapter)
+            },
+            executable,
+            None,
+            cwd,
+            None,
+        );
         runtime.cli_provider = Some(provider);
         runtime
     }
@@ -269,6 +301,7 @@ impl ChatRuntime {
             executable,
             cwd,
             additional_directories: Vec::new(),
+            design_confined: false,
             prompt,
             native_id,
             model,
@@ -293,6 +326,7 @@ impl ChatRuntime {
             executable,
             cwd,
             additional_directories,
+            design_confined,
             prompt,
             native_id,
             model,
@@ -304,11 +338,22 @@ impl ChatRuntime {
         let adapter = (provider.descriptor().adapter)(AdapterRequest {
             intent,
             cwd: cwd.clone(),
-            additional_directories,
+            // A confined design run receives no extra writable roots.
+            additional_directories: if design_confined {
+                Vec::new()
+            } else {
+                additional_directories
+            },
+            design_confined,
             prompt,
             native_id,
             model,
-            permission,
+            // Confinement is a ceiling, not a grant to a read-only conversation.
+            permission: if design_confined && permission == PermissionLevel::FullAccess {
+                PermissionLevel::WorkspaceWrite
+            } else {
+                permission
+            },
             tool_policy,
             effort,
             route,
@@ -385,12 +430,25 @@ impl ChatRuntime {
     }
 
     fn start_adapter_gated(
-        mut adapter: Box<dyn CliAdapter>,
+        adapter: Box<dyn CliAdapter>,
         executable: PathBuf,
         args: Option<Vec<String>>,
         cwd: PathBuf,
         gate: Option<Receiver<()>>,
     ) -> Self {
+        Self::start_adapter_factory(move |_| Ok(adapter), executable, args, cwd, gate)
+    }
+
+    fn start_adapter_factory(
+        build: impl FnOnce(&AtomicBool) -> Result<Box<dyn CliAdapter>> + Send + 'static,
+        executable: PathBuf,
+        args: Option<Vec<String>>,
+        cwd: PathBuf,
+        gate: Option<Receiver<()>>,
+    ) -> Self {
+        let mut build = Some(build);
+        // Keep the adapter in the worker closure through child cleanup.
+        let mut active = None;
         let command = LaunchCommand {
             executable,
             args,
@@ -411,6 +469,11 @@ impl ChatRuntime {
                     }
                 }
             }
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let build = build.take().expect("worker runs once");
+            let adapter = active.insert(build(&stop)?);
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -1939,29 +2002,34 @@ mod tests {
             ),
         )
         .unwrap();
-        let thread_id = "019a4d00-0000-7000-8000-000000000001";
         let rollout = directory.join("rollout.jsonl");
         let timestamp = "2026-11-04T00:00:00Z";
-        std::fs::write(
-            &rollout,
-            format!(
-                "{}\n{}\n",
-                serde_json::json!({"timestamp":timestamp,"type":"session_meta","payload":{
-                    "id":thread_id,"timestamp":timestamp,"cwd":directory,"originator":"conduit-test",
-                    "cli_version":"0.166.0","source":"cli","model_provider":"conduit"
-                }}),
-                serde_json::json!({"timestamp":timestamp,"type":"response_item","payload":{
-                    "type":"message","role":"user","content":[{"type":"input_text","text":"fixture"}]
-                }})
-            ),
-        )
-        .unwrap();
         for permission in [
             PermissionLevel::ReadOnly,
             PermissionLevel::WorkspaceWrite,
             PermissionLevel::FullAccess,
         ] {
-            for native in [None, Some(thread_id.to_string())] {
+            for (native, saved_provider) in [
+                (None, "conduit"),
+                (Some("019a4d00-0000-7000-8000-000000000001"), "conduit"),
+                (Some("019a4d00-0000-7000-8000-000000000002"), "custom"),
+            ] {
+                if let Some(thread_id) = native {
+                    std::fs::write(
+                        &rollout,
+                        format!(
+                            "{}\n{}\n",
+                            serde_json::json!({"timestamp":timestamp,"type":"session_meta","payload":{
+                                "id":thread_id,"timestamp":timestamp,"cwd":directory,"originator":"conduit-test",
+                                "cli_version":"0.174.0","source":"cli","model_provider":saved_provider
+                            }}),
+                            serde_json::json!({"timestamp":timestamp,"type":"response_item","payload":{
+                                "type":"message","role":"user","content":[{"type":"input_text","text":"fixture"}]
+                            }})
+                        ),
+                    )
+                    .unwrap();
+                }
                 let mut route = RuntimeRoute::endpoint(
                     Provider::Codex,
                     "Conduit fixture",
@@ -1976,7 +2044,7 @@ mod tests {
                     Provider::Codex,
                     directory.to_string_lossy().into_owned(),
                     "unused".into(),
-                    native.clone(),
+                    native.map(str::to_owned),
                 )
                 .with_model(Some("fixture-model".into()))
                 .with_permission(permission)
@@ -1989,11 +2057,20 @@ mod tests {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut lines = Lines::new();
                 let mut ready = false;
+                let mut provider_retries = 0;
                 while Instant::now() < deadline && !ready {
                     for value in lines.poll(&mut pipes.stdout).unwrap() {
-                        if value["id"] == 1 {
-                            assert!(value.get("error").is_none(), "{value}");
-                            for mut write in protocol.accept(value).writes {
+                        if value["id"] == 1 || (value["id"] == 2 && value.get("error").is_some()) {
+                            if value["id"] == 2 {
+                                provider_retries += 1;
+                                assert_eq!(provider_retries, 1, "{value}");
+                                assert_eq!(saved_provider, "custom", "{value}");
+                            }
+                            let step = protocol.accept(value);
+                            assert!(!step.done && step.error.is_none(), "{:?}", step.error);
+                            assert!(!step.writes.is_empty());
+                            for mut write in step.writes {
+                                assert_ne!(write["method"], "turn/start");
                                 if write["id"] == 2 {
                                     if native.is_some() {
                                         write["params"]["path"] = serde_json::json!(rollout);
@@ -2005,9 +2082,9 @@ mod tests {
                             }
                         } else if value["id"] == 2 {
                             assert!(value.get("error").is_none(), "{permission:?}: {value}");
-                            assert_eq!(value["result"]["modelProvider"], "conduit");
+                            assert_eq!(value["result"]["modelProvider"], saved_provider);
                             assert_eq!(value["result"]["model"], "fixture-model");
-                            if native.is_some() {
+                            if let Some(thread_id) = native {
                                 assert_eq!(value["result"]["thread"]["id"], thread_id);
                             }
                             ready = true;
@@ -2015,6 +2092,7 @@ mod tests {
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
+                assert_eq!(provider_retries, usize::from(saved_provider == "custom"));
                 child.terminate().unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while child.active_processes().unwrap() != 0 {

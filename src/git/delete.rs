@@ -50,7 +50,15 @@ pub(super) fn delete_files(
         }
         let absolute = root.join(path);
         let parent = absolute.parent().unwrap().canonicalize()?;
-        if !parent.starts_with(&root) || fs::symlink_metadata(&absolute)?.is_dir() {
+        let metadata = match fs::symlink_metadata(&absolute) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if !parent.starts_with(&root)
+            || metadata.as_ref().is_some_and(|metadata| metadata.is_dir())
+            || (metadata.is_none() && file.index != 'D' && file.worktree != 'D')
+        {
             bail!(conduit::i18n::text("git_ui.invalid_delete_path"));
         }
         if file.conflicted() || !current.contains(file) {
@@ -61,9 +69,15 @@ pub(super) fn delete_files(
         if cancel.load(Ordering::Acquire) {
             bail!(conduit::i18n::text("git.git_read_cancelled"));
         }
-        fs::remove_file(root.join(&file.path)).with_context(|| {
-            conduit::i18n::format("git_ui.delete_failed", &[("path", file.path.clone())])
-        })?;
+        match fs::remove_file(root.join(&file.path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    conduit::i18n::format("git_ui.delete_failed", &[("path", file.path.clone())])
+                });
+            }
+        }
     }
     Ok(())
 }

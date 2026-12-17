@@ -73,6 +73,20 @@ impl ConduitApp {
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.open_design_brief(project_id, brief_revision.as_deref(), window, cx)
                     })),
+            )
+            .child(
+                Button::new("design-criteria")
+                    .debug_selector(|| "design-criteria".into())
+                    .small()
+                    .ghost()
+                    .icon(IconName::Check)
+                    .tooltip(label("design.toggle_brief_panel"))
+                    .accessibility_label(label("design.toggle_brief_panel"))
+                    .selected(self.design_ui.brief_panel_visible)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.design_ui.brief_panel_visible = !app.design_ui.brief_panel_visible;
+                        cx.notify();
+                    })),
             );
         if self.design_ui.busy || self.design_save_pending() {
             header = header.child(Spinner::new().small());

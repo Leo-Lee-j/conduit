@@ -461,7 +461,7 @@ fn http(server: &Value, address: &str, cancel: &AtomicBool) -> Result<ToolReport
             ),
         );
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(5)))
         .build()

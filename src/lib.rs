@@ -1,6 +1,7 @@
 //! Host data models shared by desktop adapters and focused tests.
 extern crate self as conduit;
 pub mod diagnostics;
+pub mod network;
 pub mod plugin_packages;
 pub mod plugins;
 pub mod update;

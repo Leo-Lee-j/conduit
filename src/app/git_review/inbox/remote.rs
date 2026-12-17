@@ -81,6 +81,7 @@ impl ReviewInbox {
                 .child(label("github.threads_hint")),
         );
         for saved in saved.iter().take(self.remote_shown) {
+            let current_status = saved.status;
             let key = saved.key.clone();
             let remove = key.clone();
             let attach = key.clone();
@@ -111,7 +112,7 @@ impl ReviewInbox {
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        Button::new("remote-status")
+                        ChoicePicker::new("remote-status")
                             .small()
                             .ghost()
                             .label(conduit::i18n::format(
@@ -119,17 +120,19 @@ impl ReviewInbox {
                                 &[("status", saved.status.label().into())],
                             ))
                             .disabled(!writable)
-                            .dropdown_menu(move |mut menu, _, _| {
+                            .choices(move |mut menu, _, _| {
                                 for status in Status::ALL {
                                     let key = key.clone();
                                     let owner = owner.clone();
-                                    menu = menu.item(PopupMenuItem::new(status.label()).on_click(
-                                        move |_, _, cx| {
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.remote_status(&key, Some(status), cx)
-                                            });
-                                        },
-                                    ));
+                                    menu = menu.item(
+                                        ChoiceItem::new(status.label())
+                                            .checked(status == current_status)
+                                            .on_select(move |_, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.remote_status(&key, Some(status), cx)
+                                                });
+                                            }),
+                                    );
                                 }
                                 menu
                             }),

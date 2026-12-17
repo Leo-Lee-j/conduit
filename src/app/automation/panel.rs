@@ -281,15 +281,15 @@ impl Render for AutomationPanel {
             )
             .child(label("automation.hint"))
             .child(
-                Button::new("automation-template")
+                ChoicePicker::new("automation-template")
                     .small()
                     .label(selected)
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, cx| {
                         if editing {
                             let owner = owner.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(label("automation.keep_template")).on_click(
-                                    move |_, _, cx| {
+                                ChoiceItem::new(label("automation.keep_template")).on_select(
+                                    move |_, cx| {
                                         let _ = owner.update(cx, |this, cx| {
                                             this.preset = None;
                                             cx.notify();
@@ -301,14 +301,21 @@ impl Render for AutomationPanel {
                         for (id, name) in &presets {
                             let id = *id;
                             let owner = owner.clone();
-                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.preset = Some(id);
-                                        cx.notify();
-                                    });
-                                },
-                            ));
+                            menu = menu.item(
+                                ChoiceItem::new(name.clone())
+                                    .value(id.to_string())
+                                    .checked(
+                                        owner
+                                            .upgrade()
+                                            .is_some_and(|owner| owner.read(cx).preset == Some(id)),
+                                    )
+                                    .on_select(move |_, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.preset = Some(id);
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
                         }
                         menu
                     }),

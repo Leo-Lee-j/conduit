@@ -75,6 +75,7 @@ struct ComboboxOptions {
     size: Size,
     cleanable: bool,
     placeholder: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     search_placeholder: Option<SharedString>,
     menu_width: Length,
     menu_max_h: Length,
@@ -92,6 +93,7 @@ impl Default for ComboboxOptions {
             size: Size::default(),
             cleanable: false,
             placeholder: None,
+            accessibility_label: None,
             search_placeholder: None,
             menu_width: Length::Auto,
             menu_max_h: rems(20.).into(),
@@ -181,8 +183,10 @@ where
 
                         let changes = Self::selection_changes(multiple, &selection, ix, &item);
 
-                        let before_indices: Vec<IndexPath> =
-                            selection.iter().map(|(ix, _)| *ix).collect();
+                        let before_values: Vec<_> = selection
+                            .iter()
+                            .map(|(_, item)| item.value().clone())
+                            .collect();
 
                         // on_will_change is called directly — entity-handle access would
                         // re-enter the ListState lock that defer_in holds for this callback.
@@ -191,10 +195,15 @@ where
                             .delegate
                             .on_will_change(&mut selection, &changes);
 
-                        let after_indices: Vec<IndexPath> =
-                            selection.iter().map(|(ix, _)| *ix).collect();
-                        let changed = before_indices != after_indices;
-                        let should_close = changed && !multiple;
+                        let after_values: Vec<_> = selection
+                            .iter()
+                            .map(|(_, item)| item.value().clone())
+                            .collect();
+                        let changed = before_values != after_values;
+                        let should_close = !multiple
+                            && selection
+                                .iter()
+                                .any(|(_, selected)| selected.value() == item.value());
 
                         let new_selection = weak_confirm.update(cx, |this, cx| {
                             this.state.selection = selection;
@@ -342,11 +351,15 @@ where
     pub fn set_selected_indices(
         &mut self,
         indices: impl IntoIterator<Item = IndexPath>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.state.set_selected_indices(indices, cx);
         self.state.sync_snapshot(cx);
+        let cursor = self.state.selection.first().map(|(ix, _)| *ix);
+        self.state.list.update(cx, |list, cx| {
+            list.set_selected_index(cursor, window, cx);
+        });
         cx.notify();
     }
 
@@ -457,7 +470,10 @@ where
         let changes = Self::selection_changes(self.multiple, &self.state.selection, ix, &item);
 
         let mut selection = self.state.selection.clone();
-        let before_indices: Vec<IndexPath> = selection.iter().map(|(ix, _)| *ix).collect();
+        let before_values: Vec<_> = selection
+            .iter()
+            .map(|(_, item)| item.value().clone())
+            .collect();
 
         self.state.list.update(cx, |list, _cx| {
             list.delegate_mut()
@@ -465,9 +481,15 @@ where
                 .on_will_change(&mut selection, &changes);
         });
 
-        let after_indices: Vec<IndexPath> = selection.iter().map(|(ix, _)| *ix).collect();
-        let changed = before_indices != after_indices;
-        let should_close = changed && !self.multiple;
+        let after_values: Vec<_> = selection
+            .iter()
+            .map(|(_, item)| item.value().clone())
+            .collect();
+        let changed = before_values != after_values;
+        let should_close = !self.multiple
+            && selection
+                .iter()
+                .any(|(_, selected)| selected.value() == item.value());
 
         self.state.selection = selection;
         self.state.sync_snapshot(cx);
@@ -503,6 +525,9 @@ where
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
 
+        if !self.state.open {
+            self.prepare_menu(window, cx);
+        }
         self.set_open(!self.state.open, cx);
 
         if self.state.open {
@@ -531,6 +556,13 @@ where
         self.set_open(false, cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Reopening starts from the full list and the committed value, including
+    /// after a search or catalog replacement changed the visible row indices.
+    fn prepare_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let values = self.selected_values();
+        self.set_selected_values(&values, window, cx);
     }
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -702,6 +734,7 @@ where
                             self.state.size,
                             self.state.menu_max_h,
                             bounds,
+                            self.state.deferred_context.clone(),
                             footer_el,
                             dismiss_handler,
                             cx,
@@ -775,6 +808,17 @@ where
             footer: None,
             empty: None,
         }
+    }
+
+    /// Set a stable trigger ID for accessibility and UI automation.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.options.accessibility_label = Some(label.into());
+        self
     }
 
     /// Set the width of the dropdown menu.
@@ -906,6 +950,7 @@ where
 {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.options.disabled;
+        let accessibility_label = self.options.accessibility_label.clone();
         let focus_handle = self.state.read(cx).state.focus_handle.clone();
         let render_trigger = self.render_trigger;
         let footer = self.footer;
@@ -934,17 +979,38 @@ where
         });
 
         let is_open = self.state.read(cx).state.open;
+        let state = self.state.read(cx);
+        let accessibility_value: SharedString = if state.selection().is_empty() {
+            state.state.placeholder.clone().unwrap_or_default()
+        } else {
+            state
+                .selection()
+                .iter()
+                .map(|(_, item)| item.title().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into()
+        };
         let content_focus_handle = self.state.read(cx).state.list.focus_handle(cx);
         let open_state = self.state.clone();
         let confirm_state = self.state.clone();
 
         BaseCombobox::new(self.id)
+            .when_some(accessibility_label, |this, label| {
+                this.accessibility_label(label)
+            })
+            .accessibility_value(accessibility_value)
             .open(is_open)
             .disabled(disabled)
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
-            .on_open_change(move |open, _, cx| {
-                open_state.update(cx, |state, cx| state.set_open(open, cx));
+            .on_open_change(move |open, window, cx| {
+                open_state.update(cx, |state, cx| {
+                    if open && !state.state.open {
+                        state.prepare_menu(window, cx);
+                    }
+                    state.set_open(open, cx);
+                });
             })
             // This combobox commits its pending selection when the popup
             // closes, so it listens for dismissal rather than Confirm.
@@ -1038,6 +1104,7 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
     size: Size,
     menu_max_h: Length,
     bounds: Bounds<Pixels>,
+    registration: Option<gpui_base::DeferredPopover>,
     footer_el: Option<AnyElement>,
     dismiss_handler: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>,
     cx: &mut App,
@@ -1048,6 +1115,11 @@ fn render_popup_shell<D: SearchableListDelegate + 'static>(
         id,
         bounds,
         v_flex()
+            .on_prepaint(move |bounds, window, _| {
+                if let Some(registration) = &registration {
+                    registration.set_bounds(window.window_handle().window_id(), bounds);
+                }
+            })
             .occlude()
             .map(|this| match menu_width {
                 Length::Auto => this.w(bounds.size.width),

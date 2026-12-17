@@ -41,7 +41,11 @@ pub(super) fn contiguous_tool_group(
 /// Providers can start empty text blocks before issuing tools. Keep their keys
 /// for future stream updates, but give them no transcript chrome or spacing.
 pub(super) fn is_empty_chat_placeholder(item: &ChatItem) -> bool {
-    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning) && item.text.trim().is_empty()
+    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning)
+        && item
+            .text
+            .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{200b}')
+            .is_empty()
 }
 
 pub(super) fn is_groupable_activity(item: &ChatItem) -> bool {
@@ -128,6 +132,7 @@ pub(super) fn is_tool_edit(item: &ChatItem) -> bool {
         || has_codex_file_changes(&item.detail)
         || serde_json::from_str::<Kind<'_>>(&item.detail)
             .is_ok_and(|value| value.kind.as_deref() == Some("edit"))
+        || super::command_writes::is_write(item)
 }
 
 pub(super) fn is_tool_command(item: &ChatItem) -> bool {
@@ -534,8 +539,8 @@ fn flush_hunk(
         patch.push_str(&line.text);
         patch.push('\n');
     }
-    *old_pos = old_start + old_count;
-    *new_pos = new_start + new_count;
+    *old_pos = old_start.saturating_add(old_count);
+    *new_pos = new_start.saturating_add(new_count);
 }
 
 fn hunk_starts(text: &str) -> Option<(usize, usize)> {
@@ -889,12 +894,66 @@ pub(super) fn edit_diff_content(
     };
     let files = &value.files;
     if files.is_empty() {
-        return tool_content(&tool_id, item, scroll, typography);
+        let (content, copy) = tool_content(&tool_id, item, scroll, typography);
+        if let Some(writes) = &value.writes {
+            return (
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(command_write_content(detail_key, writes, cx))
+                    .child(content)
+                    .into_any_element(),
+                copy,
+            );
+        }
+        return (content, copy);
     }
     (
         edit_files_content(detail_key, files, typography, diffs, cx),
         copy_text,
     )
+}
+
+/// A write-target list is not a diff. Keep the original command/output alongside
+/// it, and don't offer synthesized patches or invented line counts.
+pub(super) fn command_write_content(
+    detail_key: &(u64, String),
+    writes: &super::command_writes::Evidence,
+    cx: &Context<ConduitApp>,
+) -> AnyElement {
+    let session = detail_key.0;
+    let key = detail_key.1.clone();
+    let selector = format!("command-write-targets-{session}-{key}");
+    v_flex()
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .min_w_0()
+        .p_3()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(palette().faint))
+                .child(conduit::i18n::text_static(if writes.uncertain {
+                    "tools.command_file_writes_uncertain"
+                } else {
+                    "tools.command_file_writes"
+                })),
+        )
+        .children(writes.paths.iter().enumerate().map(|(index, path)| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(edit_file_badge(
+                    format!("command-write-{session}-{key}-{index}-{path}").into(),
+                    session,
+                    path,
+                    cx.entity().downgrade(),
+                ))
+                .into_any_element()
+        }))
+        .into_any_element()
 }
 
 /// Render every recorded edit in order, including repeated paths in an edit run.

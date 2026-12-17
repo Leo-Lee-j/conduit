@@ -7,21 +7,48 @@ use std::{
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use gpui::{App, Bounds, Entity, Global, OwnedMenu, Pixels, Point};
+use gpui::{App, Bounds, Entity, Global, OwnedMenu, Pixels, Point, WindowId};
 
 use crate::text::TextViewState;
 
 /// Holds the deferred interaction context open for as long as it is alive.
 ///
 /// Handed out by [`GlobalState::register_deferred_popover`]; drop it to close
-/// the context again. The registry only ever weighs the token's liveness, so
-/// there is nothing inside to read.
-pub struct DeferredPopover(#[allow(dead_code)] Rc<()>);
+/// the context again. Painted bounds let earlier popovers recognize presses
+/// inside a later deferred surface beyond their own bounds.
+#[derive(Clone)]
+pub struct DeferredPopover(Rc<Cell<Option<(WindowId, Bounds<Pixels>)>>>);
+
+impl DeferredPopover {
+    /// Record the painted surface for outside-press handling in earlier popovers.
+    pub fn set_bounds(&self, window: WindowId, bounds: Bounds<Pixels>) {
+        self.0.set(Some((window, bounds)));
+    }
+
+    pub(crate) fn has_surface_above_at(
+        &self,
+        window: WindowId,
+        position: Point<Pixels>,
+        cx: &App,
+    ) -> bool {
+        GlobalState::global(cx)
+            .deferred_popovers
+            .iter()
+            .skip_while(|token| !token.ptr_eq(&Rc::downgrade(&self.0)))
+            .skip(1)
+            .filter_map(Weak::upgrade)
+            .any(|token| {
+                token
+                    .get()
+                    .is_some_and(|(owner, bounds)| owner == window && bounds.contains(&position))
+            })
+    }
+}
 
 /// Application-wide state shared by Base behaviors.
 pub struct GlobalState {
     app_menus: Vec<OwnedMenu>,
-    deferred_popovers: Vec<Weak<()>>,
+    deferred_popovers: Vec<Weak<Cell<Option<(WindowId, Bounds<Pixels>)>>>>,
     suppress_text_selection: bool,
     /// The text views being prepainted or painted, innermost last. Kept
     /// apart from what views read of this global: pushing and popping as
@@ -172,7 +199,7 @@ impl GlobalState {
     /// steps aside for open popups (the native context menu of a text input,
     /// say) would stay disabled for the rest of the session.
     pub fn register_deferred_popover(cx: &mut App) -> DeferredPopover {
-        let token = Rc::new(());
+        let token = Rc::new(Cell::new(None));
         let state = Self::global_mut(cx);
         state
             .deferred_popovers

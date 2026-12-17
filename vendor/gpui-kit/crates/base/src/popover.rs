@@ -8,7 +8,8 @@ use gpui::{
 };
 
 use crate::{
-    DeferredPopover, GlobalState, Popup, ResolvedPosition, Selectable, StyledExt as _,
+    DeferredPopover, ElementExt as _, GlobalState, Popup, ResolvedPosition, Selectable,
+    StyledExt as _,
     actions::{Cancel, Confirm},
 };
 
@@ -359,29 +360,50 @@ impl RenderOnce for Popover {
             return popup.into_any_element();
         }
 
-        let content = div()
-            .id("content")
-            // A popover surface is a non-modal dialog: it takes focus and is
-            // dismissed with Escape, which is what this role tells assistive
-            // technology to expect.
-            .role(Role::Dialog)
-            .occlude()
-            .tab_group()
-            .track_focus(&focus_handle)
-            .key_context(CONTENT_CONTEXT)
-            .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
-            .when_some(self.content, |this, content| {
-                this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
-            })
-            .when(self.overlay_closable, |this| {
-                this.on_mouse_down_out({
-                    let state = state.clone();
-                    move |_, window, cx| {
-                        state.update(cx, |state, cx| state.dismiss(window, cx));
-                        cx.notify(parent_view_id);
+        let content =
+            div()
+                .id("content")
+                // A popover surface is a non-modal dialog: it takes focus and is
+                // dismissed with Escape, which is what this role tells assistive
+                // technology to expect.
+                .role(Role::Dialog)
+                .occlude()
+                .tab_group()
+                .track_focus(&focus_handle)
+                .key_context(CONTENT_CONTEXT)
+                .on_prepaint({
+                    let registration = state.read(cx).deferred_context.clone();
+                    move |bounds, window, _| {
+                        if let Some(registration) = &registration {
+                            registration.set_bounds(window.window_handle().window_id(), bounds);
+                        }
                     }
                 })
-            });
+                .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
+                .when_some(self.content, |this, content| {
+                    this.child(state.update(cx, |state, cx| (content)(state, window, cx)))
+                })
+                .when(self.overlay_closable, |this| {
+                    this.on_mouse_down_out({
+                        let state = state.clone();
+                        move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                            // Deferred dropdowns may extend beyond this panel.
+                            if state.read(cx).deferred_context.as_ref().is_some_and(
+                                |registration| {
+                                    registration.has_surface_above_at(
+                                        window.window_handle().window_id(),
+                                        event.position,
+                                        cx,
+                                    )
+                                },
+                            ) {
+                                return;
+                            }
+                            state.update(cx, |state, cx| state.dismiss(window, cx));
+                            cx.notify(parent_view_id);
+                        }
+                    })
+                });
         popup.content(content).into_any_element()
     }
 }

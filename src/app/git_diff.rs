@@ -25,6 +25,7 @@ pub(super) struct GitDiffDialog {
     pub(super) file: git::ChangedFile,
     pub(super) scope: git::FileDiffScope,
     pub(super) state: Entity<DiffState>,
+    mode_selected: bool,
     pub(super) loading: bool,
     pub(super) error: Option<String>,
     pub(super) notes: Vec<String>,
@@ -98,7 +99,7 @@ impl GitDiffDialog {
     ) -> Self {
         let state = cx.new(|cx| {
             DiffState::new(Vec::new(), cx)
-                .with_mode(DiffMode::Split)
+                .with_mode(DiffMode::Unified)
                 .with_context_lines(Some(3))
         });
         let subscription = cx.observe(&state, |_, _, cx| cx.notify());
@@ -118,6 +119,7 @@ impl GitDiffDialog {
             },
             file,
             state,
+            mode_selected: false,
             loading: true,
             error: None,
             notes: Vec::new(),
@@ -203,11 +205,18 @@ impl GitDiffDialog {
             Ok(diff)
                 if self.embedded && self.last_patch.as_deref() == Some(diff.patch.as_str()) =>
             {
+                self.review.risk = crate::review::risk::Assessment::from_files(
+                    self.state.read(cx).files(),
+                    !diff.notes.is_empty(),
+                );
                 self.notes = diff.notes;
                 self.error = None;
             }
             Ok(diff) => match DiffFile::parse(&diff.patch) {
                 Ok(files) => {
+                    self.review.risk =
+                        crate::review::risk::Assessment::from_files(&files, !diff.notes.is_empty());
+                    self.error = None;
                     self.review.fingerprint = crate::review::fingerprint(&diff.patch);
                     self.last_patch = Some(diff.patch);
                     self.unchanged_expanded = false;
@@ -242,6 +251,7 @@ impl GitDiffDialog {
     }
 
     pub(super) fn set_mode(&mut self, mode: DiffMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode_selected = true;
         if self.state.read(cx).mode() == mode {
             self.focus_diff(window, cx);
             return;
@@ -905,16 +915,44 @@ impl Drop for GitDiffDialog {
 
 impl Render for GitDiffDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
         v_flex()
             .id("git-diff-dialog")
             .debug_selector(|| "git-diff-dialog".into())
             .key_context("GitDiffDialog")
             .track_focus(&self.focus)
             .size_full()
+            .relative()
             .min_h_0()
             .bg(rgb(palette().surface))
             .when(!self.embedded, |view| view.rounded(px(16.)))
             .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let view = view.clone();
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if this.mode_selected || bounds.size.width <= px(0.) {
+                                    return;
+                                }
+                                let mode = if bounds.size.width < px(900.) {
+                                    DiffMode::Unified
+                                } else {
+                                    DiffMode::Split
+                                };
+                                if this.state.read(cx).mode() != mode {
+                                    this.state.update(cx, |state, cx| state.set_mode(mode, cx));
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_action(cx.listener(|this, _: &NextDiff, window, cx| {
                 this.next_change(window, cx);
             }))
@@ -924,6 +962,7 @@ impl Render for GitDiffDialog {
             .child(self.header(cx))
             .child(self.toolbar(cx))
             .child(self.review_toolbar(cx))
+            .child(self.review_risk_banner())
             .when(!self.notes.is_empty(), |dialog| {
                 dialog.child(self.notes_banner())
             })

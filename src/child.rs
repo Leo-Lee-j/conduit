@@ -167,6 +167,7 @@ impl Child {
             std::env::vars()
                 .map(|(key, value)| (key.to_uppercase(), (key, value)))
                 .collect();
+        conduit::network::apply_child_environment(&mut environment);
         for (key, value) in overrides {
             if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
                 bail!(conduit::i18n::text(

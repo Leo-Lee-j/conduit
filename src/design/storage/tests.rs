@@ -153,6 +153,9 @@ fn managed_design_first_output_and_manifest_entries_are_discovered_without_a_pic
     let root = execution_directory(&f.project, &f.data).unwrap();
     fs::write(root.join("index.html"), "first preview").unwrap();
     fs::write(root.join("B.html"), "variant").unwrap();
+    // Entry discovery is separate from the snapshot's binary asset inventory.
+    fs::write(root.join("sprite.png"), [0, 255, 4]).unwrap();
+    fs::write(root.join("sound.wav"), [1, 2, 3]).unwrap();
     assert_eq!(
         discover(&f.project, &f.data).unwrap(),
         vec![root.join("index.html"), root.join("B.html")]
@@ -177,6 +180,27 @@ fn managed_design_first_output_and_manifest_entries_are_discovered_without_a_pic
     )
     .unwrap();
     assert!(discover(&f.project, &f.data).is_err());
+}
+
+#[test]
+fn game_assets_prefer_gallery_and_unknown_types_never_prepare_storage() {
+    let mut f = Fixture::new();
+    f.project.project_type = super::super::ProjectType::game_assets();
+    initialize(&mut f.project, &f.data).unwrap();
+    let root = execution_directory(&f.project, &f.data).unwrap();
+    for name in ["index.html", "gallery.html", "sprite.png", "sound.wav"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    assert_eq!(
+        discover(&f.project, &f.data).unwrap(),
+        vec![root.join("gallery.html"), root.join("index.html")]
+    );
+    f.project.project_type = serde_json::from_value(serde_json::json!({"type": "future"})).unwrap();
+    assert!(execution_directory(&f.project, &f.data).is_err());
+    assert!(discover(&f.project, &f.data).is_err());
+    let unknown_data = f.base.join("must-not-be-created");
+    assert!(initialize(&mut f.project, &unknown_data).is_err());
+    assert!(!unknown_data.exists());
 }
 
 #[test]

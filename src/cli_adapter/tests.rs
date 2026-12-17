@@ -21,6 +21,7 @@ fn request() -> AdapterRequest {
         intent: Default::default(),
         cwd: PathBuf::from("C:/fixture work"),
         additional_directories: Vec::new(),
+        design_confined: false,
         prompt: "hello".into(),
         native_id: None,
         model: Some("test/model".into()),

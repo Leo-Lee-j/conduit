@@ -82,6 +82,7 @@ fn design_handoff_scrolls_frozen_requirements_with_a_reachable_confirm(cx: &mut 
                 .map(|n| Criterion {
                     text: format!("Criterion {n}"),
                     done: n % 2 == 0,
+                    ..Default::default()
                 })
                 .collect();
             let v1 = capture(app, &root, id, "first");

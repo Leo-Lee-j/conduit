@@ -2,10 +2,12 @@
 
 use super::*;
 
+use super::git_state::GitFileOrder;
 pub(super) use super::git_state::{GitChangeGroup, GitUi};
 use gpui_kit::component::{checkbox::Checkbox, skeleton::Skeleton};
 
 const INCOMING_FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKGROUND_GIT_QUIET_PERIOD: Duration = Duration::from_secs(10);
 
 impl ConduitApp {
@@ -293,6 +295,84 @@ impl ConduitApp {
             selected.clear();
             selected.insert(file.to_owned());
         }
+        self.git
+            .highlighted_file_anchor
+            .insert(workspace.to_path_buf(), file.to_owned());
+        cx.notify();
+    }
+
+    fn highlight_git_file_range(
+        &mut self,
+        workspace: &Path,
+        file: &str,
+        additive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_workspace_path().as_deref() != Some(workspace) {
+            return;
+        }
+        let mut ordered_files = Vec::new();
+        if let Some(snapshot) = &self.git.snapshot {
+            for kind in GitChangeGroup::ALL {
+                if self.git.collapsed_groups.contains(&(kind, None)) {
+                    continue;
+                }
+                let mut files: Vec<_> = snapshot
+                    .files
+                    .iter()
+                    .filter(|file| kind.contains(file))
+                    .collect();
+                if self.git.file_order == GitFileOrder::Review {
+                    crate::review::risk::prioritize_changes(&mut files);
+                }
+                if self.git.file_order == GitFileOrder::Status && kind == GitChangeGroup::Changes {
+                    for status in [
+                        git::ChangeKind::Added,
+                        git::ChangeKind::Modified,
+                        git::ChangeKind::Deleted,
+                    ] {
+                        if !self.git.collapsed_groups.contains(&(kind, Some(status))) {
+                            ordered_files.extend(
+                                files
+                                    .iter()
+                                    .filter(|file| kind.change_kind(file) == status)
+                                    .map(|file| &file.path),
+                            );
+                        }
+                    }
+                } else {
+                    ordered_files.extend(files.iter().map(|file| &file.path));
+                }
+            }
+        }
+        let anchor = self
+            .git
+            .highlighted_file_anchor
+            .entry(workspace.to_path_buf())
+            .or_insert_with(|| file.to_owned())
+            .clone();
+        let Some(anchor_index) = ordered_files.iter().position(|path| *path == &anchor) else {
+            self.highlight_git_file(workspace, file, additive, cx);
+            return;
+        };
+        let Some(file_index) = ordered_files.iter().position(|path| *path == file) else {
+            return;
+        };
+        let start = anchor_index.min(file_index);
+        let end = anchor_index.max(file_index);
+        let selected = self
+            .git
+            .highlighted_files
+            .entry(workspace.to_path_buf())
+            .or_default();
+        if !additive {
+            selected.clear();
+        }
+        selected.extend(
+            ordered_files[start..=end]
+                .iter()
+                .map(|path| (*path).clone()),
+        );
         cx.notify();
     }
 
@@ -314,16 +394,7 @@ impl ConduitApp {
         {
             self.highlight_git_file(&workspace, &file.path, false, cx);
         }
-        let selected = &self.git.highlighted_files[&workspace];
-        let files: Vec<_> = self
-            .git
-            .snapshot
-            .as_ref()
-            .into_iter()
-            .flat_map(|snapshot| &snapshot.files)
-            .filter(|file| selected.contains(&file.path))
-            .cloned()
-            .collect();
+        let files: Vec<_> = self.highlighted_git_files(&workspace).cloned().collect();
         let stage: Vec<_> = files
             .iter()
             .filter(|file| !file.conflicted() && (file.unstaged() || file.untracked()))
@@ -343,13 +414,7 @@ impl ConduitApp {
                 .repository
                 .as_ref()
                 .is_none_or(|repo| repo.integration.is_none());
-        let can_delete = can_discard
-            && !files.is_empty()
-            && files.iter().all(|file| {
-                !file.conflicted()
-                    && std::fs::symlink_metadata(workspace.join(&file.path))
-                        .is_ok_and(|meta| !meta.is_dir())
-            });
+        let can_delete = self.can_delete_git_files(&workspace, &files);
         let app = cx.entity();
         let stage_app = app.clone();
         let stage_workspace = workspace.clone();
@@ -443,6 +508,58 @@ impl ConduitApp {
         )
     }
 
+    fn can_delete_git_files(&self, workspace: &Path, files: &[git::ChangedFile]) -> bool {
+        self.can_stage_files()
+            && self.selected_workspace_path().as_deref() == Some(workspace)
+            && self
+                .git
+                .repository
+                .as_ref()
+                .is_none_or(|repo| repo.integration.is_none())
+            && !files.is_empty()
+            && files.iter().all(|file| {
+                !file.conflicted()
+                    && match std::fs::symlink_metadata(workspace.join(&file.path)) {
+                        Ok(meta) => !meta.is_dir(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            file.index == 'D' || file.worktree == 'D'
+                        }
+                        Err(_) => false,
+                    }
+            })
+    }
+
+    fn highlighted_git_files(&self, workspace: &Path) -> impl Iterator<Item = &git::ChangedFile> {
+        let selected = self.git.highlighted_files.get(workspace);
+        self.git
+            .snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.files)
+            .filter(move |file| selected.is_some_and(|paths| paths.contains(&file.path)))
+    }
+
+    fn copy_git_file_names(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.selected_workspace_path() else {
+            return;
+        };
+        let names = self
+            .highlighted_git_files(&workspace)
+            .filter_map(|file| Path::new(&file.path).file_name()?.to_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !names.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(names));
+        }
+    }
+
+    fn delete_highlighted_git_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.selected_workspace_path() else {
+            return;
+        };
+        let files = self.highlighted_git_files(&workspace).cloned().collect();
+        self.confirm_git_delete(workspace, files, window, cx);
+    }
+
     fn confirm_git_delete(
         &mut self,
         workspace: PathBuf,
@@ -450,10 +567,7 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_stage_files()
-            || self.selected_workspace_path().as_ref() != Some(&workspace)
-            || files.is_empty()
-        {
+        if !self.can_delete_git_files(&workspace, &files) {
             return;
         }
         let target = self.git.snapshot.as_ref().unwrap().target.clone();
@@ -772,37 +886,7 @@ impl ConduitApp {
         view: Entity<Self>,
     ) -> AnyElement {
         let path = self.selected_workspace_path().unwrap_or_default();
-        let operation_selection = self
-            .git
-            .highlighted_files
-            .get(&path)
-            .filter(|set| !set.is_empty())
-            .or_else(|| self.git.selected_files.get(&path));
-        let available: Vec<String> = snapshot
-            .files
-            .iter()
-            .filter(|f| f.unstaged() || f.untracked())
-            .map(|f| f.path.clone())
-            .collect();
-        let selected: Vec<String> = available
-            .iter()
-            .filter(|p| operation_selection.is_some_and(|set| set.contains(*p)))
-            .cloned()
-            .collect();
-        let staged: Vec<String> = snapshot
-            .files
-            .iter()
-            .filter(|file| file.staged())
-            .map(|file| file.path.clone())
-            .collect();
-        let selected_staged: Vec<String> = staged
-            .iter()
-            .filter(|file_path| operation_selection.is_some_and(|set| set.contains(*file_path)))
-            .cloned()
-            .collect();
         let select_app = view.clone();
-        let selected_app = view.clone();
-        let unstage_selected_app = view.clone();
         let all_for_select: Vec<_> = snapshot
             .files
             .iter()
@@ -814,16 +898,90 @@ impl ConduitApp {
                 .get(&path)
                 .is_some_and(|set| set.contains(file))
         });
-        let selected_for_unstage = selected_staged.clone();
         let clean = snapshot.is_clean();
-        let can_stage = self.can_stage_files();
         let active_groups = GitChangeGroup::ALL.to_vec();
         let collapsed = active_groups
             .iter()
             .all(|kind| self.git.collapsed_groups.contains(&(*kind, None)));
-        let group_by_status = self.git.group_by_status;
+        let file_order = self.git.file_order;
         let collapse_app = view.clone();
-        Button::new("git-group-options")
+        // IntelliJ's commit toolbar acts on the highlighted row: show its diff
+        // or roll it back.
+        let highlighted: Vec<_> = snapshot
+            .files
+            .iter()
+            .filter(|file| {
+                self.git
+                    .highlighted_files
+                    .get(&path)
+                    .is_some_and(|set| set.contains(&file.path))
+            })
+            .cloned()
+            .collect();
+        let single = (highlighted.len() == 1).then(|| highlighted[0].clone());
+        let can_rollback = single.as_ref().is_some_and(|file| !file.conflicted())
+            && self.can_stage_files()
+            && self
+                .git
+                .repository
+                .as_ref()
+                .is_none_or(|repo| repo.integration.is_none());
+        let pick_hint = conduit::i18n::text_static("git_ui.highlight_one_file");
+        let diff_app = view.clone();
+        let diff_file = single.clone();
+        let diff_path = path.clone();
+        let rollback_app = view.clone();
+        let rollback_file = single.clone();
+        let rollback_path = path.clone();
+        let diff = Button::new("git-show-diff")
+            .debug_selector(|| "git-show-diff".into())
+            .ghost()
+            .small()
+            .compact()
+            .icon(FullIconName::FileDiff)
+            .tooltip(if single.is_some() {
+                conduit::i18n::text_static("git_ui.show_diff")
+            } else {
+                pick_hint
+            })
+            .accessibility_label(conduit::i18n::text_static("git_ui.show_diff"))
+            .disabled(single.is_none())
+            .on_click(move |_, window, cx| {
+                let Some(file) = diff_file.clone() else {
+                    return;
+                };
+                diff_app.update(cx, |this, cx| {
+                    if this.selected_workspace_path().as_ref() == Some(&diff_path) {
+                        let conflicted = file.conflicted();
+                        this.open_git_diff(file, window, cx);
+                        if !conflicted {
+                            this.set_active_diff_scope(git::FileDiffScope::All, window, cx);
+                        }
+                    }
+                });
+            });
+        let rollback = Button::new("git-rollback")
+            .debug_selector(|| "git-rollback".into())
+            .ghost()
+            .small()
+            .compact()
+            .icon(FullIconName::Undo2)
+            .tooltip(if single.is_some() {
+                conduit::i18n::text_static("git_ui.discard_file_changes_d200fe")
+            } else {
+                pick_hint
+            })
+            .accessibility_label(conduit::i18n::text_static("git_ui.discard_file_changes"))
+            .disabled(!can_rollback)
+            .on_click(move |_, window, cx| {
+                let Some(file) = rollback_file.clone() else {
+                    return;
+                };
+                rollback_app.update(cx, |this, cx| {
+                    this.confirm_git_discard(rollback_path.clone(), file, window, cx);
+                });
+            });
+        let options = Button::new("git-group-options")
             .debug_selector(|| "git-group-options".into())
             .ghost()
             .small()
@@ -833,16 +991,10 @@ impl ConduitApp {
             .accessibility_label(conduit::i18n::text_static("git_ui.more_actions"))
             .dropdown_menu(move |mut menu, _, _| {
                 let select_app = select_app.clone();
-                let selected_app = selected_app.clone();
-                let unstage_app = unstage_selected_app.clone();
                 let collapse_app = collapse_app.clone();
                 let select_path = path.clone();
-                let stage_path = path.clone();
-                let unstage_path = path.clone();
                 let collapse_path = path.clone();
                 let all_for_select = all_for_select.clone();
-                let selected = selected.clone();
-                let selected_staged = selected_for_unstage.clone();
                 let active_groups = active_groups.clone();
                 menu = menu
                     .item(
@@ -869,36 +1021,6 @@ impl ConduitApp {
                                     set.extend(all_for_select.iter().cloned());
                                 }
                                 cx.notify();
-                            });
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new(conduit::i18n::format(
-                            "git_ui.stage_selected_files_640698",
-                            &[("arg0", selected.len().to_string())],
-                        ))
-                        .icon(FullIconName::Plus)
-                        .disabled(!can_stage || selected.is_empty())
-                        .on_click(move |_, _, cx| {
-                            selected_app.update(cx, |this, cx| {
-                                if this.selected_workspace_path().as_ref() == Some(&stage_path) {
-                                    this.stage_git_files(selected.clone(), cx);
-                                }
-                            });
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new(conduit::i18n::format(
-                            "git_ui.unstage_selected_files_4f792b",
-                            &[("arg0", selected_staged.len().to_string())],
-                        ))
-                        .icon(FullIconName::Minus)
-                        .disabled(!can_stage || selected_staged.is_empty())
-                        .on_click(move |_, _, cx| {
-                            unstage_app.update(cx, |this, cx| {
-                                if this.selected_workspace_path().as_ref() == Some(&unstage_path) {
-                                    this.unstage_git_files(selected_staged.clone(), cx);
-                                }
                             });
                         }),
                     )
@@ -931,20 +1053,21 @@ impl ConduitApp {
                         }),
                     )
                     .separator();
-                for (status, key) in [
-                    (false, "git.stash.sort_by_path"),
-                    (true, "git.stash.sort_by_kind"),
+                for (order, key) in [
+                    (GitFileOrder::Path, "git.stash.sort_by_path"),
+                    (GitFileOrder::Status, "git.stash.sort_by_kind"),
+                    (GitFileOrder::Review, "review.order_first"),
                 ] {
                     let app = view.clone();
                     let workspace = path.clone();
                     menu = menu.item(
                         PopupMenuItem::new(conduit::i18n::text_static(key))
                             .icon(FullIconName::ListFilter)
-                            .checked(group_by_status == status)
+                            .checked(file_order == order)
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |this, cx| {
                                     if this.selected_workspace_path().as_ref() == Some(&workspace) {
-                                        this.git.group_by_status = status;
+                                        this.git.file_order = order;
                                         cx.notify();
                                     }
                                 });
@@ -952,19 +1075,31 @@ impl ConduitApp {
                     );
                 }
                 menu
-            })
+            });
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .child(diff)
+            .child(rollback)
+            .child(options)
             .into_any_element()
     }
 
-    fn checked_staged_files(&self, path: &Path, snapshot: &git::Snapshot) -> Vec<String> {
+    /// Checked files that the commit will include, as they are on disk.
+    fn checked_files<'a>(
+        &self,
+        path: &Path,
+        snapshot: &'a git::Snapshot,
+    ) -> Vec<&'a git::ChangedFile> {
         let selected = self.git.selected_files.get(path);
         snapshot
             .files
             .iter()
             .filter(|file| {
-                file.fully_staged() && selected.is_some_and(|set| set.contains(&file.path))
+                !file.conflicted()
+                    && (file.staged() || file.unstaged() || file.untracked())
+                    && selected.is_some_and(|set| set.contains(&file.path))
             })
-            .map(|file| file.path.clone())
             .collect()
     }
 
@@ -994,22 +1129,37 @@ impl ConduitApp {
         if self.git.probe.is_some() {
             return;
         }
-        let selected = self.checked_staged_files(&path, snapshot);
+        let selected = self.checked_files(&path, snapshot);
         if selected.is_empty() {
             self.git_feedback(
                 path,
-                conduit::i18n::text_static("git_ui.select_staged_files_to_commit"),
+                conduit::i18n::text_static("git_ui.select_files_to_commit"),
                 true,
                 cx,
             );
             return;
         }
-        let mut files = selected.clone();
-        for file in &snapshot.files {
-            if selected.contains(&file.path) && file.index == 'R' {
+        // Stage the worktree side of every checked file first, so the commit
+        // matches the files on disk instead of an older staged portion.
+        let mut stage = vec![];
+        let mut files = vec![];
+        for file in selected {
+            if file.unstaged() || file.untracked() {
+                stage.push(file.path.clone());
+                if matches!(file.worktree, 'R' | 'C') {
+                    stage.extend(file.original.iter().cloned());
+                }
+            }
+            // A staged addition deleted on disk leaves nothing to commit.
+            if !(file.index == 'A' && file.worktree == 'D') {
+                files.push(file.path.clone());
+            }
+            if matches!(file.index, 'R') || matches!(file.worktree, 'R') {
                 files.extend(file.original.iter().cloned());
             }
         }
+        stage.sort();
+        stage.dedup();
         files.sort();
         files.dedup();
         let message = self
@@ -1052,6 +1202,7 @@ impl ConduitApp {
         }
         self.git.remote_tags_probe = None;
         let operation = git::Operation::Commit {
+            stage,
             files: Some(files),
             message: message.clone(),
             target: snapshot.target.clone(),
@@ -1234,11 +1385,11 @@ impl ConduitApp {
             );
             return;
         };
-        let selected = self.checked_staged_files(&path, snapshot);
+        let selected = self.checked_files(&path, snapshot);
         if selected.is_empty() {
             self.git_feedback(
                 path,
-                conduit::i18n::text_static("git_ui.select_staged_files_before_generating_a_commit"),
+                conduit::i18n::text_static("git_ui.select_files_to_commit"),
                 true,
                 cx,
             );
@@ -1285,16 +1436,21 @@ impl ConduitApp {
             .get(&path)
             .map(|draft| draft.input.read(cx).value().to_string())
             .unwrap_or_default();
-        let files: Vec<_> = selected.iter().map(String::as_str).collect();
-        let patch = git::selected_staged_patch(snapshot, &selected);
-        let prompt = self.store.git.generation_prompt(&files, &patch);
+        let workspace = path.clone();
+        let target = snapshot.target.clone();
+        let files: Vec<_> = selected.into_iter().cloned().collect();
+        let settings = self.store.git.clone();
         self.git.generation = Some(CommitGeneration {
             cancelled: false,
             path: path.clone(),
-            runtime: ChatRuntime::start_text_with_route_in(
+            runtime: ChatRuntime::start_text_with_prompt_in(
                 provider,
                 executable,
-                prompt,
+                move |cancel| {
+                    let patch = git::generation_patch(&workspace, &target, &files, cancel)?;
+                    let names: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+                    Ok(settings.generation_prompt(&names, &patch))
+                },
                 model,
                 route,
                 path.clone(),
@@ -1778,14 +1934,18 @@ impl ConduitApp {
             .as_ref()
             .filter(|operation| operation.probe.path == path)
             .and_then(|operation| operation.commit_push);
-        let checked_count = self.git.snapshot.as_ref().map_or(0, |snapshot| {
-            self.checked_staged_files(&path, snapshot).len()
-        });
-        let staged_count = self
+        let checked_count = self
             .git
             .snapshot
             .as_ref()
-            .map_or(0, |snapshot| snapshot.staged_count());
+            .map_or(0, |snapshot| self.checked_files(&path, snapshot).len());
+        let total_count = self.git.snapshot.as_ref().map_or(0, |snapshot| {
+            snapshot
+                .files
+                .iter()
+                .filter(|file| !file.conflicted())
+                .count()
+        });
         let blocked = if self.closing {
             Some(conduit::i18n::text_static("git_ui.closing_the_application"))
         } else if !self.writable {
@@ -1795,10 +1955,6 @@ impl ConduitApp {
         } else if busy {
             Some(conduit::i18n::text_static(
                 "git_ui.a_git_operation_or_ai_generation_is",
-            ))
-        } else if self.worktree_has_runs(&path) {
-            Some(conduit::i18n::text_static(
-                "git_ui.a_session_task_is_running_in_this",
             ))
         } else if self.git.probe.is_some() {
             Some(conduit::i18n::text_static(
@@ -1827,17 +1983,17 @@ impl ConduitApp {
                 "git_ui.head_is_detached_switch_to_or_create",
             ))
         } else if checked_count == 0 {
-            Some(if staged_count == 0 {
-                conduit::i18n::text_static("git_ui.select_files_and_enter_a_commit_message")
-            } else {
-                conduit::i18n::text_static("git_ui.select_staged_files_to_commit_dbd187")
-            })
+            Some(conduit::i18n::text_static("git_ui.select_files_to_commit"))
         } else {
             None
         };
-        let disabled = blocked.is_some();
-        let commit_blocked =
-            blocked.or_else(|| {
+        let can_generate = blocked.is_none();
+        let commit_blocked = blocked
+            .or_else(|| {
+                self.worktree_has_runs(&path)
+                    .then(|| conduit::i18n::text_static("git_ui.a_session_task_is_running_in_this"))
+            })
+            .or_else(|| {
                 draft.input.read(cx).value().trim().is_empty().then_some(
                     conduit::i18n::text_static(
                         "git_ui.enter_a_commit_message_or_generate_one_c1c756",
@@ -1845,7 +2001,6 @@ impl ConduitApp {
                 )
             });
         let can_commit = commit_blocked.is_none();
-        let can_generate = !disabled;
         let generate_tip = if generating {
             conduit::i18n::text_static("git_ui.cancel_generation")
         } else if stopping {
@@ -1859,6 +2014,14 @@ impl ConduitApp {
         let commit_app = view.clone();
         let alternate_commit_app = view.clone();
         let tag_input = draft.tag.clone();
+        let show_tag = self.git.tag_expanded.contains(&path)
+            || !tag_input.read(cx).value().is_empty()
+            || self.git.pending_tag_retry.contains_key(&path);
+        // A typed tag or pending retry keeps the row visible until it is used.
+        let tag_locked = !tag_input.read(cx).value().is_empty()
+            || self.git.pending_tag_retry.contains_key(&path);
+        let options_app = view.clone();
+        let options_path = path.clone();
         let tag_for_generate = tag_input.clone();
         let local_tags = self.git.local_tags.get(&path).cloned().unwrap_or_default();
         let remote = self.git.remote_tags.get(&path);
@@ -1912,7 +2075,7 @@ impl ConduitApp {
             .items_center()
             .gap_1()
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w_0().max_w(px(220.)).child(
                     Input::new(&tag_input)
                         .h(px(28.))
                         .text_size(ui_text_size(12.))
@@ -1921,45 +2084,43 @@ impl ConduitApp {
                 ),
             )
             .child(
-                Button::new("git-tag-list")
+                ChoicePicker::new("git-tag-list")
                     .debug_selector(|| "git-tag-list".into())
                     .ghost()
-                    .small()
-                    .compact()
-                    .icon(IconName::ChevronDown)
+                    .w(px(32.))
+                    .h(px(28.))
+                    .menu_width(px(320.))
                     .tooltip(conduit::i18n::text_static(
                         "git_ui.view_existing_tags_up_to_100_type",
                     ))
                     .accessibility_label(conduit::i18n::text_static("git_ui.view_tags"))
                     .disabled(busy || self.closing || !self.writable)
-                    .dropdown_menu(move |mut menu, window, _| {
-                        menu = menu
-                            .scrollable(true)
-                            .max_h((window.viewport_size().height - px(48.)).min(px(320.)));
+                    .choices(move |mut list, _, cx| {
                         if filtered_tags.is_empty() {
-                            menu = menu.item(
-                                PopupMenuItem::new(if refreshing_tags {
-                                    conduit::i18n::text_static("git_ui.loading_tags")
+                            list = list.item(
+                                ChoiceItem::new(conduit::i18n::text_static(if refreshing_tags {
+                                    "git_ui.loading_tags"
                                 } else {
-                                    conduit::i18n::text_static("git_ui.no_tags_yet_enter_a_new_tag")
-                                })
+                                    "git_ui.no_tags_yet_enter_a_new_tag"
+                                }))
                                 .disabled(true),
                             );
                         }
-                        for (tag, status) in &filtered_tags {
+                        for (tag, status) in filtered_tags {
                             let input = tag_menu_input.clone();
-                            let selected = tag.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{tag}  ·  {status}")).on_click(
-                                    move |_, window, cx| {
+                            list = list.item(
+                                ChoiceItem::new(tag.clone())
+                                    .selector(format!("git-tag-option-{tag}"))
+                                    .description(status)
+                                    .checked(input.read(cx).value().as_str() == tag)
+                                    .on_select(move |window, cx| {
                                         input.update(cx, |input, cx| {
-                                            input.set_value(selected.clone(), window, cx)
-                                        });
-                                    },
-                                ),
+                                            input.set_value(tag.clone(), window, cx)
+                                        })
+                                    }),
                             );
                         }
-                        menu
+                        list
                     }),
             )
             .child(
@@ -2011,8 +2172,20 @@ impl ConduitApp {
                         }
                     }),
             );
+        let shortcut_app = view.clone();
         let mut editor = v_flex()
+            .id("git-commit-editor")
             .debug_selector(|| "git-commit-editor".into())
+            .key_context("GitCommitEditor")
+            .on_action({
+                let app = shortcut_app.clone();
+                move |_: &CommitChanges, _, cx| {
+                    app.update(cx, |this, cx| this.start_commit(false, cx))
+                }
+            })
+            .on_action(move |_: &CommitAndPush, _, cx| {
+                shortcut_app.update(cx, |this, cx| this.start_commit(true, cx))
+            })
             .w_full()
             .h_full()
             .min_h_0()
@@ -2026,13 +2199,6 @@ impl ConduitApp {
                     .flex_shrink_0()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ui_text_size(12.))
-                            .font_semibold()
-                            .child(conduit::i18n::text_static("git_ui.commit_message")),
-                    )
                     .child(
                         Button::new("git-generate-message")
                             .debug_selector(|| "git-generate-message".into())
@@ -2083,9 +2249,27 @@ impl ConduitApp {
                                 generate_app
                                     .update(cx, |this, cx| this.toggle_commit_generation(cx))
                             }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .debug_selector(|| "git-commit-count".into())
+                            .flex_shrink_0()
+                            .text_size(ui_text_size(11.))
+                            .text_color(rgb(if checked_count > 0 {
+                                palette().focus
+                            } else {
+                                palette().muted
+                            }))
+                            .child(conduit::i18n::format(
+                                "git_ui.checked_of_total",
+                                &[
+                                    ("checked", checked_count.to_string()),
+                                    ("total", total_count.to_string()),
+                                ],
+                            )),
                     ),
             )
-            .child(tag_row)
             .child(
                 v_flex()
                     .debug_selector(|| "git-commit-input".into())
@@ -2135,6 +2319,9 @@ impl ConduitApp {
                         )
                     }),
             );
+        if show_tag {
+            editor = editor.child(tag_row);
+        }
         if self.git.pending_tag_retry.contains_key(&path) {
             let mut row = h_flex()
                 .w_full()
@@ -2188,7 +2375,7 @@ impl ConduitApp {
                     .h(px(30.))
                     .flex_shrink_0()
                     .gap_1()
-                    .justify_end()
+                    .items_center()
                     .child(
                         Button::new("git-commit")
                             .debug_selector(|| "git-commit".into())
@@ -2227,6 +2414,41 @@ impl ConduitApp {
                             .on_click(move |_, _, cx| {
                                 alternate_commit_app
                                     .update(cx, |this, cx| this.start_commit(true, cx))
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("git-commit-options")
+                            .debug_selector(|| "git-commit-options".into())
+                            .ghost()
+                            .small()
+                            .compact()
+                            .icon(FullIconName::EllipsisVertical)
+                            .tooltip(conduit::i18n::text_static("git_ui.commit_options"))
+                            .accessibility_label(conduit::i18n::text_static(
+                                "git_ui.commit_options",
+                            ))
+                            .dropdown_menu(move |menu, _, _| {
+                                let app = options_app.clone();
+                                let workspace = options_path.clone();
+                                menu.item(
+                                    PopupMenuItem::new(conduit::i18n::text_static(
+                                        "git_ui.release_tag",
+                                    ))
+                                    .icon(FullIconName::Tag)
+                                    .checked(show_tag)
+                                    .disabled(tag_locked)
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            app.update(cx, |this, cx| {
+                                                if !this.git.tag_expanded.remove(&workspace) {
+                                                    this.git.tag_expanded.insert(workspace.clone());
+                                                }
+                                                cx.notify();
+                                            })
+                                        },
+                                    ),
+                                )
                             }),
                     ),
             )
@@ -2321,7 +2543,7 @@ impl ConduitApp {
             self.poll_incoming_fetch(cx);
         }
         // Pick up changes made in an external terminal, even with the dock closed.
-        if self.git.last_branch_check.elapsed() >= Duration::from_secs(10) {
+        if self.git.last_branch_check.elapsed() >= BRANCH_REFRESH_INTERVAL {
             self.refresh_branches();
         }
     }
@@ -2350,7 +2572,7 @@ impl ConduitApp {
         let Some(repository) = &self.git.repository else {
             return;
         };
-        if repository.integration.is_some() || repository.context.head.is_none() {
+        if repository.integration.is_some() {
             return;
         }
         let Some(target) = repository.incoming_fetch_target() else {
@@ -2390,18 +2612,17 @@ impl ConduitApp {
         outcome: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        let Some(succeeded) = outcome else {
-            cx.notify();
-            return;
-        };
         if self.selected_workspace_path().as_ref() != Some(&path) {
             cx.notify();
             return;
         }
-        if succeeded {
-            self.git.branch_probe = None;
-            self.refresh_branches();
-        }
+        // A later remote can fail or be cancelled after earlier refs changed.
+        self.git.branch_probe = None;
+        self.refresh_branches();
+        let Some(succeeded) = outcome else {
+            cx.notify();
+            return;
+        };
         if let Some(check) = &mut self.git.incoming_fetch
             && self.store.git.auto_fetch_incoming
             && check.workspace == path
@@ -2497,18 +2718,24 @@ impl ConduitApp {
         }
         match result {
             Ok(snapshot) => {
-                let selected = self
-                    .git
-                    .selected_files
-                    .entry(path.clone())
-                    .or_insert_with(|| {
-                        snapshot
-                            .files
-                            .iter()
-                            .filter(|file| !file.untracked() && !file.conflicted())
-                            .map(|file| file.path.clone())
-                            .collect()
-                    });
+                // Like IntelliJ's default changelist: tracked changes that just
+                // appeared are included; unversioned files stay opt-in.
+                let known = self.git.known_files.entry(path.clone()).or_default();
+                let selected = self.git.selected_files.entry(path.clone()).or_default();
+                selected.extend(
+                    snapshot
+                        .files
+                        .iter()
+                        .filter(|file| {
+                            !file.untracked() && !file.conflicted() && !known.contains(&file.path)
+                        })
+                        .map(|file| file.path.clone()),
+                );
+                *known = snapshot
+                    .files
+                    .iter()
+                    .map(|file| file.path.clone())
+                    .collect();
                 selected.retain(|p| {
                     snapshot
                         .files
@@ -2517,6 +2744,14 @@ impl ConduitApp {
                 });
                 if let Some(highlighted) = self.git.highlighted_files.get_mut(&path) {
                     highlighted.retain(|path| snapshot.files.iter().any(|file| file.path == *path));
+                }
+                if self
+                    .git
+                    .highlighted_file_anchor
+                    .get(&path)
+                    .is_some_and(|anchor| !snapshot.files.iter().any(|file| file.path == *anchor))
+                {
+                    self.git.highlighted_file_anchor.remove(&path);
                 }
                 self.refresh_diff_documents(&path, &snapshot, window, cx);
                 self.update_tree_git_status(&path, &snapshot);
@@ -2545,11 +2780,14 @@ impl ConduitApp {
         &self,
         kind: GitChangeGroup,
         status: Option<git::ChangeKind>,
-        files: Vec<&git::ChangedFile>,
+        mut files: Vec<&git::ChangedFile>,
         view: Entity<Self>,
         cx: &App,
     ) -> AnyElement {
         let selected_palette = theme::git_row_selected_palette();
+        if self.git.file_order == GitFileOrder::Review {
+            crate::review::risk::prioritize_changes(&mut files);
+        }
         let key = (kind, status);
         let id = status.map_or_else(
             || format!("{kind:?}"),
@@ -2762,7 +3000,10 @@ impl ConduitApp {
                                                 ],
                                             )
                                         } else {
-                                            format!("{} files", files.len())
+                                            conduit::i18n::format(
+                                                "git_ui.file_count",
+                                                &[("count", files.len().to_string())],
+                                            )
                                         }),
                                 ),
                         ),
@@ -2770,8 +3011,8 @@ impl ConduitApp {
         );
         if !collapsed
             && status.is_none()
-            && self.git.group_by_status
-            && matches!(kind, GitChangeGroup::Staged | GitChangeGroup::Unstaged)
+            && self.git.file_order == GitFileOrder::Status
+            && kind == GitChangeGroup::Changes
         {
             let mut subgroups = v_flex().w_full().flex_shrink_0().pl(px(16.));
             for status in [
@@ -2836,6 +3077,24 @@ impl ConduitApp {
                     .parent()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let attention = (self.git.file_order == GitFileOrder::Review)
+                    .then(|| crate::review::risk::Assessment::from_change(file).change_details())
+                    .flatten();
+                let mut accessibility = conduit::i18n::format(
+                    "git_ui.double_click_to_open_a_diff_tab",
+                    &[("arg0", file.path.to_string())],
+                );
+                let mut tooltip = format!(
+                    "{}\n{} · index: {} / worktree: {}",
+                    file.path,
+                    file_kind.label(),
+                    file.index,
+                    file.worktree
+                );
+                if let Some(details) = &attention {
+                    accessibility.push_str(&format!("\n{details}"));
+                    tooltip.push_str(&format!("\n{details}"));
+                }
                 rows = rows.child(
                     h_flex()
                         .id(SharedString::from(format!(
@@ -2848,10 +3107,7 @@ impl ConduitApp {
                             let path = file.path.clone();
                             move || format!("git-change-file-{kind:?}-{path}")
                         })
-                        .aria_label(conduit::i18n::format(
-                            "git_ui.double_click_to_open_a_diff_tab",
-                            &[("arg0", file.path.to_string())],
-                        ))
+                        .aria_label(accessibility)
                         .w_full()
                         .min_w_0()
                         .gap(px(6.))
@@ -2862,13 +3118,6 @@ impl ConduitApp {
                         .rounded(px(3.))
                         .cursor_pointer()
                         .tooltip({
-                            let tooltip = format!(
-                                "{}\n{} · index: {} / worktree: {}",
-                                file.path,
-                                file_kind.label(),
-                                file.index,
-                                file.worktree
-                            );
                             move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                                     .build(window, cx)
@@ -2882,17 +3131,27 @@ impl ConduitApp {
                                 row_palette.surface_hover
                             }))
                         })
-                        .on_click(move |event, _, cx| {
+                        .on_click(move |event, window, cx| {
                             if event.click_count() != 1 {
                                 return;
                             }
                             row_app.update(cx, |this, cx| {
-                                this.highlight_git_file(
-                                    &row_workspace,
-                                    &row_path,
-                                    event.modifiers().control,
-                                    cx,
-                                );
+                                this.git_files_focus.focus(window, cx);
+                                if event.modifiers().shift {
+                                    this.highlight_git_file_range(
+                                        &row_workspace,
+                                        &row_path,
+                                        event.modifiers().control,
+                                        cx,
+                                    );
+                                } else {
+                                    this.highlight_git_file(
+                                        &row_workspace,
+                                        &row_path,
+                                        event.modifiers().control,
+                                        cx,
+                                    );
+                                }
                             });
                         })
                         .on_double_click(move |_, window, cx| {
@@ -2901,13 +3160,12 @@ impl ConduitApp {
                             app.update(cx, |this, cx| {
                                 if this.selected_workspace_path().as_ref() == Some(&workspace) {
                                     this.open_git_diff(target, window, cx);
-                                    let scope = match kind {
-                                        GitChangeGroup::Staged => git::FileDiffScope::Staged,
-                                        GitChangeGroup::Unstaged => git::FileDiffScope::Unstaged,
-                                        _ => git::FileDiffScope::All,
-                                    };
                                     if kind != GitChangeGroup::Conflicts {
-                                        this.set_active_diff_scope(scope, window, cx);
+                                        this.set_active_diff_scope(
+                                            git::FileDiffScope::All,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 }
                             });
@@ -2984,40 +3242,13 @@ impl ConduitApp {
                                 .text_color(rgb(row_palette.muted))
                                 .child(parent),
                         )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(ui_text_size(11.))
-                                .text_color(rgb(match file_kind {
-                                    git::ChangeKind::Added => row_palette.git_added_text,
-                                    git::ChangeKind::Modified => row_palette.git_modified_text,
-                                    git::ChangeKind::Deleted => row_palette.git_deleted_text,
-                                }))
-                                .child(if file.untracked() {
-                                    "?".to_string()
-                                } else if kind == GitChangeGroup::Staged {
-                                    file.index.to_string()
-                                } else if file.worktree != ' ' {
-                                    file.worktree.to_string()
-                                } else {
-                                    file.index.to_string()
-                                }),
-                        )
-                        .when(!file.conflicted(), |row| {
+                        .when(attention.is_some(), |row| {
                             row.child(
                                 div()
                                     .flex_shrink_0()
                                     .text_size(ui_text_size(10.))
-                                    .text_color(rgb(if kind == GitChangeGroup::Staged {
-                                        row_palette.highlight_text
-                                    } else {
-                                        row_palette.muted
-                                    }))
-                                    .child(if kind == GitChangeGroup::Staged {
-                                        conduit::i18n::text_static("git_ui.staged")
-                                    } else {
-                                        conduit::i18n::text_static("git.unstaged")
-                                    }),
+                                    .text_color(rgb(row_palette.muted))
+                                    .child(conduit::i18n::text_static("review.order_badge")),
                             )
                         })
                         .when_some(file.original.clone(), |row, original| {
@@ -3055,72 +3286,25 @@ impl ConduitApp {
         let mut body = sidebar::navigation_content()
             .id("git-panel-body")
             .debug_selector(|| "git-panel-body".into())
+            .track_focus(&self.git_files_focus)
+            .key_context("GitFileList")
+            .on_action({
+                let app = view.clone();
+                move |_: &CopyGitFileNames, _, cx| {
+                    app.update(cx, |this, cx| this.copy_git_file_names(cx));
+                }
+            })
+            .on_action({
+                let app = view.clone();
+                move |_: &DeleteGitFiles, window, cx| {
+                    app.update(cx, |this, cx| this.delete_highlighted_git_files(window, cx));
+                }
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .gap_1()
             .pb_1();
-        if self.selected_workspace_path().is_some()
-            && self.git.error.is_none()
-            && (self.git.probe.is_some() || self.git.snapshot.is_none())
-        {
-            return body
-                .child(
-                    v_flex()
-                        .id("git-status-skeleton")
-                        .debug_selector(|| "git-status-skeleton".into())
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .child(
-                            h_flex().w_full().h(px(24.)).px_2().items_center().child(
-                                Skeleton::new()
-                                    .w(px(88.))
-                                    .h(px(10.))
-                                    .rounded(px(3.))
-                                    .bg(rgb(palette().faint)),
-                            ),
-                        )
-                        .children(
-                            [0.64, 0.82, 0.55, 0.72, 0.6, 0.76]
-                                .into_iter()
-                                .map(|width| {
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            Skeleton::new()
-                                                .size(px(12.))
-                                                .rounded(px(2.))
-                                                .bg(rgb(palette().faint))
-                                                .flex_shrink_0(),
-                                        )
-                                        .child(
-                                            Skeleton::new()
-                                                .size(px(14.))
-                                                .rounded(px(3.))
-                                                .bg(rgb(palette().faint))
-                                                .flex_shrink_0()
-                                                .secondary(),
-                                        )
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                Skeleton::new()
-                                                    .w(relative(width))
-                                                    .h(px(10.))
-                                                    .rounded(px(3.))
-                                                    .bg(rgb(palette().faint)),
-                                            ),
-                                        )
-                                }),
-                        ),
-                )
-                .into_any_element();
-        }
         if let Some(error) = &self.git.error {
             return body
                 .child(
@@ -3153,6 +3337,10 @@ impl ConduitApp {
                 .into_any_element();
         }
         let Some(snapshot) = &self.git.snapshot else {
+            // Keep the initial read quiet; refreshes continue showing the last snapshot.
+            if self.git.probe.is_some() {
+                return body.into_any_element();
+            }
             return body
                 .child(
                     div()
@@ -3199,6 +3387,18 @@ impl ConduitApp {
                     ),
             );
         } else {
+            if self.git.file_order == GitFileOrder::Review {
+                body = body.child(
+                    div()
+                        .id("git-review-order-scope")
+                        .debug_selector(|| "git-review-order-scope".into())
+                        .px_2()
+                        .py_1()
+                        .text_size(ui_text_size(11.))
+                        .text_color(rgb(palette().muted))
+                        .child(conduit::i18n::text_static("review.order_scope")),
+                );
+            }
             let mut groups = v_flex().w_full().flex_shrink_0().gap(px(2.));
             for kind in GitChangeGroup::ALL {
                 let files: Vec<_> = snapshot

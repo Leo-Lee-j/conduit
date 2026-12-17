@@ -164,7 +164,7 @@ fn desktop_pet_settings_fit_and_switches_preserve_configuration(cx: &mut TestApp
                 "{id} must have a readable width"
             );
             assert!(control.right() <= card.right(), "{id} must fit in the card");
-            assert_eq!(control.size.height, px(28.));
+            assert_eq!(control.size.height, px(32.));
             assert_eq!(*left.get_or_insert(control.left()), control.left());
         }
     }
@@ -246,10 +246,13 @@ fn desktop_pet_selects_existing_provider_and_model(cx: &mut TestAppContext) {
     });
     click(
         cx,
-        Role::Button,
+        Role::ComboBox,
         conduit::i18n::text_static("encourager.setting.model"),
     );
-    click(cx, Role::MenuItem, "sample-chat-model-2");
+    cx.simulate_input("sample-chat-model-2");
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
     cx.update(|_, cx| {
         assert_eq!(
             app.read(cx).store.ui.encourager.model.as_deref(),
@@ -296,10 +299,11 @@ fn desktop_pet_selects_existing_provider_and_model(cx: &mut TestAppContext) {
     });
     click(
         cx,
-        Role::Button,
+        Role::ComboBox,
         conduit::i18n::text_static("encourager.setting.model"),
     );
-    click(cx, Role::MenuItem, "imported-model");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
     click(
         cx,
         Role::ComboBox,

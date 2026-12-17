@@ -102,7 +102,10 @@ impl Groups {
             if matches!(row, Row::Empty) {
                 return vec![row];
             }
-            if matches!(row, Row::Workspace { .. }) {
+            if matches!(
+                row,
+                Row::Workspace { .. } | Row::RemoteWorkspace { .. } | Row::RemoteHost { .. }
+            ) {
                 blocks.push(Vec::new());
             }
             blocks

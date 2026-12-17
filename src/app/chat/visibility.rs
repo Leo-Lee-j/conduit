@@ -32,12 +32,12 @@ impl Visibility {
         }
         match item.kind {
             ItemKind::Reasoning => self.reasoning,
-            // Required interaction and failures stay available even in a quiet transcript.
+            // Keep interaction and file edits available, but failed calls follow the toggle.
             ItemKind::Tool => {
                 self.tools
+                    || (super::super::tools::is_tool_edit(item) && !tool_failed(item))
                     || tool_waiting_for_approval(item)
                     || super::super::user_input::history(item).is_some()
-                    || tool_failed(item)
             }
             _ => true,
         }

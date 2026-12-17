@@ -330,7 +330,10 @@ impl Protocol {
         match method {
             "thread/status/changed" => {
                 let status = thread_status(&p["status"]);
-                if !agent.status.terminal() {
+                // A child thread reports idle when it is created and again just before
+                // its turn/completed; neither ends the child's task. Ending the run on it
+                // would kill the process before the child runs or reports its result.
+                if !agent.status.terminal() && !(status == Status::Idle && agent.status.active()) {
                     agent.set_status(status);
                 }
             }
@@ -745,6 +748,38 @@ mod tests {
             let writes = p.poll_subagents();
             p.accept(json!({"id":writes[0]["id"],"result":{"data":[{"id":"child-turn","status":"completed"}]}}));
             assert_eq!(p.agents.records["a"].status, Status::Completed);
+        }
+    }
+    #[test]
+    fn subagent_codex_late_child_turn_keeps_the_main_run_open_until_it_completes() {
+        // Frame order captured by scripts/probe-codex-background-continuation.py
+        // (codex-cli 0.172.0): the main turn completes before the child's turn starts,
+        // and a child thread reports idle both when created and before its turn/completed.
+        for idle_before_turn in [false, true] {
+            let mut p = codex();
+            let mut spawned = spawn("a");
+            spawned["params"]["item"]["agentsStates"]["a"]["status"] = json!("pendingInit");
+            p.accept(spawned);
+            let idle = json!({"method":"thread/status/changed","params":{"threadId":"a","status":{"type":"idle"}}});
+            if idle_before_turn {
+                assert!(!p.accept(idle.clone()).done);
+            }
+            assert!(
+                !p.accept(json!({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"main-turn","status":"completed"}}}))
+                    .done,
+                "the child has not run yet (idle_before_turn={idle_before_turn})"
+            );
+            assert!(!p.accept(json!({"method":"thread/status/changed","params":{"threadId":"a","status":{"type":"active","activeFlags":[]}}})).done);
+            assert!(!p.accept(json!({"method":"turn/started","params":{"threadId":"a","turn":{"id":"child-turn"}}})).done);
+            assert!(!p.accept(json!({"method":"item/completed","params":{"threadId":"a","turnId":"child-turn","item":{"id":"m","type":"agentMessage","text":"child done"}}})).done);
+            assert!(
+                !p.accept(idle).done,
+                "idle precedes the child's turn/completed (idle_before_turn={idle_before_turn})"
+            );
+            let done = p.accept(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"child-turn","status":"completed"}}}));
+            assert!(done.done);
+            assert_eq!(p.agents.records["a"].status, Status::Completed);
+            assert_eq!(p.agents.records["a"].result, "child done");
         }
     }
     #[test]
