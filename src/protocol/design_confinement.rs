@@ -118,10 +118,12 @@ mod tests {
     fn design_media_bridge_is_limited_to_writable_design_turns() {
         for provider in [Provider::Claude, Provider::Codex] {
             for native in [None, Some("resume".to_string())] {
-                let mut route = crate::providers::RuntimeRoute::default();
-                route.design_server = Some(
-                    json!({"command":"conduit","args":["--design-media-stdio","1000"],"env":{"CONDUIT_DESIGN_BRIDGE":"nonce"}}),
-                );
+                let route = crate::providers::RuntimeRoute {
+                    design_server: Some(
+                        json!({"command":"conduit","args":["--design-media-stdio","1000"],"env":{"CONDUIT_DESIGN_BRIDGE":"nonce"}}),
+                    ),
+                    ..Default::default()
+                };
                 assert!(!serde_json::to_string(&route).unwrap().contains("nonce"));
                 let mut p = Protocol::new(provider, "C:/work".into(), "test".into(), native)
                     .with_options(Default::default(), route)

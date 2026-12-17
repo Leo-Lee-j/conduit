@@ -16,6 +16,13 @@ fn status(stage: Stage) -> &'static str {
     })
 }
 
+pub(super) struct MediaRequest {
+    pub session: u64,
+    pub turn: String,
+    pub kind: Kind,
+    pub prompt: String,
+}
+
 impl ConduitApp {
     pub(in crate::app::design_mode) fn media_summary(
         &self,
@@ -72,7 +79,17 @@ impl ConduitApp {
                             let text = prompt.read(cx).value().to_string();
                             if app.selected_session == Some(id)
                                 && app
-                                    .request_media(id, "", kind, &text, window, cx, |_, _| {})
+                                    .request_media(
+                                        MediaRequest {
+                                            session: id,
+                                            turn: String::new(),
+                                            kind,
+                                            prompt: text,
+                                        },
+                                        window,
+                                        cx,
+                                        |_, _| {},
+                                    )
                                     .is_none()
                             {
                                 app.design_ui.media.error = Some(label("media.unavailable").into());
@@ -201,26 +218,26 @@ impl ConduitApp {
 
     pub(super) fn request_media(
         &mut self,
-        session: u64,
-        turn: &str,
-        kind: Kind,
-        prompt: &str,
+        request: MediaRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
         saved: impl FnOnce(&Self, u64) + 'static,
     ) -> Option<u64> {
-        if !self.media_writable() || self.design_save_pending() || self.session(session)?.archived {
+        if !self.media_writable()
+            || self.design_save_pending()
+            || self.session(request.session)?.archived
+        {
             return None;
         }
-        let project = self.store.design.conversation_owner(session)?;
+        let project = self.store.design.conversation_owner(request.session)?;
         let before = self.store.media.clone();
         let id = self.store.media.request(
             project,
             Store::path().parent()?,
-            session,
-            turn,
-            kind,
-            prompt,
+            request.session,
+            &request.turn,
+            request.kind,
+            &request.prompt,
         )?;
         if before.job(id).is_none() {
             self.save_media(before, window, cx, move |app, _, _, ok| {

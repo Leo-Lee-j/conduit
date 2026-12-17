@@ -1,3 +1,4 @@
+use super::jobs::MediaRequest;
 use super::*;
 use crate::design::media::{
     self, Stage,
@@ -151,7 +152,17 @@ impl ConduitApp {
         };
         match call.action {
             Action::Generate(kind, prompt) => {
-                self.request_media(session, &prefix, kind, &prompt, window, cx, reply);
+                self.request_media(
+                    MediaRequest {
+                        session,
+                        turn: prefix,
+                        kind,
+                        prompt,
+                    },
+                    window,
+                    cx,
+                    reply,
+                );
             }
             Action::Status(id) => reply(self, id),
         }
