@@ -7,6 +7,7 @@ pub(super) use super::git_state::{GitChangeGroup, GitUi};
 use gpui_kit::component::{checkbox::Checkbox, skeleton::Skeleton};
 
 const INCOMING_FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKGROUND_GIT_QUIET_PERIOD: Duration = Duration::from_secs(10);
 
 impl ConduitApp {
@@ -2542,7 +2543,7 @@ impl ConduitApp {
             self.poll_incoming_fetch(cx);
         }
         // Pick up changes made in an external terminal, even with the dock closed.
-        if self.git.last_branch_check.elapsed() >= Duration::from_secs(10) {
+        if self.git.last_branch_check.elapsed() >= BRANCH_REFRESH_INTERVAL {
             self.refresh_branches();
         }
     }
