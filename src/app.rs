@@ -62,6 +62,7 @@ use std::{
 
 mod automation;
 mod background;
+mod cards;
 mod chat;
 mod choice_picker;
 mod code_highlight;
@@ -350,6 +351,7 @@ pub struct ConduitApp {
     copied_action: Option<SharedString>,
     /// Bumped on every copy so stale timers cannot clear a newer feedback.
     copied_action_seq: u64,
+    cards: cards::Ui,
 }
 
 impl EventEmitter<crate::providers::ProviderCatalogChanged> for ConduitApp {}
@@ -1077,6 +1079,7 @@ impl ConduitApp {
             performance_open: false,
             copied_action: None,
             copied_action_seq: 0,
+            cards: Default::default(),
         };
         app.queued_messages = std::mem::take(&mut app.store.queued_messages);
         let session_ids = app

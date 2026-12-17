@@ -6,6 +6,7 @@ mod approval;
 mod artifacts;
 mod automation;
 mod branching;
+mod cards;
 mod ccs;
 mod chat_runtime;
 mod checkpoints;

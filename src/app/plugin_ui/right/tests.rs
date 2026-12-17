@@ -650,7 +650,7 @@ fn plugins() -> PluginUi {
         sets.push(set);
     }
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork"] {
+    for icon in ["folder", "file", "git-fork", "gallery-vertical-end"] {
         catalog.allow_icon(icon).unwrap();
     }
     for set in &sets {

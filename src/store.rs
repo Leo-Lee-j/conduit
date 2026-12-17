@@ -580,6 +580,9 @@ pub struct Store {
     pub reviews: crate::review::Reviews,
     #[serde(default)]
     pub workflow: crate::workflow::Workflow,
+    /// Knowledge cards; independent of message storage.
+    #[serde(default, skip_serializing_if = "crate::cards::Deck::is_empty")]
+    pub cards: crate::cards::Deck,
     #[serde(default)]
     pub usage_ledger: crate::usage_ledger::Ledger,
     #[serde(default)]
@@ -822,6 +825,7 @@ impl Store {
                 scheduler: Default::default(),
                 usage_ledger: Default::default(),
                 workflow: Default::default(),
+                cards: Default::default(),
                 design: Default::default(),
                 media: Default::default(),
                 reviews: Default::default(),
@@ -1539,6 +1543,7 @@ mod tests {
             scheduler: Default::default(),
             usage_ledger: Default::default(),
             workflow: Default::default(),
+            cards: Default::default(),
             reviews: Default::default(),
             queued_messages: Default::default(),
             cli: Default::default(),

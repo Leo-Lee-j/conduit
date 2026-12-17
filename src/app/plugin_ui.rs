@@ -54,6 +54,8 @@ pub(super) struct PluginUi {
     instances: conduit::plugins::instances::InstanceCache<example::OverviewInstance, Task<()>>,
     pub(super) dock: right::DockLayout,
     reconciled_revision: Option<u64>,
+    /// Mirrors the card deck/feedback revision so the rail redraws its motion.
+    pub(super) cards_revision: u64,
 }
 /// Compared by SidebarView without walking chat bodies or rebuilding the navigation.
 #[derive(Clone, PartialEq, Eq)]
@@ -65,6 +67,7 @@ pub(super) struct NavigationRevision {
     collapsed: bool,
     running: bool,
     appearance: (u32, u32, u32, bool),
+    cards: u64,
 }
 impl PluginUi {
     fn from_registry(registry: Registry) -> Self {
@@ -114,6 +117,16 @@ impl PluginUi {
                 },
             ),
             (
+                builtins::CARDS,
+                NavigationAdapter {
+                    render: ConduitApp::render_cards_navigation,
+                    activate: |_, _| {},
+                    element_id: "nav-cards",
+                    task_badge: false,
+                    refresh_on_notify: false,
+                },
+            ),
+            (
                 builtins::BRANCHES,
                 NavigationAdapter {
                     render: ConduitApp::render_branch_navigation,
@@ -155,6 +168,7 @@ impl PluginUi {
             instances: Default::default(),
             dock: right::DockLayout::default(),
             reconciled_revision: None,
+            cards_revision: 0,
         };
         commands::bind_core(&mut ui);
         status::bind_core(&mut ui);
@@ -280,6 +294,7 @@ impl PluginUi {
                 palette().text,
                 theme::background_visible(),
             ),
+            cards: self.cards_revision,
         }
     }
     fn adapter(&self, view: &ViewId) -> Option<NavigationAdapter> {
@@ -398,6 +413,7 @@ fn activity_icon(name: &str) -> Option<FullIconName> {
         "folder" => Some(FullIconName::Folder),
         "file" => Some(FullIconName::File),
         "git-fork" => Some(FullIconName::GitFork),
+        "gallery-vertical-end" => Some(FullIconName::GalleryVerticalEnd),
         "play" => Some(FullIconName::Play),
         "layout-dashboard" => Some(FullIconName::LayoutDashboard),
         _ => None,
@@ -598,8 +614,16 @@ impl ConduitApp {
                     this.dispatch_activity(request, window, cx);
                 }
             }));
+        let is_cards =
+            matches!(&item.action, ActivityAction::OpenView(id) if id.as_str() == builtins::CARDS);
+        let (button, cards_badge) = if is_cards {
+            self.cards_rail_motion(button.into_any_element(), cx)
+        } else {
+            (button.into_any_element(), None)
+        };
         navigation_button_row()
             .child(button)
+            .when_some(cards_badge, |row, badge| row.child(badge))
             .when(badge && pending > 0, |row| {
                 row.child(
                     h_flex()
@@ -835,7 +859,14 @@ impl ConduitApp {
                 ),
             );
         }
-        let rail = rail.child(div().flex_1());
+        let rail = rail
+            .when_some(self.cards_flight_overlay(), |rail, flight| {
+                rail.child(flight)
+            })
+            .when_some(self.cards_confetti_overlay(), |rail, burst| {
+                rail.child(burst)
+            })
+            .child(div().flex_1());
         let rail = rail.child(
             navigation_button_row().child(
                 self.usage_button(cx, None)

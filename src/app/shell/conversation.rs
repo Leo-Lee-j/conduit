@@ -166,14 +166,40 @@ impl ConduitApp {
                     .track_focus(&focus)
                     .on_mouse_up(MouseButton::Left, {
                         let focus = focus.clone();
-                        move |_, window, cx| {
+                        let session = source.id(self);
+                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                             // The composer holds keyboard focus, so a finished chat
                             // selection would never see Ctrl+C. Move focus onto the
                             // conversation, inside the window root's key context.
-                            if !TextSelection::selected_text(window, cx).trim().is_empty() {
+                            if this.open_selection_menu(session, event.position, window, cx) {
                                 focus.focus(window, cx);
                             }
+                        })
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_selection_menu(cx)),
+                    )
+                    .on_mouse_down(MouseButton::Right, {
+                        let focus = focus.clone();
+                        let session = source.id(self);
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // Right-click offers the same actions for an existing selection.
+                            if this.open_selection_menu(session, event.position, window, cx) {
+                                focus.focus(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_selection_menu(cx)))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" && this.cards_selection_open() {
+                            this.close_selection_menu(cx);
+                            cx.stop_propagation();
                         }
+                    }))
+                    .when_some(self.selection_menu_overlay(cx), |messages, menu| {
+                        messages.child(menu)
                     })
                     .child(
                         timeline

@@ -20,6 +20,18 @@ impl<T> Default for GlyphSwap<T> {
 }
 
 impl<T: Copy + PartialEq + 'static> GlyphSwap<T> {
+    /// A slot that has already shown `value`, so the first change animates.
+    /// Use when the slot is created by the action that changes it.
+    pub(super) fn seeded(value: T) -> Self {
+        let now = Instant::now();
+        Self(RefCell::new(Some(Transition {
+            current: value,
+            previous: value,
+            changed_at: now.checked_sub(DURATION).unwrap_or(now),
+            revision: 0,
+        })))
+    }
+
     /// `glyph` receives the value, scale, vertical offset in px, and opacity.
     pub(super) fn render(
         &self,

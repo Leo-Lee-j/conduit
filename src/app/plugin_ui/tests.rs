@@ -157,7 +157,13 @@ fn plugins(count: usize) -> PluginUi {
         extra,
     ];
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork", "layout-dashboard"] {
+    for icon in [
+        "folder",
+        "file",
+        "git-fork",
+        "gallery-vertical-end",
+        "layout-dashboard",
+    ] {
         catalog.allow_icon(icon).unwrap();
     }
     for set in &sets {

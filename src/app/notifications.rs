@@ -310,7 +310,32 @@ impl ConduitApp {
                 })
         })
     }
-    fn notification_session_index(&self, target: &Target) -> Option<usize> {
+    /// Opens a session only when its full identity still matches; shared by
+    /// notifications and knowledge cards. Returns false for a missing session.
+    pub(super) fn open_session_target(
+        &mut self,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Target::Session { session, .. } = *target else {
+            return false;
+        };
+        let Some(index) = self.notification_session_index(target) else {
+            return false;
+        };
+        window.close_all_dialogs(cx);
+        if self.settings_ui.open {
+            self.close_settings(window, cx);
+        }
+        if self.design_ui.mode == design_mode::WorkMode::Coding {
+            self.switch(index, Some(session), window, cx);
+            true
+        } else {
+            self.open_activity_session(session, window, cx)
+        }
+    }
+    pub(super) fn notification_session_index(&self, target: &Target) -> Option<usize> {
         let Target::Session {
             workspace,
             session,
@@ -1066,23 +1091,7 @@ impl ConduitApp {
                     false
                 }
             }
-            Some(target @ Target::Session { session, .. }) => {
-                let index = self.notification_session_index(&target);
-                if let Some(index) = index {
-                    window.close_all_dialogs(cx);
-                    if self.settings_ui.open {
-                        self.close_settings(window, cx);
-                    }
-                    if self.design_ui.mode == design_mode::WorkMode::Coding {
-                        self.switch(index, Some(session), window, cx);
-                        true
-                    } else {
-                        self.open_activity_session(session, window, cx)
-                    }
-                } else {
-                    false
-                }
-            }
+            Some(target @ Target::Session { .. }) => self.open_session_target(&target, window, cx),
             Some(Target::ArchivedSessions(ref path) | Target::Workspace(ref path)) => {
                 window.close_all_dialogs(cx);
                 if self.settings_ui.open {

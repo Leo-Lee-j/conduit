@@ -1740,12 +1740,13 @@ impl ConduitApp {
                     SharedString::from(format!("reply-message-{}-{}", session_id, item.key));
                 let mut controls = h_flex()
                     .debug_selector(move || format!("reply-controls-{index}"))
+                    // Each 24px action adds 26px with the gap; copy is pulled 5px left.
                     .w(px(if remote {
-                        19.
-                    } else if regenerable {
-                        71.
-                    } else {
                         45.
+                    } else if regenerable {
+                        97.
+                    } else {
+                        71.
                     }))
                     .flex_shrink_0()
                     .gap(px(2.))
@@ -1775,6 +1776,11 @@ impl ConduitApp {
                                 this.show_copied(copy_id.clone(), window, cx);
                             },
                         )),
+                    )
+                    .child(
+                        self.reply_card_button(session_id, index, &item.key, cx)
+                            .map(|button| reveal_message_action(button, message_group.clone()))
+                            .debug_selector(move || format!("reply-card-button-{index}")),
                     );
                 if !remote {
                     let can_branch = crate::branching::point_for_reply(session, index).is_ok();
