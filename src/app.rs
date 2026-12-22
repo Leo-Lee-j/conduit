@@ -1187,7 +1187,7 @@ impl ConduitApp {
             false
         } else {
             cx.notify();
-            false
+            true
         }
     }
 
