@@ -135,7 +135,13 @@ pub(crate) fn board(
     // Discovery resolves the working root to a verbatim Windows path. Keep the
     // original managed spelling when the new board has the very same root.
     let root = project.source_root.as_ref().filter(|root| {
-        crate::workspace_files::display_path(root) != crate::workspace_files::display_path(&working)
+        if *root == &working {
+            return false;
+        }
+        match (root.canonicalize(), working.canonicalize()) {
+            (Ok(root), Ok(working)) => root != working,
+            _ => true,
+        }
     });
     Some((
         root.cloned().unwrap_or(working),

@@ -101,6 +101,28 @@ fn media_created_before_first_html_discovery_keeps_its_board() {
     let _ = fs::remove_dir_all(data);
 }
 
+#[cfg(windows)]
+#[test]
+fn media_discovery_preserves_board_with_different_path_casing() {
+    let (mut project, mut state, data) = fixture();
+    let data = data.join("MixedCase");
+    let working = project.working_directory(&data).unwrap();
+    fs::create_dir_all(&working).unwrap();
+    let alternate_data = PathBuf::from(data.to_str().unwrap().to_ascii_uppercase());
+    state
+        .request(&project, &alternate_data, 2, "turn", Kind::Image, "dawn")
+        .unwrap();
+    fs::write(working.join("index.html"), "<body></body>").unwrap();
+    let paths = storage::discover(&project, &alternate_data).unwrap();
+    project.append_artboards(&paths).unwrap();
+    assert!(state.jobs[0].matches_board(&project, &alternate_data));
+    let other = working.join("other");
+    fs::create_dir_all(&other).unwrap();
+    project.source_root = Some(other);
+    assert!(!state.jobs[0].matches_board(&project, &alternate_data));
+    let _ = fs::remove_dir_all(data.parent().unwrap());
+}
+
 #[test]
 fn media_route_has_no_inline_credentials_or_insecure_remote_http() {
     let (_, state, _) = fixture();
