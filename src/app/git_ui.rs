@@ -415,6 +415,7 @@ impl ConduitApp {
                 .as_ref()
                 .is_none_or(|repo| repo.integration.is_none());
         let can_delete = self.can_delete_git_files(&workspace, &files);
+        let can_untrack = self.can_untrack_git_files(&workspace, &files);
         let app = cx.entity();
         let stage_app = app.clone();
         let stage_workspace = workspace.clone();
@@ -425,6 +426,9 @@ impl ConduitApp {
         let stash_app = app.clone();
         let stash_workspace = workspace.clone();
         let stash_files = files.clone();
+        let untrack_app = app.clone();
+        let untrack_workspace = workspace.clone();
+        let untrack_files = files.clone();
         let can_stash = self.can_stash_files()
             && !files.is_empty()
             && files.iter().all(|file| !file.conflicted());
@@ -506,6 +510,21 @@ impl ConduitApp {
                 });
             }),
         )
+        .item(
+            PopupMenuItem::new(conduit::i18n::text_static("git_ui.untrack_files"))
+                .icon(FullIconName::Minus)
+                .disabled(!can_untrack)
+                .on_click(move |_, window, cx| {
+                    untrack_app.update(cx, |this, cx| {
+                        this.confirm_git_untrack(
+                            untrack_workspace.clone(),
+                            untrack_files.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                }),
+        )
     }
 
     fn can_delete_git_files(&self, workspace: &Path, files: &[git::ChangedFile]) -> bool {
@@ -527,6 +546,112 @@ impl ConduitApp {
                         Err(_) => false,
                     }
             })
+    }
+
+    fn can_untrack_git_files(&self, workspace: &Path, files: &[git::ChangedFile]) -> bool {
+        self.can_stage_files()
+            && self.selected_workspace_path().as_deref() == Some(workspace)
+            && self
+                .git
+                .repository
+                .as_ref()
+                .is_none_or(|repo| repo.integration.is_none())
+            && !files.is_empty()
+            && files.iter().all(|file| {
+                file.index != ' '
+                    && file.index != '?'
+                    && !file.conflicted()
+                    && file.original.is_none()
+                    && std::fs::symlink_metadata(workspace.join(&file.path))
+                        .is_ok_and(|meta| !meta.is_dir())
+            })
+    }
+
+    fn confirm_git_untrack(
+        &mut self,
+        workspace: PathBuf,
+        files: Vec<git::ChangedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_untrack_git_files(&workspace, &files) {
+            return;
+        }
+        let target = self.git.snapshot.as_ref().unwrap().target.clone();
+        let app = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let app = app.clone();
+            let workspace = workspace.clone();
+            let files = files.clone();
+            let target = target.clone();
+            let file_list = v_flex()
+                .id("git-untrack-targets")
+                .debug_selector(|| "git-untrack-targets".into())
+                .w_full()
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .px_2()
+                .py_1()
+                .gap(px(2.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(palette().border))
+                .bg(rgb(palette().sidebar_bg))
+                .text_color(rgb(palette().text))
+                .text_size(ui_text_size(12.))
+                .line_height(relative(1.35))
+                .children(files.iter().map(|file| {
+                    let path = file.path.clone();
+                    div()
+                        .debug_selector(move || format!("git-untrack-target-{path}"))
+                        .flex_shrink_0()
+                        .whitespace_normal()
+                        .child(file.path.clone())
+                }));
+            dialog
+                .confirm()
+                .width(px(400.))
+                .p_3()
+                .gap_2()
+                .text_size(ui_text_size(12.))
+                .title(conduit::i18n::format(
+                    "git_ui.untrack_files_targets",
+                    &[("count", files.len().to_string())],
+                ))
+                .description(conduit::i18n::text_static("git_ui.untrack_files_confirm"))
+                .child(file_list)
+                .ok_text(conduit::i18n::text_static("git_ui.untrack_files"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(conduit::i18n::text_static("git_branches.cancel"))
+                .on_ok(move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        if !this.can_untrack_git_files(&workspace, &files) {
+                            return false;
+                        }
+                        this.git.operation = Some(GitOperation {
+                            worktree: git::worktree_root(&workspace),
+                            probe: git::OperationProbe::start(
+                                workspace.clone(),
+                                git::Operation::UntrackFiles {
+                                    files: files.clone(),
+                                    target: target.clone(),
+                                },
+                            ),
+                            draft: String::new(),
+                            commit_push: None,
+                            automatic_stage: false,
+                            incoming_fetch: false,
+                        });
+                        this.git_feedback(
+                            workspace.clone(),
+                            conduit::i18n::text_static("git_ui.untracking_files"),
+                            false,
+                            cx,
+                        );
+                        true
+                    })
+                })
+        });
     }
 
     fn highlighted_git_files(&self, workspace: &Path) -> impl Iterator<Item = &git::ChangedFile> {

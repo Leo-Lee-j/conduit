@@ -20,6 +20,7 @@ mod push_preview;
 mod review;
 mod selected;
 mod stash;
+mod untrack;
 pub use branches::{
     BranchAction, BranchContext, BranchInfo, BranchRequest, IntegrationState, RunConflict,
     repository_scope, worktree_branch,
@@ -363,6 +364,11 @@ pub enum Operation {
         files: Vec<ChangedFile>,
         target: CommitTarget,
     },
+    /// Remove tracked files from the index while preserving their worktree contents.
+    UntrackFiles {
+        files: Vec<ChangedFile>,
+        target: CommitTarget,
+    },
     Branch(Box<BranchRequest>),
     ResolveConflict(Box<conflicts::Resolution>),
     Commit {
@@ -508,6 +514,7 @@ impl OperationProbe {
             Operation::StashPop { .. } => "git.stash.popping",
             Operation::Discard { .. } => "git.progress.discard",
             Operation::DeleteFiles { .. } => "git_ui.deleting_files",
+            Operation::UntrackFiles { .. } => "git_ui.untracking_files",
             Operation::ResolveConflict(_) => "git.progress.resolve",
             Operation::Commit { push: true, .. } => "git.progress.commit_push",
             Operation::Commit { .. } => "git.progress.commit",
@@ -1432,6 +1439,13 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                 delete::delete_files(&git, workspace, &files, &target, cancel)?;
                 Ok(conduit::i18n::format(
                     "git_ui.deleted_files",
+                    &[("count", files.len().to_string())],
+                ))
+            }
+            Operation::UntrackFiles { files, target } => {
+                untrack::untrack_files(&git, workspace, &files, &target, cancel)?;
+                Ok(conduit::i18n::format(
+                    "git_ui.untracked_files",
                     &[("count", files.len().to_string())],
                 ))
             }
@@ -2848,6 +2862,40 @@ mod tests {
         assert_eq!(
             commit_target(&repo.git, &repo.path, &cancel).unwrap(),
             snapshot.target
+        );
+    }
+
+    #[test]
+    fn untrack_files_keeps_local_contents_and_removes_index_entries() {
+        let repo = TestRepository::new().expect("Git is required");
+        repo.stage("original\n");
+        assert!(repo.commit("initial", false).error.is_none());
+        repo.stage("staged content\n");
+        fs::write(repo.path.join("tracked.txt"), "local content\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = load(&repo.path, &cancel).unwrap();
+        let file = snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "tracked.txt")
+            .unwrap()
+            .clone();
+        let result = operate(
+            &repo.path,
+            Operation::UntrackFiles {
+                files: vec![file],
+                target: snapshot.target,
+            },
+            &cancel,
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(
+            fs::read_to_string(repo.path.join("tracked.txt")).unwrap(),
+            "local content\n"
+        );
+        assert!(
+            repo.run(&["ls-files", "--error-unmatch", "tracked.txt"])
+                .is_empty()
         );
     }
 
