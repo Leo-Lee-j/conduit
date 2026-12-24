@@ -681,7 +681,9 @@ impl RenderOnce for Button {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1().when(self.compact, |this| this.min_w_5()),
                         Size::Small => this
-                            .h_6()
+                            // Keep labeled small buttons aligned with the
+                            // 32px form-control height used by inputs.
+                            .h_8()
                             .px_2()
                             .when(self.compact, |this| this.min_w_6().px_1p5()),
                         Size::Medium => this
