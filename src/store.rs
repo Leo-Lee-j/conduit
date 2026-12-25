@@ -972,10 +972,15 @@ impl Store {
         Ok(state)
     }
     pub(crate) fn save_to(&self, path: &Path) -> Result<()> {
+        self.clone().save_owned(path)
+    }
+    /// Consumes the writer-owned snapshot so a send barrier does not deep-clone
+    /// the whole library a second time on the persistence thread.
+    pub(crate) fn save_owned(self, path: &Path) -> Result<()> {
         self.design.validate().map_err(anyhow::Error::msg)?;
         fs::create_dir_all(path.parent().unwrap())?;
         crate::transcript::register_manifest(path);
-        let mut manifest = self.clone();
+        let mut manifest = self;
         // v4 roots may reference pages/chunks; older binaries must refuse them
         // rather than run v3's single-blob garbage collector on their children.
         manifest.version = 4;
@@ -998,8 +1003,10 @@ impl Store {
         file.sync_all()?;
         drop(file);
         replace_file(&temp, path)?;
-        // The manifest still owns all current references until collection finishes.
-        crate::transcript::collect_periodically(&directory);
+        // Transcript collection runs on the persistence thread after the save
+        // receipt is delivered (see Persistence::new), so a periodic GC pass
+        // never delays a confirmed send. The manifest replace above is the
+        // commit point collection reads.
         Ok(())
     }
 }

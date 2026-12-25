@@ -876,15 +876,25 @@ impl ConduitApp {
                 .unwrap_or(true)
         });
         cx.spawn_in(window, async move |this, cx| {
+            let mut delay = Duration::from_millis(33);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if this
-                    .update_in(cx, |this, window, cx| this.poll(window, cx))
-                    .is_err()
-                {
-                    break;
+                cx.background_executor().timer(delay).await;
+                match this.update_in(cx, |this, window, cx| {
+                    this.poll(window, cx);
+                    this.session_control
+                        .runs
+                        .values()
+                        .any(|run| run.pending_save.is_some())
+                        || !this.session_control.queue_saves.is_empty()
+                }) {
+                    Ok(pending_send) => {
+                        delay = if pending_send {
+                            Duration::from_millis(8)
+                        } else {
+                            Duration::from_millis(33)
+                        };
+                    }
+                    Err(_) => break,
                 }
             }
         })
