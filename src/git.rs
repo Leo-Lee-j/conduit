@@ -359,6 +359,10 @@ pub enum Operation {
         file: ChangedFile,
         target: CommitTarget,
     },
+    DiscardFiles {
+        files: Vec<ChangedFile>,
+        target: CommitTarget,
+    },
     /// Delete working-tree files while preserving their index entries.
     DeleteFiles {
         files: Vec<ChangedFile>,
@@ -513,6 +517,7 @@ impl OperationProbe {
             Operation::Stash { .. } => "git.stash.saving",
             Operation::StashPop { .. } => "git.stash.popping",
             Operation::Discard { .. } => "git.progress.discard",
+            Operation::DiscardFiles { .. } => "git.progress.discard",
             Operation::DeleteFiles { .. } => "git_ui.deleting_files",
             Operation::UntrackFiles { .. } => "git_ui.untracking_files",
             Operation::ResolveConflict(_) => "git.progress.resolve",
@@ -1433,6 +1438,13 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                 Ok(conduit::i18n::format(
                     "git.discarded_changes_to",
                     &[("arg0", file.path.to_string())],
+                ))
+            }
+            Operation::DiscardFiles { files, target } => {
+                discard::discard_files(&git, workspace, &files, &target, cancel)?;
+                Ok(conduit::i18n::format(
+                    "git_ui.discarded_files",
+                    &[("count", files.len().to_string())],
                 ))
             }
             Operation::DeleteFiles { files, target } => {

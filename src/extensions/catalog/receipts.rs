@@ -113,9 +113,12 @@ fn read_all(root: &Path) -> Result<Vec<Receipt>> {
     }
     Ok(result)
 }
-pub fn manual_mcp(entries: &[crate::extensions::Entry]) -> HashSet<String> {
+/// When the ledger is unreadable every MCP entry stays manual; the returned notice
+/// explains why the batch check skips them instead of failing silently.
+pub fn manual_mcp(entries: &[crate::extensions::Entry]) -> (HashSet<String>, Option<String>) {
     let receipts = read_all(&root());
-    manual_from(entries, receipts.as_deref())
+    let notice = receipts.as_ref().err().map(|_| text("receipts_unreadable"));
+    (manual_from(entries, receipts.as_deref()), notice)
 }
 fn manual_from(
     entries: &[crate::extensions::Entry],

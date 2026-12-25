@@ -108,7 +108,6 @@ fn settings_workspace_native_snapshots() {
                             app.settings_ui.appearance_preview_open = label != "appearance-no-preview";
                             app.extensions_ui.mcp = page == 9;
                             app.extensions_ui.engine = crate::domain::Provider::Claude;
-                            app.extensions_ui.initialized = true;
                             let context = crate::extensions::Context { engine: crate::domain::Provider::Claude, workspace: None, cli_path: None };
                             let entries = [
                                 ("code-review", "检查代码变更、行为边界与回归风险。", crate::extensions::Kind::Skill, false),

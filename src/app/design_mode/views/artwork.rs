@@ -15,8 +15,6 @@ impl ConduitApp {
             .and_then(|id| project.revisions.iter().position(|r| &r.id == id))
             .map(|index| format!("v{}", index + 1))
             .unwrap_or_else(|| label("design.working_copy").into());
-        let project_id = project.id;
-        let brief_revision = project.viewed_revision.clone();
         let epoch = self.design_ui.view_epoch;
         let viewed = project.viewed();
         let entry = match &project.viewed_revision {
@@ -70,16 +68,6 @@ impl ConduitApp {
                     .ghost()
                     .icon(FullIconName::ListChecks)
                     .label(label("design.brief"))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.open_design_brief(project_id, brief_revision.as_deref(), window, cx)
-                    })),
-            )
-            .child(
-                Button::new("design-criteria")
-                    .debug_selector(|| "design-criteria".into())
-                    .small()
-                    .ghost()
-                    .icon(IconName::Check)
                     .tooltip(label("design.toggle_brief_panel"))
                     .accessibility_label(label("design.toggle_brief_panel"))
                     .selected(self.design_ui.brief_panel_visible)

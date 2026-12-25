@@ -4,11 +4,80 @@ use super::*;
 
 use super::git_state::GitFileOrder;
 pub(super) use super::git_state::{GitChangeGroup, GitUi};
+use gpui_kit::component::dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter};
 use gpui_kit::component::{checkbox::Checkbox, skeleton::Skeleton};
+use std::collections::BTreeMap;
 
 const INCOMING_FETCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKGROUND_GIT_QUIET_PERIOD: Duration = Duration::from_secs(10);
+
+fn rollback_selection_mark() -> AnyElement {
+    div()
+        .size(px(16.))
+        .rounded_sm()
+        .bg(rgb(palette().loading))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::new(IconName::Check)
+                .size(px(12.))
+                .text_color(rgb(palette().on_text)),
+        )
+        .into_any_element()
+}
+
+#[derive(Default)]
+struct RollbackTreeNode {
+    files: Vec<String>,
+    directories: BTreeMap<String, RollbackTreeNode>,
+}
+
+fn rollback_tree_rows(
+    node: &RollbackTreeNode,
+    parent: &str,
+    depth: usize,
+    rows: &mut Vec<AnyElement>,
+) {
+    for (name, child) in &node.directories {
+        let path = if parent.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent}/{name}")
+        };
+        rows.push(
+            h_flex()
+                .id(SharedString::from(format!("git-discard-dir-{path}")))
+                .h(px(26.))
+                .ml(px((depth * 18) as f32))
+                .gap(px(6.))
+                .items_center()
+                .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+                .child(rollback_selection_mark())
+                .child(Icon::new(FullIconName::Folder).small())
+                .child(name.clone())
+                .into_any_element(),
+        );
+        rollback_tree_rows(child, &path, depth + 1, rows);
+    }
+    for file in &node.files {
+        let name = file.rsplit('/').next().unwrap_or(file);
+        rows.push(
+            h_flex()
+                .id(SharedString::from(format!("git-discard-file-{file}")))
+                .h(px(26.))
+                .ml(px((depth * 18) as f32))
+                .gap(px(6.))
+                .items_center()
+                .child(div().w(px(12.)))
+                .child(rollback_selection_mark())
+                .child(Icon::new(FullIconName::File).small())
+                .child(name.to_owned())
+                .into_any_element(),
+        );
+    }
+}
 
 impl ConduitApp {
     pub(super) fn git_send_operation(&self, path: &Path) -> Option<&GitOperation> {
@@ -408,7 +477,8 @@ impl ConduitApp {
         let multiple = files.len() > 1;
         let can_stage = self.can_stage_files();
         let can_discard = can_stage
-            && !file.conflicted()
+            && !files.is_empty()
+            && files.iter().all(|file| !file.conflicted())
             && self
                 .git
                 .repository
@@ -423,6 +493,7 @@ impl ConduitApp {
         let unstage_workspace = workspace.clone();
         let discard_app = app.clone();
         let discard_workspace = workspace.clone();
+        let discard_files = files.clone();
         let stash_app = app.clone();
         let stash_workspace = workspace.clone();
         let stash_files = files.clone();
@@ -491,7 +562,12 @@ impl ConduitApp {
             .disabled(!can_discard)
             .on_click(move |_, window, cx| {
                 discard_app.update(cx, |this, cx| {
-                    this.confirm_git_discard(discard_workspace.clone(), file.clone(), window, cx);
+                    this.confirm_git_discard(
+                        discard_workspace.clone(),
+                        discard_files.clone(),
+                        window,
+                        cx,
+                    );
                 });
             }),
         )
@@ -948,7 +1024,7 @@ impl ConduitApp {
     fn confirm_git_discard(
         &mut self,
         workspace: PathBuf,
-        file: git::ChangedFile,
+        files: Vec<git::ChangedFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -958,34 +1034,118 @@ impl ConduitApp {
         let Some(snapshot) = self.git.snapshot.as_ref() else {
             return;
         };
+        if files.is_empty() || files.iter().any(|file| file.conflicted()) {
+            return;
+        }
         let target = snapshot.target.clone();
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let app = app.clone();
             let workspace = workspace.clone();
-            let file = file.clone();
+            let files = files.clone();
             let target = target.clone();
-            let description = conduit::i18n::format(
-                "git_ui.discard_all_changes_to_including_staged_changes",
-                &[("arg0", file.path.to_string())],
-            );
+            let workspace_label = workspace
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| workspace.display().to_string());
+            let mut tree = RollbackTreeNode::default();
+            for file in &files {
+                let mut parts = file
+                    .path
+                    .split('/')
+                    .filter(|part| !part.is_empty())
+                    .peekable();
+                let mut node = &mut tree;
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_some() {
+                        node = node.directories.entry(part.to_owned()).or_default();
+                    } else {
+                        node.files.push(file.path.clone());
+                    }
+                }
+            }
+            let file_count = files.len();
+            let operation_app = app.clone();
+            let operation_workspace = workspace.clone();
+            let operation_files = files.clone();
+            let operation_target = target.clone();
             dialog
-                .title(conduit::i18n::text_static("git_ui.discard_file_changes"))
-                .content(move |content, _, _| content.child(description.clone()))
-                .on_ok(move |_, _, cx| {
-                    app.update(cx, |this, cx| {
+                .width(px(560.))
+                .title(conduit::i18n::text_static("git_ui.rollback_changes"))
+                .content(move |content, _, _| {
+                    let mut path_rows = Vec::new();
+                    rollback_tree_rows(&tree, "", 1, &mut path_rows);
+                    let mut rows = vec![
+                        h_flex()
+                            .id("git-discard-workspace-row")
+                            .h(px(26.))
+                            .gap(px(6.))
+                            .items_center()
+                            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+                            .child(rollback_selection_mark())
+                            .child(Icon::new(FullIconName::Folder).small())
+                            .child(workspace_label.clone())
+                            .into_any_element(),
+                    ];
+                    rows.extend(path_rows);
+                    let file_tree = v_flex()
+                        .id("git-discard-targets")
+                        .debug_selector(|| "git-discard-targets".into())
+                        .w_full()
+                        .h(px(250.))
+                        .overflow_y_scroll()
+                        .px_2()
+                        .py_2()
+                        .gap(px(1.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette().border))
+                        .bg(rgb(palette().sidebar_bg))
+                        .text_color(rgb(palette().text))
+                        .text_size(ui_text_size(12.))
+                        .children(rows);
+                    content
+                        .gap_2()
+                        .child(file_tree)
+                        .child(div().text_color(rgb(palette().loading)).child(
+                            conduit::i18n::format(
+                                "git_ui.rollback_file_count",
+                                &[("count", file_count.to_string())],
+                            ),
+                        ))
+                        .child(conduit::i18n::text_static(
+                            "git_ui.rollback_changes_warning",
+                        ))
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| {
+                            button
+                                .outline()
+                                .label(conduit::i18n::text_static("git_ui.close"))
+                        }))
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("git-rollback-confirm")
+                                    .primary()
+                                    .label(conduit::i18n::text_static("git_ui.rollback")),
+                            ),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().on_ok(move |_, _, cx| {
+                    operation_app.update(cx, |this, cx| {
                         if !this.can_stage_files()
-                            || this.selected_workspace_path().as_ref() != Some(&workspace)
+                            || this.selected_workspace_path().as_ref() != Some(&operation_workspace)
                         {
                             return false;
                         }
                         this.git.operation = Some(GitOperation {
-                            worktree: git::worktree_root(&workspace),
+                            worktree: git::worktree_root(&operation_workspace),
                             probe: git::OperationProbe::start(
-                                workspace.clone(),
-                                git::Operation::Discard {
-                                    file: file.clone(),
-                                    target: target.clone(),
+                                operation_workspace.clone(),
+                                git::Operation::DiscardFiles {
+                                    files: operation_files.clone(),
+                                    target: operation_target.clone(),
                                 },
                             ),
                             draft: String::new(),
@@ -994,14 +1154,14 @@ impl ConduitApp {
                             incoming_fetch: false,
                         });
                         this.git_feedback(
-                            workspace.clone(),
+                            operation_workspace.clone(),
                             conduit::i18n::text_static("git_ui.discarding_file_changes"),
                             false,
                             cx,
                         );
                         true
                     })
-                })
+                }))
         });
     }
 
@@ -1103,7 +1263,7 @@ impl ConduitApp {
                     return;
                 };
                 rollback_app.update(cx, |this, cx| {
-                    this.confirm_git_discard(rollback_path.clone(), file, window, cx);
+                    this.confirm_git_discard(rollback_path.clone(), vec![file], window, cx);
                 });
             });
         let options = Button::new("git-group-options")

@@ -14,10 +14,11 @@ pub(in crate::app) struct ExtensionsUi {
     pub connection_probe: Option<extensions::connection::ConnectionProbe>,
     pub connection_results: HashMap<String, String>,
     pub tool_reports: HashMap<String, extensions::connection::ToolReport>,
-    auto_detection_started: bool,
     detection_queue: std::collections::VecDeque<extensions::Entry>,
     pub workspace: Option<PathBuf>,
-    pub initialized: bool,
+    /// The session workspace last copied into `workspace`. A manual scope choice
+    /// persists until the selected session workspace itself changes.
+    synced_workspace: Option<Option<PathBuf>>,
     pub mcp: bool,
     pub searches: [Entity<InputState>; 2],
     pub lists: [gpui_kit::ListState; 2],
@@ -42,10 +43,9 @@ impl ExtensionsUi {
             connection_probe: None,
             connection_results: HashMap::new(),
             tool_reports: HashMap::new(),
-            auto_detection_started: false,
             detection_queue: Default::default(),
             workspace: None,
-            initialized: false,
+            synced_workspace: None,
             mcp: false,
             searches: [skills, mcp],
             lists: new_lists(),
@@ -57,9 +57,15 @@ impl ExtensionsUi {
         }
     }
     pub fn cancel_mcp_detection(&mut self) {
-        self.connection_probe = None;
-        self.detection_queue.clear();
-        self.auto_detection_started = false;
+        if let Some(probe) = self.connection_probe.take() {
+            self.connection_results.insert(
+                probe.id.clone(),
+                conduit::i18n::text_static("settings.extensions.test_cancelled").into(),
+            );
+        }
+        for entry in self.detection_queue.drain(..) {
+            self.connection_results.remove(&entry.id());
+        }
     }
     pub fn invalidate(&mut self) {
         self.probe = None;
@@ -246,12 +252,13 @@ impl ConduitApp {
         if self.closing || !self.settings_ui.open {
             return;
         }
-        if !self.extensions_ui.initialized {
-            self.extensions_ui.workspace = self
-                .selected_workspace
-                .and_then(|i| self.store.workspaces.get(i))
-                .map(|w| w.path.clone());
-            self.extensions_ui.initialized = true;
+        let selected = self
+            .selected_workspace
+            .and_then(|i| self.store.workspaces.get(i))
+            .map(|w| w.path.clone());
+        if self.extensions_ui.synced_workspace.as_ref() != Some(&selected) {
+            self.extensions_ui.workspace = selected.clone();
+            self.extensions_ui.synced_workspace = Some(selected);
         }
         let context = extensions::Context {
             engine: self.extensions_ui.engine,
@@ -296,7 +303,11 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn poll_extensions(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing || !self.settings_ui.open || !matches!(self.settings_ui.page, 4 | 9) {
+        let page = SettingsRoute::from_index(self.settings_ui.page);
+        if self.closing
+            || !self.settings_ui.open
+            || !matches!(page, Some(SettingsRoute::Skills | SettingsRoute::Mcp))
+        {
             for state in &mut self.extensions_ui.discovery {
                 state.cancel();
             }
@@ -304,11 +315,11 @@ impl ConduitApp {
             self.extensions_ui.cancel_mcp_detection();
             return;
         }
-        if self.settings_ui.page != 9 {
+        if page != Some(SettingsRoute::Mcp) {
             self.extensions_ui.cancel_mcp_detection();
         }
         // Skills and MCP keep their lists, but a hidden discovery page must not open a late dialog.
-        let inactive = usize::from(self.settings_ui.page == 4);
+        let inactive = usize::from(page == Some(SettingsRoute::Skills));
         self.extensions_ui.discovery[inactive].cancel();
         let connection = self
             .extensions_ui
@@ -392,50 +403,52 @@ impl ConduitApp {
         self.detect_mcp_tools(cx);
     }
 
-    fn detect_mcp_tools(&mut self, cx: &mut Context<Self>) {
+    /// Running a check starts the configured command, so a batch only begins from an
+    /// explicit user action; opening or refreshing the page never launches servers.
+    fn start_mcp_batch(&mut self, cx: &mut Context<Self>) {
         if self.closing
             || !self.settings_ui.open
-            || self.settings_ui.page != 9
+            || self.settings_ui.page != SettingsRoute::Mcp.index()
             || self.extensions_ui.probe.is_some()
+            || self.extensions_ui.connection_probe.is_some()
+            || !self.extensions_ui.detection_queue.is_empty()
         {
             return;
         }
-        if !self.extensions_ui.auto_detection_started {
-            let Some(catalog) = self
-                .extensions_ui
-                .context
-                .as_ref()
-                .and_then(|context| self.extensions_ui.catalogs.get(context))
-            else {
-                return;
-            };
-            self.extensions_ui.detection_queue = catalog
-                .entries
-                .iter()
-                .filter(|entry| {
-                    entry.kind == Kind::Mcp
-                        && !entry.disabled
-                        && !catalog.manual_detection.contains(&entry.id())
-                })
-                .cloned()
-                .collect();
-            self.extensions_ui.auto_detection_started = true;
-            self.extensions_ui.tool_reports.clear();
-            self.extensions_ui.connection_results.clear();
-            for id in &catalog.manual_detection {
-                self.extensions_ui
-                    .connection_results
-                    .insert(id.clone(), extensions::catalog::text("manual_detection"));
-            }
-            for entry in &self.extensions_ui.detection_queue {
-                self.extensions_ui.connection_results.insert(
-                    entry.id(),
-                    conduit::i18n::text_static("settings.extensions.waiting_to_detect_tools")
-                        .into(),
-                );
-            }
-            self.extensions_ui.lists = new_lists();
-            cx.notify();
+        let Some(catalog) = self
+            .extensions_ui
+            .context
+            .as_ref()
+            .and_then(|context| self.extensions_ui.catalogs.get(context))
+        else {
+            return;
+        };
+        let queue: std::collections::VecDeque<_> = catalog
+            .entries
+            .iter()
+            .filter(|entry| batch_eligible(entry, &catalog.manual_detection))
+            .cloned()
+            .collect();
+        for entry in &queue {
+            self.extensions_ui.tool_reports.remove(&entry.id());
+            self.extensions_ui.connection_results.insert(
+                entry.id(),
+                conduit::i18n::text_static("settings.extensions.waiting_to_detect_tools").into(),
+            );
+        }
+        self.extensions_ui.detection_queue = queue;
+        self.extensions_ui.lists = new_lists();
+        self.detect_mcp_tools(cx);
+        cx.notify();
+    }
+
+    fn detect_mcp_tools(&mut self, cx: &mut Context<Self>) {
+        if self.closing
+            || !self.settings_ui.open
+            || self.settings_ui.page != SettingsRoute::Mcp.index()
+            || self.extensions_ui.probe.is_some()
+        {
+            return;
         }
         if self.extensions_ui.connection_probe.is_none()
             && let Some(entry) = self.extensions_ui.detection_queue.pop_front()
@@ -620,6 +633,15 @@ impl ConduitApp {
                 )
             });
         let filter_view = view.clone();
+        let batch_running = self.extensions_ui.connection_probe.is_some()
+            || !self.extensions_ui.detection_queue.is_empty();
+        let batch_available = mcp
+            && catalog.is_some_and(|c| {
+                c.entries
+                    .iter()
+                    .any(|entry| batch_eligible(entry, &c.manual_detection))
+            });
+        let batch_view = view.clone();
         let actions = self.extension_actions(narrow, view.clone());
         let search = || {
             div().flex_1().min_w(px(120.)).max_w(px(480.)).child(
@@ -691,6 +713,41 @@ impl ConduitApp {
                             cancel.update(cx, |app, cx| {
                                 app.extensions_ui.probe = None;
                                 cx.notify();
+                            })
+                        }),
+                )
+            })
+            .when(mcp && (batch_available || batch_running), |row| {
+                let label = if batch_running {
+                    conduit::i18n::text_static("git_branches.cancel")
+                } else {
+                    conduit::i18n::text_static("settings.extensions.test_all")
+                };
+                row.child(
+                    resource_button("mcp-test-all")
+                        .debug_selector(|| "mcp-test-all".into())
+                        .small()
+                        .outline()
+                        .icon(if batch_running {
+                            FullIconName::X
+                        } else {
+                            FullIconName::RefreshCw
+                        })
+                        .accessibility_label(label)
+                        .tooltip(conduit::i18n::text_static(
+                            "settings.extensions.test_all_hint",
+                        ))
+                        .when(!narrow, |button| button.label(label))
+                        .disabled(probing || self.closing)
+                        .on_click(move |_, _, cx| {
+                            batch_view.update(cx, |app, cx| {
+                                if batch_running {
+                                    app.extensions_ui.cancel_mcp_detection();
+                                    app.extensions_ui.lists = new_lists();
+                                    cx.notify();
+                                } else {
+                                    app.start_mcp_batch(cx);
+                                }
                             })
                         }),
                 )
@@ -769,6 +826,11 @@ impl ConduitApp {
 
 fn new_lists() -> [gpui_kit::ListState; 2] {
     std::array::from_fn(|_| gpui_kit::ListState::new(0, ListAlignment::Top, px(100.)))
+}
+
+/// Catalog additions stay manual: they are verified one at a time by explicit choice.
+fn batch_eligible(entry: &extensions::Entry, manual: &HashSet<String>) -> bool {
+    entry.kind == Kind::Mcp && !entry.disabled && !manual.contains(&entry.id())
 }
 
 fn show_mcp_tools(
@@ -887,8 +949,13 @@ fn render_extension_row(
                 .is_some_and(|probe| probe.id == id);
             let queued = ui.detection_queue.iter().any(|entry| entry.id() == id);
             let connection_result = ui.connection_results.get(&id).cloned();
-            let manual_detection = connection_result.as_deref()
-                == Some(extensions::catalog::text("manual_detection").as_str());
+            // The hint applies until the user runs this entry's own check.
+            let manual_detection = connection_result.is_none()
+                && ui
+                    .context
+                    .as_ref()
+                    .and_then(|context| ui.catalogs.get(context))
+                    .is_some_and(|catalog| catalog.manual_detection.contains(&id));
             let incomplete = mcp
                 && !entry.disabled
                 && report.is_none()
@@ -1043,7 +1110,7 @@ fn render_extension_row(
                             })))
                         .when(manual_detection && !entry.disabled, |row| row.child(
                             div().min_w_0().text_size(ui_text_size(12.)).text_color(rgb(palette().muted))
-                                .child(connection_result.clone().unwrap_or_default()),
+                                .child(extensions::catalog::text("manual_detection")),
                         ))
                         .when(this_probe, |row| row.child(
                             resource_button(("mcp-cancel", index)).small().ghost()
@@ -1236,7 +1303,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px};
 
     #[gpui_kit::test]
-    fn settings_mcp_automatically_checks_once_per_visit_and_continues_after_failure(
+    fn settings_mcp_checks_only_on_request_and_continue_after_failure(
         cx: &mut TestAppContext,
     ) {
         let _locale = crate::test_support::chinese();
@@ -1288,15 +1355,33 @@ mod tests {
                     ..Default::default()
                 };
                 app.extensions_ui.probe = Some(Probe::ready(context.clone(), catalog.clone()));
-                app.poll_extensions(window, cx);
+                for _ in 0..3 {
+                    app.poll_extensions(window, cx);
+                }
+                assert!(
+                    app.extensions_ui.connection_probe.is_none()
+                        && app.extensions_ui.detection_queue.is_empty()
+                        && app.extensions_ui.connection_results.is_empty(),
+                    "opening the page must never launch configured servers"
+                );
+
+                app.start_mcp_batch(cx);
                 assert_eq!(
                     app.extensions_ui.connection_probe.as_ref().unwrap().id,
                     first.id()
                 );
                 assert_eq!(app.extensions_ui.detection_queue.len(), 1);
+                assert!(
+                    !app.extensions_ui
+                        .connection_results
+                        .contains_key(&from_catalog.id()),
+                    "catalog additions are excluded from the batch"
+                );
+                app.start_mcp_batch(cx);
                 assert_eq!(
-                    app.extensions_ui.connection_results[&from_catalog.id()],
-                    crate::extensions::catalog::text("manual_detection")
+                    app.extensions_ui.detection_queue.len(),
+                    1,
+                    "a running batch must not be restarted"
                 );
                 assert_eq!(
                     app.extensions_ui.connection_results[&second.id()],
@@ -1348,14 +1433,27 @@ mod tests {
                 app.select_settings_page(2, window, cx);
                 app.select_settings_page(9, window, cx);
                 app.poll_extensions(window, cx);
+                assert!(
+                    app.extensions_ui.connection_probe.is_none(),
+                    "reentering the page must not start a batch"
+                );
+                app.start_mcp_batch(cx);
                 assert_eq!(
                     app.extensions_ui.connection_probe.as_ref().unwrap().id,
-                    first.id(),
-                    "reentering the cached page starts a fresh batch"
+                    first.id()
                 );
                 app.select_settings_page(2, window, cx);
                 assert!(app.extensions_ui.connection_probe.is_none());
                 assert!(app.extensions_ui.detection_queue.is_empty());
+                assert_eq!(
+                    app.extensions_ui.connection_results[&first.id()],
+                    "测试已取消",
+                    "leaving mid-check marks the interrupted entry as cancelled"
+                );
+                assert!(
+                    !app.extensions_ui.connection_results.contains_key(&second.id()),
+                    "queued entries do not keep a stale waiting status"
+                );
                 app.select_settings_page(9, window, cx);
                 app.poll_extensions(window, cx);
                 app.ensure_extensions(window, cx, true);
@@ -1363,10 +1461,11 @@ mod tests {
                 assert!(app.extensions_ui.tool_reports.is_empty());
                 app.extensions_ui.probe = Some(Probe::ready(context, catalog));
                 app.poll_extensions(window, cx);
-                assert_eq!(
-                    app.extensions_ui.connection_probe.as_ref().unwrap().id,
-                    first.id()
+                assert!(
+                    app.extensions_ui.connection_probe.is_none(),
+                    "a refresh must not launch servers either"
                 );
+                app.start_mcp_batch(cx);
                 app.close_settings(window, cx);
                 assert!(app.extensions_ui.connection_probe.is_none());
                 assert!(app.extensions_ui.detection_queue.is_empty());
@@ -1406,7 +1505,6 @@ mod tests {
                     },
                 );
                 app.extensions_ui.probe = None;
-                app.extensions_ui.auto_detection_started = true;
                 let (probe, sender) = ConnectionProbe::test_pending("unrelated-server".into());
                 app.extensions_ui.connection_probe = Some(probe);
                 app.extensions_ui.lists = new_lists();

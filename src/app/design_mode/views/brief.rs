@@ -89,6 +89,7 @@ impl ConduitApp {
                         })
                         .child(
                             Button::new("design-brief-panel-close")
+                                .debug_selector(|| "design-brief-panel-close".into())
                                 .small()
                                 .ghost()
                                 .icon(IconName::Close)
@@ -111,61 +112,6 @@ impl ConduitApp {
                 )
                 .into_any_element(),
         )
-    }
-
-    pub(super) fn open_design_brief(
-        &self,
-        project_id: u64,
-        revision: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.design_ui.mode != WorkMode::Design || self.closing || window.has_active_dialog(cx) {
-            return;
-        }
-        let Some(project) = self
-            .design_project()
-            .filter(|p| p.id == project_id && p.viewed_revision.as_deref() == revision)
-        else {
-            return;
-        };
-        let Some(brief) = Brief::for_project(project, &self.store.workflow) else {
-            return;
-        };
-        if let Some(preview) = &self.design_ui.preview {
-            preview.visible(false);
-        }
-        let version = brief.version.map_or_else(
-            || label("design.working_copy").to_owned(),
-            |n| format!("v{n}"),
-        );
-        let title = format!("{} · {version}", label("design.brief"));
-        let brief = std::rc::Rc::new(brief);
-        window.open_dialog(cx, move |dialog, window, _| {
-            let brief = brief.clone();
-            dialog
-                .title(title.clone())
-                .w((window.viewport_size().width - px(48.)).clamp(px(0.), px(560.)))
-                .content(move |content, window, _| {
-                    content.child(
-                        v_flex()
-                            .id("design-brief-content")
-                            .debug_selector(|| "design-brief-content".into())
-                            .gap_3()
-                            .max_h(
-                                (window.viewport_size().height - px(190.)).clamp(px(90.), px(520.)),
-                            )
-                            .overflow_y_scroll()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_semibold()
-                                    .child(brief.requirements.title.clone()),
-                            )
-                            .child(requirements_body(&brief.requirements)),
-                    )
-                })
-        });
     }
 }
 
