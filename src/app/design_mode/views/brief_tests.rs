@@ -7,6 +7,7 @@ fn criterion(text: &str, done: bool) -> Criterion {
     Criterion {
         text: text.into(),
         done,
+        ..Default::default()
     }
 }
 
@@ -38,13 +39,13 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn read_only_brief_opens_for_the_selected_requirements_and_preserves_the_editor(
+fn read_only_brief_panel_shows_selected_requirements_and_preserves_the_editor(
     cx: &mut TestAppContext,
 ) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "design-brief-versions");
     cx.simulate_resize(size(px(1400.), px(900.)));
-    let (id, v1, session) = cx.update(|window, cx| {
+    let (id, _v1, session) = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.create_design(
                 &root,
@@ -92,7 +93,9 @@ fn read_only_brief_opens_for_the_selected_requirements_and_preserves_the_editor(
     for version in [Some(1), None] {
         let before = cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                let stale = if version.is_some() {
+                if version.is_some() {
+                    // The bare fixture selects the working copy; ask for v1's frozen brief.
+                    app.store.design.project_mut(id).unwrap().viewed_revision = Some(_v1.clone());
                     assert_brief(
                         app,
                         Some(1),
@@ -100,7 +103,6 @@ fn read_only_brief_opens_for_the_selected_requirements_and_preserves_the_editor(
                         "Pay by card",
                         &[("Review", false), ("Pay", true)],
                     );
-                    None
                 } else {
                     app.store.design.project_mut(id).unwrap().viewed_revision = None;
                     assert_brief(
@@ -110,25 +112,29 @@ fn read_only_brief_opens_for_the_selected_requirements_and_preserves_the_editor(
                         "",
                         &[("Pay", false), ("Review", true)],
                     );
-                    Some(v1.as_str())
-                };
-                // Both callback targets exist, but only the one the user is looking at may open.
-                app.open_design_brief(id, stale, window, cx);
+                }
+                app.design_ui.brief_panel_visible = false;
                 assert!(!window.has_active_dialog(cx));
                 cx.notify();
                 app.store.design.clone()
             })
         });
         draw(cx);
+        assert!(cx.debug_bounds("design-brief-panel").is_none());
         let button = cx
             .debug_bounds("design-brief")
             .expect("artwork brief button");
         cx.simulate_click(button.center(), Modifiers::default());
         draw(cx);
-        assert!(cx.debug_bounds("design-brief-content").is_some());
+        assert!(cx.debug_bounds("design-brief-panel").is_some());
+        let close = cx
+            .debug_bounds("design-brief-panel-close")
+            .expect("brief panel close button");
+        cx.simulate_click(close.center(), Modifiers::default());
+        draw(cx);
+        assert!(cx.debug_bounds("design-brief-panel").is_none());
         cx.update(|window, cx| {
-            assert!(window.has_active_dialog(cx));
-            window.close_dialog(cx);
+            assert!(!window.has_active_dialog(cx));
             let app = app.read(cx);
             assert_eq!(app.store.design, before);
             assert_eq!(app.selected_session, Some(session));
@@ -141,9 +147,7 @@ fn read_only_brief_opens_for_the_selected_requirements_and_preserves_the_editor(
 }
 
 #[gpui_kit::test]
-fn stale_brief_requests_cannot_use_another_project_or_fall_back_to_its_working_copy(
-    cx: &mut TestAppContext,
-) {
+fn missing_revision_has_no_brief_panel(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "design-brief-stale");
     cx.update(|window, cx| {
@@ -166,10 +170,9 @@ fn stale_brief_requests_cannot_use_another_project_or_fall_back_to_its_working_c
             let current = create(app);
             assert_ne!(old, current);
             assert_brief(app, None, "Same title", "", &[]);
-            app.open_design_brief(old, None, window, cx);
-            assert!(!window.has_active_dialog(cx));
 
-            // A saved selection can still name a revision that no longer exists.
+            // A saved selection can still name a revision that no longer exists;
+            // the panel follows only the selected project and must not fall back.
             let missing = "missing-revision";
             app.store
                 .design
@@ -179,7 +182,8 @@ fn stale_brief_requests_cannot_use_another_project_or_fall_back_to_its_working_c
             assert!(
                 Brief::for_project(app.design_project().unwrap(), &app.store.workflow).is_none()
             );
-            app.open_design_brief(current, Some(missing), window, cx);
+            app.design_ui.brief_panel_visible = true;
+            assert!(app.render_brief_panel(cx).is_none());
             assert!(!window.has_active_dialog(cx));
         })
     });

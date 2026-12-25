@@ -1,13 +1,13 @@
 //! Bounded, read-only branch comparisons. Refs are resolved once to commit IDs.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonKind {
     Branches,
     WorkingTree,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ComparisonRequest {
     pub selected: BranchInfo,
     pub expected: BranchContext,

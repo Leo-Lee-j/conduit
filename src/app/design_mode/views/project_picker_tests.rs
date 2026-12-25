@@ -244,6 +244,14 @@ fn picker_creates_only_on_confirm_in_the_pinned_workspace(cx: &mut TestAppContex
                 .update(cx, |input, cx| input.set_value("New task", window, cx));
             form.goal
                 .update(cx, |input, cx| input.set_value("New goal", window, cx));
+            form.project_type.update(cx, |picker, _| {
+                picker.selected =
+                    crate::design::ProjectType::GameAssets(crate::design::GameAssets {
+                        sprites: false,
+                        sfx: false,
+                        maps: true,
+                    });
+            });
         });
         app.update(cx, |app, _| {
             assert_eq!(session_count(app), count);
@@ -262,6 +270,15 @@ fn picker_creates_only_on_confirm_in_the_pinned_workspace(cx: &mut TestAppContex
         app.update(cx, |app, cx| {
             assert_eq!(session_count(app), count + 1);
             assert_eq!(app.design_project().unwrap().workspace, empty);
+            assert_eq!(
+                app.design_project().unwrap().project_type,
+                crate::design::ProjectType::GameAssets(crate::design::GameAssets {
+                    sprites: false,
+                    sfx: false,
+                    maps: true,
+                })
+            );
+            assert!(app.input.read(cx).value().contains("gallery.html"));
             assert_eq!(app.selected_workspace_path().as_ref(), Some(&empty));
             assert_eq!(app.drafts[&session], "keep me");
             assert!(app.design_save_pending());

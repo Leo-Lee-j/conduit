@@ -184,7 +184,7 @@ impl FilePreview {
             return div()
                 .absolute()
                 .top(px(12.))
-                .right(px(16.))
+                .left(px(16.))
                 .child(toggle.label(conduit::i18n::text_static("file_preview.outline")))
                 .into_any_element();
         }
@@ -247,7 +247,7 @@ impl FilePreview {
             .occlude()
             .absolute()
             .top(px(12.))
-            .right(px(16.))
+            .left(px(16.))
             .w(px(WIDTH.min(
                 (f32::from(self.viewport_size.get().width) - 32.).max(0.),
             )))
@@ -394,6 +394,11 @@ mod tests {
         cx.simulate_resize(size(px(1100.), px(700.)));
         draw(cx);
         assert!(cx.debug_bounds("file-outline").is_some());
+        assert_eq!(
+            cx.debug_bounds("file-outline").unwrap().left(),
+            cx.debug_bounds("file-content-viewport").unwrap().left() + px(16.),
+            "the outline stays against the left side of the preview"
+        );
         cx.update(|window, cx| view.update(cx, |view, cx| view.open_find(window, cx)));
         draw(cx);
         cx.simulate_input("Paragraph");
@@ -437,6 +442,10 @@ mod tests {
         assert!(cx.debug_bounds("file-outline").is_none());
         click(cx, "file-outline-toggle");
         assert!(cx.debug_bounds("file-outline").is_some());
+        assert_eq!(
+            cx.debug_bounds("file-outline").unwrap().left(),
+            cx.debug_bounds("file-content-viewport").unwrap().left() + px(16.)
+        );
         click(cx, "file-outline-heading-2");
         assert!(
             cx.debug_bounds("file-outline").is_none(),

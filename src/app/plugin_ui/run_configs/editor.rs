@@ -502,16 +502,15 @@ impl Render for Editor {
         let manager = self.manager;
         let entity = cx.entity();
         let manager_editor = entity.clone();
-        let kind_picker = Button::new("run-editor-template")
-            .outline()
+        let kind_picker = ChoicePicker::new("run-editor-template")
             .label(kind.label())
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for item in Kind::ALL {
                     let editor = entity.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(item.label())
+                        ChoiceItem::new(item.label())
                             .checked(kind == item)
-                            .on_click(move |_, window, cx| {
+                            .on_select(move |window, cx| {
                                 editor.update(cx, |editor, cx| {
                                     if editor.kind != item {
                                         editor.kind = item;
@@ -541,16 +540,15 @@ impl Render for Editor {
                 .when(kind == Kind::Node, |body| {
                     body.child(field(
                         label("run_configs.manager"),
-                        Button::new("run-editor-manager")
-                            .outline()
+                        ChoicePicker::new("run-editor-manager")
                             .label(manager.program())
-                            .dropdown_menu(move |mut menu, _, _| {
+                            .choices(move |mut menu, _, _| {
                                 for item in NodeManager::ALL {
                                     let editor = manager_editor.clone();
                                     menu = menu.item(
-                                        PopupMenuItem::new(item.program())
+                                        ChoiceItem::new(item.program())
                                             .checked(manager.program() == item.program())
-                                            .on_click(move |_, _, cx| {
+                                            .on_select(move |_, cx| {
                                                 editor.update(cx, |editor, cx| {
                                                     editor.manager = item;
                                                     cx.notify();

@@ -51,10 +51,25 @@ pub(crate) struct Persistence {
 
 impl Persistence {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self::with_writer(move |store| store.save_to(&path).map_err(|e| format!("{e:#}")))
+        let directory = crate::transcript::directory(&path);
+        Self::with_writer_inner(
+            move |store| store.save_owned(&path).map_err(|e| format!("{e:#}")),
+            // Runs after the snapshot's receipt is delivered, still on this
+            // writer thread, so periodic transcript collection cannot delay a
+            // confirmed send and cannot race the next snapshot's publishes.
+            Some(Arc::new(move || {
+                crate::transcript::collect_periodically(&directory)
+            })),
+        )
     }
     pub(crate) fn with_writer(
         write: impl Fn(Store) -> Result<(), String> + Send + 'static,
+    ) -> Self {
+        Self::with_writer_inner(write, None)
+    }
+    fn with_writer_inner(
+        write: impl Fn(Store) -> Result<(), String> + Send + 'static,
+        after_write: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let pending = Arc::new(Mutex::new(VecDeque::<Snapshot>::new()));
         let queue = pending.clone();
@@ -78,6 +93,9 @@ impl Persistence {
                         let _ = receipt.send(result.clone());
                     }
                     let _ = tx.send((snapshot.revision, result));
+                    if let Some(hook) = &after_write {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook()));
+                    }
                 }
             }
         });

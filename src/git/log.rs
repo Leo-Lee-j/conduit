@@ -48,7 +48,7 @@ pub struct CommitDetails {
     pub files: Vec<ChangedFile>,
     pub merge: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CommitDiffRequest {
     pub oid: String,
     pub parent: Option<String>,

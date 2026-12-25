@@ -21,6 +21,14 @@ pub(in crate::app) struct SettingsResult {
 // Group indexes follow each page's visible information architecture. These
 // targets open the section, including controls hidden behind disclosures.
 const ENTRIES: &[(usize, usize, &str, &str, &str)] = &[
+    #[cfg(feature = "remote")]
+    (
+        SettingsRoute::Network.index(),
+        1,
+        "远程连接",
+        "连接其他主机或允许设备访问本机",
+        "远程主机 Web 远控 手机 局域网 二维码 配对 remote hosts web control pairing LAN Tailscale",
+    ),
     (
         10,
         1,

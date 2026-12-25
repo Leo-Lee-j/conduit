@@ -18,7 +18,7 @@
 | [集成终端](terminal.md) | 工作区路由、输入、进程生命周期及资源限制 |
 | [通知中心](notifications.md) | 消息入口、历史、导航与审批操作 |
 | [CLI 任务列表](task-lists.md) | 各引擎计划与 Claude Tasks 的展示、同步和恢复 |
-| [Web 远控试用](remote.md) | 桌面开启、局域网或 Tailscale 配对、手机操作与限制 |
+| [远程连接](remote.md) | 连接其他主机、允许访问本机、局域网或 Tailscale 配对、手机操作与限制 |
 
 ## 开发与发布
 

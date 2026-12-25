@@ -62,6 +62,7 @@ fn fixture(cancel: bool, gate: Receiver<()>) -> ChatRuntime {
         intent: Default::default(),
         cwd: cwd.clone(),
         additional_directories: Vec::new(),
+        design_confined: false,
         prompt: "fixture prompt".into(),
         native_id: Some("gemini-original".into()),
         model: None,

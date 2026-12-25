@@ -97,7 +97,13 @@ pub(super) fn fingerprint(raw: &str) -> String {
 
 fn value_status_code(value: &Value) -> Option<u16> {
     let object = value.as_object()?;
-    for key in ["httpStatusCode", "status_code", "status", "code"] {
+    for key in [
+        "httpStatusCode",
+        "status_code",
+        "error_status",
+        "status",
+        "code",
+    ] {
         if let Some(code) = object.get(key).and_then(Value::as_u64)
             && (400..600).contains(&code)
         {

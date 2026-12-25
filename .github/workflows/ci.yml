@@ -5,27 +5,85 @@ on:
     branches: [main, master]
 permissions:
   contents: read
+env:
+  # Preserve rust-cache's previous CI setting; local Cargo profiles are unchanged.
+  CARGO_INCREMENTAL: '0'
 concurrency:
   group: ci-${{ github.ref }}
   # Releases reuse push CI for the tagged commit; let active branch runs finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  check:
+  verify:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Rust toolchain
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           rustup override set 1.99.1
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: windows-msvc
-          cache-on-failure: true
+          kind: verify
       - name: Documentation verification
         shell: pwsh
         run: python scripts/check-docs.py
+      - name: Install pinned test runner
+        shell: pwsh
+        run: ./scripts/install-nextest.ps1
       - name: Core verification
         shell: pwsh
-        run: ./scripts/check-core.ps1
+        run: ./scripts/check-core.ps1 -Stage Verify -TestRunner Nextest
+      - name: Retain test results and durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-results-verify
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Retain compilation timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cargo-timings-verify
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 3
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup override set 1.99.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          kind: build
+      - name: Shipping binary verification
+        shell: pwsh
+        run: ./scripts/check-core.ps1 -Stage Build
+      - name: Retain compilation timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cargo-timings-build
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 3
+  # Keep the existing required check name. Failure, cancellation, or skipping
+  # either branch must never turn the aggregate check green.
+  check:
+    if: ${{ always() }}
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all checks
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: test "$VERIFY_RESULT" = success && test "$BUILD_RESULT" = success

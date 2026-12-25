@@ -77,6 +77,30 @@ impl Render for PerformanceMonitor {
                 timing(self.message_render),
             ),
             (
+                conduit::i18n::text_static("performance_view.stream_poll"),
+                timing(self.stream_poll),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.stream_drain"),
+                timing(self.stream_drain),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.transcript_load"),
+                timing(self.transcript_load),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.transcript_resident"),
+                memory(Some(self.transcript_resident_bytes)),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.transcript_largest"),
+                memory(Some(self.largest_transcript_bytes)),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.transcript_peak"),
+                memory(Some(self.peak_transcript_bytes)),
+            ),
+            (
                 conduit::i18n::text_static("performance_view.latest_frame_build_session_messages"),
                 conduit::i18n::format(
                     "performance_view.messages",

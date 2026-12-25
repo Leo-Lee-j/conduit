@@ -31,6 +31,7 @@ use gpui_kit::{
         button::*,
         clipboard::Clipboard,
         color_picker::{ColorPickerEvent, ColorPickerState},
+        combobox::{Combobox, ComboboxEvent, ComboboxState},
         diff::{
             Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode,
             DiffState,
@@ -41,7 +42,6 @@ use gpui_kit::{
         popover::Popover,
         scroll::ScrollableElement,
         searchable_list::{SearchableListItem, SearchableVec},
-        select::{Select, SelectEvent, SelectState},
         spinner::Spinner,
         tab::{Tab, TabBar},
         text::{TextView, TextViewStyle},
@@ -62,8 +62,11 @@ use std::{
 
 mod automation;
 mod background;
+mod cards;
 mod chat;
+mod choice_picker;
 mod code_highlight;
+mod command_writes;
 mod commands;
 mod components;
 mod composer;
@@ -103,6 +106,8 @@ mod project_files;
 mod queue;
 #[cfg(feature = "remote")]
 mod remote;
+#[cfg(not(feature = "remote"))]
+mod remote_tabs_disabled;
 mod runtime;
 mod search;
 mod search_worker;
@@ -128,6 +133,7 @@ mod usage;
 mod user_input;
 mod workflow;
 
+use choice_picker::{ChoiceItem, ChoicePicker};
 use components::*;
 use composer::*;
 #[cfg(test)]
@@ -162,6 +168,10 @@ actions!(
         PreviousDiff,
         SubmitBranchForm,
         CancelBranchForm,
+        CommitChanges,
+        CommitAndPush,
+        CopyGitFileNames,
+        DeleteGitFiles,
         PreviousFileMention,
         NextFileMention,
         AcceptFileMention,
@@ -199,6 +209,7 @@ pub struct ConduitApp {
     automation: automation::AutomationUi,
     workflow_panels: BTreeMap<PathBuf, Entity<workflow::WorkflowPanel>>,
     git: git_ui::GitUi,
+    git_files_focus: FocusHandle,
     branch_manager: Option<Entity<git_log::GitLogView>>,
     branches_open: bool,
     persistence: crate::persistence::Persistence,
@@ -221,6 +232,8 @@ pub struct ConduitApp {
     open_tabs: Vec<DocumentTab>,
     active_file: Option<u64>,
     active_diff: Option<u64>,
+    /// Open remote-session document; its reader lives in `remote.desktop`.
+    active_remote: Option<u64>,
     usage_ui: usage::UsageUi,
     github_ui: github::GithubUi,
     files: files::FileBrowser,
@@ -249,11 +262,11 @@ pub struct ConduitApp {
     ccs: CcsCatalog,
     git_prompt_input: Entity<TextareaState>,
     /// Font pickers rebuilt from installed families when the app starts.
-    ui_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    chat_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    code_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    light_theme_select: Entity<SelectState<SearchableVec<ThemeChoice>>>,
-    dark_theme_select: Entity<SelectState<SearchableVec<ThemeChoice>>>,
+    ui_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    chat_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    code_font_select: Entity<ComboboxState<SearchableVec<FontChoice>>>,
+    light_theme_select: Entity<ComboboxState<SearchableVec<ThemeChoice>>>,
+    dark_theme_select: Entity<ComboboxState<SearchableVec<ThemeChoice>>>,
     /// The theme's original UI family, also the independent chat default.
     default_ui_font: SharedString,
     /// The theme's platform monospace family, restored when no code font is set.
@@ -338,6 +351,7 @@ pub struct ConduitApp {
     copied_action: Option<SharedString>,
     /// Bumped on every copy so stale timers cannot clear a newer feedback.
     copied_action_seq: u64,
+    cards: cards::Ui,
 }
 
 impl EventEmitter<crate::providers::ProviderCatalogChanged> for ConduitApp {}
@@ -399,6 +413,14 @@ impl ConduitApp {
             KeyBinding::new("enter", SubmitBranchForm, Some("GitBranchForm")),
             KeyBinding::new("escape", CancelBranchForm, Some("GitBranchForm > Input")),
             KeyBinding::new("escape", CancelBranchForm, Some("GitBranchForm")),
+            // IntelliJ: Ctrl+Enter commits, Ctrl+Alt+K commits and pushes. The
+            // editor-depth binding wins over the textarea's own Ctrl+Enter.
+            KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor > Input")),
+            KeyBinding::new("ctrl-enter", CommitChanges, Some("GitCommitEditor")),
+            KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor > Input")),
+            KeyBinding::new("ctrl-alt-k", CommitAndPush, Some("GitCommitEditor")),
+            KeyBinding::new("ctrl-c", CopyGitFileNames, Some("GitFileList")),
+            KeyBinding::new("delete", DeleteGitFiles, Some("GitFileList")),
             // Up/Down recall sent prompts when the composer is empty, like a
             // shell. The composer-depth binding wins over the textarea's own
             // "Input" keys and forwards the caret movement whenever there is
@@ -428,6 +450,7 @@ impl ConduitApp {
             Err(error) => (Store::default(), Some(error), false),
         };
         shortcuts::sanitize(&mut store.ui.shortcuts);
+        conduit::network::install(&store.network);
         store.ui.background.sanitize();
         theme::set_background_visible(false);
         shortcuts::install(&store.ui.shortcuts, cx);
@@ -513,9 +536,9 @@ impl ConduitApp {
                 .position(|theme| theme.name.as_ref() == name)
                 .unwrap_or(0);
             cx.new(|cx| {
-                SelectState::new(
+                ComboboxState::new(
                     SearchableVec::new(choices),
-                    Some(IndexPath::new(index)),
+                    vec![IndexPath::new(index)],
                     window,
                     cx,
                 )
@@ -537,8 +560,10 @@ impl ConduitApp {
         let light_theme_subscription = cx.subscribe_in(
             &light_theme_select,
             window,
-            |this, _, event: &SelectEvent<SearchableVec<ThemeChoice>>, window, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
+            |this, _, event: &ComboboxEvent<SearchableVec<ThemeChoice>>, window, cx| {
+                if let ComboboxEvent::Change(values) = event
+                    && let Some(name) = values.first()
+                {
                     this.select_theme(gpui_kit::component::ThemeMode::Light, name, window, cx);
                 }
             },
@@ -546,40 +571,42 @@ impl ConduitApp {
         let dark_theme_subscription = cx.subscribe_in(
             &dark_theme_select,
             window,
-            |this, _, event: &SelectEvent<SearchableVec<ThemeChoice>>, window, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
+            |this, _, event: &ComboboxEvent<SearchableVec<ThemeChoice>>, window, cx| {
+                if let ComboboxEvent::Change(values) = event
+                    && let Some(name) = values.first()
+                {
                     this.select_theme(gpui_kit::component::ThemeMode::Dark, name, window, cx);
                 }
             },
         );
         let ui_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_interface",
                 ))),
-                Some(IndexPath::new(ui_font_index)),
+                vec![IndexPath::new(ui_font_index)],
                 window,
                 cx,
             )
             .searchable(true)
         });
         let chat_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_body",
                 ))),
-                Some(IndexPath::new(chat_font_index)),
+                vec![IndexPath::new(chat_font_index)],
                 window,
                 cx,
             )
             .searchable(true)
         });
         let code_font_select = cx.new(|cx| {
-            SelectState::new(
+            ComboboxState::new(
                 SearchableVec::new(font_choices(conduit::i18n::text_static(
                     "app.default_system_monospace",
                 ))),
-                Some(IndexPath::new(code_font_index)),
+                vec![IndexPath::new(code_font_index)],
                 window,
                 cx,
             )
@@ -587,11 +614,14 @@ impl ConduitApp {
         });
         let workspace_color_picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let ui_font_subscription =
-            cx.subscribe(&ui_font_select, |this, _, event: &SelectEvent<_>, cx| {
+            cx.subscribe(&ui_font_select, |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.ui_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
@@ -600,25 +630,34 @@ impl ConduitApp {
                 this.persist();
                 cx.notify();
             });
-        let chat_font_subscription =
-            cx.subscribe(&chat_font_select, |this, _, event: &SelectEvent<_>, cx| {
+        let chat_font_subscription = cx.subscribe(
+            &chat_font_select,
+            |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.chat_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
                     .map(|family| family.to_string());
                 this.persist();
                 cx.notify();
-            });
-        let code_font_subscription =
-            cx.subscribe(&code_font_select, |this, _, event: &SelectEvent<_>, cx| {
+            },
+        );
+        let code_font_subscription = cx.subscribe(
+            &code_font_select,
+            |this, _, event: &ComboboxEvent<_>, cx| {
                 if !this.writable || this.closing {
                     return;
                 }
-                let SelectEvent::Confirm(value) = event;
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let value = values.first();
                 this.store.ui.code_font_family = value
                     .as_ref()
                     .and_then(|family| family.as_ref())
@@ -626,7 +665,8 @@ impl ConduitApp {
                 this.apply_code_font(cx);
                 this.persist();
                 cx.notify();
-            });
+            },
+        );
         let workspace_color_subscription = cx.subscribe(
             &workspace_color_picker,
             |this, _, event: &ColorPickerEvent, cx| {
@@ -735,6 +775,17 @@ impl ConduitApp {
             cx.subscribe(&appearance_filter, |_, _, _: &InputEvent, cx| {
                 cx.notify();
             });
+        let review_experience_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(conduit::i18n::text_static(
+                "settings.review_experiences.filter_placeholder",
+            ))
+        });
+        let review_experience_filter_subscription =
+            cx.subscribe(&review_experience_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let auto_collapse_days_subscription = cx.subscribe_in(
             &auto_collapse_inactive_days,
             window,
@@ -825,15 +876,25 @@ impl ConduitApp {
                 .unwrap_or(true)
         });
         cx.spawn_in(window, async move |this, cx| {
+            let mut delay = Duration::from_millis(33);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if this
-                    .update_in(cx, |this, window, cx| this.poll(window, cx))
-                    .is_err()
-                {
-                    break;
+                cx.background_executor().timer(delay).await;
+                match this.update_in(cx, |this, window, cx| {
+                    this.poll(window, cx);
+                    this.session_control
+                        .runs
+                        .values()
+                        .any(|run| run.pending_save.is_some())
+                        || !this.session_control.queue_saves.is_empty()
+                }) {
+                    Ok(pending_send) => {
+                        delay = if pending_send {
+                            Duration::from_millis(8)
+                        } else {
+                            Duration::from_millis(33)
+                        };
+                    }
+                    Err(_) => break,
                 }
             }
         })
@@ -878,6 +939,7 @@ impl ConduitApp {
             terminals: Default::default(),
             store,
             git: git_ui::GitUi::default(),
+            git_files_focus: cx.focus_handle(),
             branch_manager: None,
             branches_open: false,
             updater: update::UpdateUi::default(),
@@ -895,8 +957,12 @@ impl ConduitApp {
                 appearance_filter,
                 appearance_modified_only: false,
                 appearance_group: None,
-                appearance_preview_open: false,
+                appearance_preview_open: true,
                 auto_collapse_inactive_days,
+                review_experience_filter,
+                review_experience_workspace: None,
+                review_experience_edit: None,
+                review_experience_error: None,
                 naming_expanded: false,
                 git_expanded: false,
                 prompt_expanded: false,
@@ -915,6 +981,7 @@ impl ConduitApp {
                 .collect(),
             active_file: None,
             active_diff: None,
+            active_remote: None,
             usage_ui: usage::UsageUi::default(),
             github_ui: github::GithubUi::default(),
             files: files::FileBrowser::default(),
@@ -969,6 +1036,7 @@ impl ConduitApp {
             _subscriptions: vec![
                 settings_search_subscription,
                 appearance_filter_subscription,
+                review_experience_filter_subscription,
                 auto_collapse_days_subscription,
                 skill_search_subscription,
                 model_search_subscription,
@@ -1021,6 +1089,7 @@ impl ConduitApp {
             performance_open: false,
             copied_action: None,
             copied_action_seq: 0,
+            cards: Default::default(),
         };
         app.queued_messages = std::mem::take(&mut app.store.queued_messages);
         let session_ids = app
@@ -1128,7 +1197,7 @@ impl ConduitApp {
             false
         } else {
             cx.notify();
-            false
+            true
         }
     }
 

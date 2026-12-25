@@ -85,7 +85,7 @@ fn model_ids(value: &Value) -> Result<Vec<String>> {
 
 pub fn fetch(engine: Provider, base: &str, key: Option<&str>) -> Result<Vec<String>> {
     let url = models_url(base, engine)?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .max_redirects(0)
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .build()

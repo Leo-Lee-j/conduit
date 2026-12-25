@@ -329,6 +329,29 @@ pub(super) struct Loaded {
     pub pages: Vec<String>,
 }
 
+impl Loaded {
+    fn append_messages(&mut self, directory: &Path, parts: Vec<Arc<Message>>) -> Result<()> {
+        // Convert one page at a time so serialized metadata and chunk descriptors
+        // do not accumulate for the whole conversation alongside the final body.
+        for part in parts {
+            let part = Arc::try_unwrap(part).unwrap_or_else(|shared| (*shared).clone());
+            let receipt = Arc::new(Part::new(&part));
+            let Message {
+                metadata: mut item,
+                text,
+                input,
+                detail,
+            } = part;
+            item.text = take_text(directory, text)?;
+            item.input = take_text(directory, input)?;
+            item.detail = take_text(directory, detail)?;
+            self.messages.push(item.into());
+            self.parts.push(receipt);
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn read(reference: &Reference) -> Result<Loaded> {
     let bytes = checked(&reference.directory, &reference.hash, "json")?;
     // v3 legacy roots remain readable; their next modification writes the new format.
@@ -345,17 +368,28 @@ pub(super) fn read(reference: &Reference) -> Result<Loaded> {
             pages: Vec::new(),
         });
     }
-    let mut page_hashes = Vec::new();
-    let parts = match serde_json::from_slice::<Body>(&bytes)? {
-        Body::Messages { messages } => messages,
+    let body = serde_json::from_slice::<Body>(&bytes)?;
+    drop(bytes);
+    let mut loaded = Loaded {
+        messages: Vec::new(),
+        parts: Vec::new(),
+        pages: Vec::new(),
+    };
+    match body {
+        Body::Messages { messages } => {
+            if messages.len() != reference.message_count {
+                bail!(conduit::i18n::text(
+                    "transcript.chunks.session_messages_do_not_match_the_summary"
+                ));
+            }
+            loaded.append_messages(&reference.directory, messages)?;
+        }
         Body::Pages { pages } => {
-            page_hashes = pages.clone();
             if pages.len() != reference.message_count.div_ceil(PAGE_MESSAGES) {
                 bail!(conduit::i18n::text(
                     "transcript.chunks.session_message_page_count_mismatch"
                 ));
             }
-            let mut parts = Vec::new();
             for (index, hash) in pages.iter().enumerate() {
                 let bytes = checked(&reference.directory, hash, "json")?;
                 let Body::Messages { messages } = serde_json::from_slice(&bytes)? else {
@@ -363,6 +397,7 @@ pub(super) fn read(reference: &Reference) -> Result<Loaded> {
                         "transcript.chunks.invalid_session_message_page_type"
                     ));
                 };
+                drop(bytes);
                 let expected = if index + 1 == pages.len() {
                     reference.message_count - index * PAGE_MESSAGES
                 } else {
@@ -373,38 +408,18 @@ pub(super) fn read(reference: &Reference) -> Result<Loaded> {
                         "transcript.chunks.session_message_page_length_mismatch"
                     ));
                 }
-                parts.extend(messages);
+                loaded.append_messages(&reference.directory, messages)?;
             }
-            parts
+            loaded.pages = pages;
         }
-    };
-    if parts.len() != reference.message_count {
+    }
+    if loaded.messages.len() != reference.message_count {
         bail!(conduit::i18n::text(
             "transcript.chunks.session_messages_do_not_match_the_summary"
         ));
     }
-    // Inline text moves into the message; the receipt keeps only chunk hashes.
-    let mut messages = Vec::with_capacity(parts.len());
-    let mut receipt = Vec::with_capacity(parts.len());
-    for part in parts {
-        let part = Arc::try_unwrap(part).unwrap_or_else(|shared| (*shared).clone());
-        receipt.push(Arc::new(Part::new(&part)));
-        let Message {
-            metadata: mut item,
-            text,
-            input,
-            detail,
-        } = part;
-        item.text = take_text(&reference.directory, text)?;
-        item.input = take_text(&reference.directory, input)?;
-        item.detail = take_text(&reference.directory, detail)?;
-        messages.push(item.into());
-    }
-    Ok(Loaded {
-        messages,
-        parts: receipt,
-        pages: page_hashes,
-    })
+    // Nothing reaches the caller until every page and text block has validated.
+    Ok(loaded)
 }
 
 /// Called with the lease registry locked. Fail closed if a live root is missing

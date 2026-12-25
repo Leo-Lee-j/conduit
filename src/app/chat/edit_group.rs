@@ -48,9 +48,14 @@ pub(super) fn card(
     let mut seen = HashSet::new();
     for (_, value) in &values {
         if let Some(value) = value {
-            for file in &value.files {
-                if seen.insert(file.path.as_str()) {
-                    paths.push(file.path.as_str());
+            for path in value.files.iter().map(|file| file.path.as_str()).chain(
+                value
+                    .writes
+                    .iter()
+                    .flat_map(|e| e.paths.iter().map(String::as_str)),
+            ) {
+                if seen.insert(path) {
+                    paths.push(path);
                 }
             }
         }
@@ -171,6 +176,13 @@ pub(super) fn card(
         }
         // Unknown formats and failed calls retain their input/output inside the group.
         for (item, value) in &values {
+            if let Some(writes) = value.as_ref().and_then(|v| v.writes.as_ref()) {
+                body = body.child(command_write_content(
+                    &(session, item.key.clone()),
+                    writes,
+                    cx,
+                ));
+            }
             if value.as_ref().is_some_and(|value| value.files.is_empty()) || tool_failed(item) {
                 body = body.child(
                     div()

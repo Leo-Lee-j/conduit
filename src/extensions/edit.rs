@@ -60,21 +60,30 @@ pub fn skill_path(folder: &Path, name: &str) -> Result<PathBuf> {
 }
 
 pub fn import_skill(source: &Path, destination: &Path) -> Result<PathBuf> {
-    let name = source.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+    let folder = source.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         anyhow::anyhow!(conduit::i18n::text(
             "extensions.edit.invalid_skill_directory"
         ))
     })?;
-    let target = skill_path(destination, name)?
-        .parent()
-        .unwrap()
-        .to_path_buf();
     let text = read(&source.join("SKILL.md"))?.ok_or_else(|| {
         anyhow::anyhow!(conduit::i18n::text(
             "extensions.edit.selected_folder_does_not_contain_skill_md"
         ))
     })?;
     validate(Path::new("SKILL.md"), &text)?;
+    // Folder names such as `My_Skill` are common; fall back to the declared name.
+    let name = [Some(folder.to_owned()), skill_metadata(&text).0]
+        .into_iter()
+        .flatten()
+        .map(|name| name.trim().to_owned())
+        .find(|name| skill_path(destination, name).is_ok())
+        .ok_or_else(|| {
+            anyhow::anyhow!(conduit::i18n::format(
+                "extensions.edit.skill_folder_name_unusable",
+                &[("name", folder.to_owned())]
+            ))
+        })?;
+    let target = destination.join(&name);
     ensure!(
         !target.exists(),
         conduit::i18n::text("extensions.edit.a_skill_with_this_name_already_exists")
@@ -346,6 +355,42 @@ mod tests {
         );
         assert!(save(&path, Some(&original), "{}").is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn import_falls_back_to_declared_name_and_names_the_unusable_folder() {
+        let _locale = crate::test_support::chinese();
+        let root = std::env::temp_dir().join(format!(
+            "conduit-skill-import-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let destination = root.join("skills");
+        let write = |folder: &str, name: &str| {
+            let source = root.join(folder);
+            fs::create_dir_all(source.join("docs")).unwrap();
+            fs::write(
+                source.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Test\n---\nBody"),
+            )
+            .unwrap();
+            fs::write(source.join("docs/note.txt"), "keep").unwrap();
+            source
+        };
+        let imported = import_skill(&write("My_Skill", "my-skill"), &destination).unwrap();
+        assert_eq!(imported, destination.join("my-skill"));
+        assert_eq!(
+            fs::read_to_string(imported.join("docs/note.txt")).unwrap(),
+            "keep"
+        );
+        let error = import_skill(&write("Bad Folder", "Bad Name"), &destination)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Bad Folder"), "{error}");
+        assert!(import_skill(&write("Again_Skill", "my-skill"), &destination).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn templates_validate_and_skill_names_cannot_escape_directory() {

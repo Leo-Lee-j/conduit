@@ -1,5 +1,18 @@
 use super::*;
 
+fn is_primary_branch(branch: &git::BranchInfo, remotes: &[String]) -> bool {
+    let name = if branch.remote {
+        remotes
+            .iter()
+            .filter_map(|remote| branch.name.strip_prefix(&format!("{remote}/")))
+            .min_by_key(|name| name.len())
+            .unwrap_or(&branch.name)
+    } else {
+        &branch.name
+    };
+    matches!(name, "main" | "master")
+}
+
 /// Presentation-only folders; leaf rows keep the original branch and repository index.
 struct BranchFolder<'a> {
     path: String,
@@ -98,15 +111,15 @@ impl GitLogView {
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
             .w_full()
-            .h(px(28.))
+            .h(px(30.))
             .flex_shrink_0()
             .items_center()
-            .gap_1()
+            .gap_2()
             .min_w_0()
-            .pl(px(8. + depth as f32 * 16.))
+            .pl(px(12. + depth as f32 * 16.))
             .pr_2()
             .cursor_pointer()
-            .text_size(ui_text_size(11.))
+            .text_size(ui_text_size(12.))
             .text_color(rgb(palette().muted))
             .hover(|row| row.bg(rgb(palette().surface_hover)))
             .child(
@@ -115,7 +128,8 @@ impl GitLogView {
                 } else {
                     IconName::ChevronRight
                 })
-                .size(px(12.)),
+                .size(px(13.))
+                .flex_shrink_0(),
             )
             .when(depth > 0, |row| {
                 row.child(
@@ -157,6 +171,14 @@ impl GitLogView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rows = v_flex().w_full().min_w_0().flex_shrink_0();
+        let primary = |branch: &git::BranchInfo| {
+            self.repository
+                .as_ref()
+                .is_some_and(|repository| is_primary_branch(branch, &repository.remotes))
+        };
+        for (index, branch) in folder.branches.iter().filter(|(_, branch)| primary(branch)) {
+            rows = rows.child(self.branch_row(*index, branch, folder.depth, favorites, cx));
+        }
         for (name, child) in &folder.folders {
             let id = format!("git-branch-folder-{}", child.path);
             let expanded = searching || !self.collapsed.contains(&id);
@@ -165,7 +187,11 @@ impl GitLogView {
                 rows = rows.child(self.branch_folder(child, favorites, searching, cx));
             }
         }
-        for (index, branch) in &folder.branches {
+        for (index, branch) in folder
+            .branches
+            .iter()
+            .filter(|(_, branch)| !primary(branch))
+        {
             rows = rows.child(self.branch_row(*index, branch, folder.depth, favorites, cx));
         }
         rows.into_any_element()
@@ -193,6 +219,10 @@ impl GitLogView {
         let selected = self.query.reference.as_ref() == Some(&branch.full_ref);
         let menu_active = self.interaction.read(cx).menu_ref.as_ref() == Some(&branch.full_ref);
         let favorite = favorites.contains(&branch.full_ref);
+        let primary = self
+            .repository
+            .as_ref()
+            .is_some_and(|repository| is_primary_branch(branch, &repository.remotes));
         let group: SharedString = format!("git-branch-row-{index}").into();
         let reference = branch.full_ref.clone();
         let star_ref = reference.clone();
@@ -224,12 +254,13 @@ impl GitLogView {
             .id(("git-branch-row", index))
             .debug_selector(move || format!("git-branch-row-{index}"))
             .group(group.clone())
+            .relative()
             .h(px(30.))
             .flex_shrink_0()
             .w_full()
             .min_w_0()
             .pl(px(40. + depth as f32 * 16.))
-            .pr_1()
+            .pr(px(60.))
             .gap_1()
             .items_center()
             .cursor_pointer()
@@ -250,15 +281,25 @@ impl GitLogView {
                     cx,
                 )
             })
+            // Primary branches retain their yellow star even when checked out.
             .child(
-                Icon::new(if current {
+                Icon::new(if primary {
+                    FullIconName::Star
+                } else if current {
                     FullIconName::Check
+                } else if favorite {
+                    FullIconName::Star
                 } else {
                     FullIconName::GitBranch
                 })
                 .size(px(13.))
-                .text_color(rgb(if current {
+                .flex_shrink_0()
+                .text_color(rgb(if primary {
+                    palette().warning_accent
+                } else if current {
                     palette().git_added_text
+                } else if favorite {
+                    palette().warning_accent
                 } else {
                     palette().muted
                 })),
@@ -300,60 +341,77 @@ impl GitLogView {
                 )
             })
             .child(
-                Button::new(("git-branch-favorite", index))
-                    .debug_selector(move || format!("git-branch-favorite-{index}"))
-                    .ghost()
-                    .small()
-                    .compact()
-                    .icon(FullIconName::Star)
-                    .selected(favorite)
-                    .opacity(0.)
-                    .group_hover(group.clone(), |style| style.opacity(1.))
-                    .focus(|style| style.opacity(1.))
-                    .tooltip(if favorite {
-                        conduit::i18n::text_static("git_log.tree.unfavorite")
-                    } else {
-                        conduit::i18n::text_static("git_log.tree.favorite_branch")
-                    })
-                    .accessibility_label(if favorite {
-                        conduit::i18n::text_static("git_log.tree.unfavorite_branch")
-                    } else {
-                        conduit::i18n::text_static("git_log.tree.favorite_branch")
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_favorite(star_ref.clone(), cx);
-                    })),
-            )
-            .child(
-                Button::new(("git-branch-actions", index))
-                    .debug_selector(move || format!("git-branch-actions-{index}"))
-                    .ghost()
-                    .small()
-                    .compact()
-                    .icon(FullIconName::Ellipsis)
-                    .selected(menu_active)
-                    .opacity(if menu_active { 1. } else { 0. })
-                    .group_hover(group, |style| style.opacity(1.))
-                    .focus(|style| style.opacity(1.))
-                    .tooltip(conduit::i18n::format(
-                        "git_log.tree.branch_actions_for",
-                        &[("name", name.to_string())],
-                    ))
-                    .accessibility_label(conduit::i18n::format(
-                        "git_log.tree.branch_actions_for",
-                        &[("name", name.to_string())],
-                    ))
-                    .dropdown_menu(move |menu, window, cx| {
-                        git_branches::branch_menu(
-                            menu,
-                            button_app.clone(),
-                            button_info.clone(),
-                            button_host.clone(),
-                            window,
-                            cx,
-                        )
-                    }),
+                h_flex()
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(3.))
+                    .gap_1()
+                    .w(px(52.))
+                    .h(px(24.))
+                    .child(
+                        Button::new(("git-branch-favorite", index))
+                            .debug_selector(move || format!("git-branch-favorite-{index}"))
+                            .ghost()
+                            .small()
+                            .compact()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .flex_shrink_0()
+                            .icon(FullIconName::Star)
+                            .selected(favorite)
+                            .opacity(0.)
+                            .group_hover(group.clone(), |style| style.opacity(1.))
+                            .focus(|style| style.opacity(1.))
+                            .tooltip(if favorite {
+                                conduit::i18n::text_static("git_log.tree.unfavorite")
+                            } else {
+                                conduit::i18n::text_static("git_log.tree.favorite_branch")
+                            })
+                            .accessibility_label(if favorite {
+                                conduit::i18n::text_static("git_log.tree.unfavorite_branch")
+                            } else {
+                                conduit::i18n::text_static("git_log.tree.favorite_branch")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_favorite(star_ref.clone(), cx);
+                            })),
+                    )
+                    .child(
+                        div().size(px(24.)).flex_shrink_0().child(
+                            Button::new(("git-branch-actions", index))
+                                .debug_selector(move || format!("git-branch-actions-{index}"))
+                                .ghost()
+                                .small()
+                                .compact()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .flex_shrink_0()
+                                .icon(FullIconName::Ellipsis)
+                                .selected(menu_active)
+                                .opacity(if menu_active { 1. } else { 0. })
+                                .group_hover(group, |style| style.opacity(1.))
+                                .focus(|style| style.opacity(1.))
+                                .tooltip(conduit::i18n::format(
+                                    "git_log.tree.branch_actions_for",
+                                    &[("name", name.to_string())],
+                                ))
+                                .accessibility_label(conduit::i18n::format(
+                                    "git_log.tree.branch_actions_for",
+                                    &[("name", name.to_string())],
+                                ))
+                                .dropdown_menu(move |menu, window, cx| {
+                                    git_branches::branch_menu(
+                                        menu,
+                                        button_app.clone(),
+                                        button_info.clone(),
+                                        button_host.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -397,7 +455,11 @@ impl GitLogView {
                 .text_size(ui_text_size(12.))
                 .when(all_selected, |row| row.bg(rgb(palette().surface_hover)))
                 .hover(|row| row.bg(rgb(palette().surface_hover)))
-                .child(Icon::new(FullIconName::GitFork).size(px(13.)))
+                .child(
+                    Icon::new(FullIconName::GitFork)
+                        .size(px(13.))
+                        .flex_shrink_0(),
+                )
                 .child(conduit::i18n::text_static("git_log.tree.all_branches"))
                 .on_click(cx.listener(|this, _, _, cx| this.select_ref(None, cx))),
         );
@@ -412,12 +474,16 @@ impl GitLogView {
                     .gap_2()
                     .items_center()
                     .cursor_pointer()
-                    .text_size(ui_text_size(11.))
+                    .text_size(ui_text_size(12.))
                     .when(self.query.reference.as_deref() == Some("HEAD"), |row| {
                         row.bg(rgb(palette().surface_hover))
                     })
                     .hover(|row| row.bg(rgb(palette().surface_hover)))
-                    .child(Icon::new(FullIconName::GitCommitHorizontal).size(px(13.)))
+                    .child(
+                        Icon::new(FullIconName::GitCommitHorizontal)
+                            .size(px(13.))
+                            .flex_shrink_0(),
+                    )
                     .child(div().min_w_0().truncate().child(format!(
                         "HEAD · {}{}",
                         repository.current,
@@ -440,6 +506,7 @@ impl GitLogView {
                 .collect();
             branches.sort_by_key(|(_, b)| {
                 (
+                    !is_primary_branch(b, &repository.remotes),
                     !favorites.contains(&b.full_ref),
                     repository.context.current_ref.as_ref() != Some(&b.full_ref),
                     b.name.clone(),

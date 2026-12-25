@@ -716,17 +716,10 @@ impl Render for GitLogView {
             Some("1 year ago") => conduit::i18n::text_static("git_log.last_year"),
             _ => conduit::i18n::text_static("git_log.all_time"),
         };
-        let busy = self.app.upgrade().is_none_or(|app| {
-            let app = app.read(cx);
-            !app.writable
-                || app.closing
-                || app.git.operation.is_some()
-                || app.git.generation.is_some()
-                || self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|path| app.worktree_has_runs(path))
-        });
+        let busy = self
+            .app
+            .upgrade()
+            .is_none_or(|app| app.read(cx).git_write_blocked().is_some());
         let mut history = v_flex().flex_1().min_w_0().min_h_0().overflow_hidden();
         if let Some(error) = &self.error {
             history = history.child(
@@ -835,14 +828,13 @@ impl Render for GitLogView {
                     .child(Input::new(&self.path).small().h_7().focus_bordered(false)),
             )
             .child(
-                Button::new("git-log-date")
+                ChoicePicker::new("git-log-date")
                     .debug_selector(|| "git-log-date".into())
                     .ghost()
                     .small()
                     .flex_shrink_0()
                     .label(since)
-                    .icon(IconName::ChevronDown)
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for (label, value) in [
                             (conduit::i18n::text_static("git_log.all_time"), None),
                             (
@@ -863,14 +855,13 @@ impl Render for GitLogView {
                             ),
                         ] {
                             let view = view.clone();
-                            menu =
-                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.query.since = value.map(str::to_string);
-                                        this.query.limit = 200;
-                                        this.reload(false, cx);
-                                    })
-                                }));
+                            menu = menu.item(ChoiceItem::new(label).on_select(move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.query.since = value.map(str::to_string);
+                                    this.query.limit = 200;
+                                    this.reload(false, cx);
+                                })
+                            }));
                         }
                         menu
                     }),

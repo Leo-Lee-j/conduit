@@ -124,7 +124,7 @@ pub(super) fn check(
         !cancelled.load(Ordering::Acquire),
         conduit::i18n::text("settings.cli.detection_cancelled")
     );
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .https_only(true)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(5)))

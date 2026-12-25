@@ -44,9 +44,14 @@ pub struct Entry {
     pub target: String,
 }
 
+/// Scope labels double as source-language i18n keys (see `conduit::i18n::source`).
+pub const SCOPE_PLUGIN: &str = "插件";
+/// Plugin cache files are rewritten by the plugin manager, so they are not edited in place.
+pub const SCOPE_PLUGIN_CACHE: &str = "插件缓存";
+
 impl Entry {
     pub fn managed(&self) -> bool {
-        self.scope.starts_with("插件")
+        matches!(self.scope.as_str(), SCOPE_PLUGIN | SCOPE_PLUGIN_CACHE)
     }
     pub fn id(&self) -> String {
         format!("{:?}:{}:{}", self.kind, self.path.display(), self.name)
@@ -123,7 +128,9 @@ impl Probe {
         thread::spawn(move || {
             let mut scan = Scan::new(&cancel);
             scan.discover(&query, &Locations::environment());
-            scan.catalog.manual_detection = catalog::receipts::manual_mcp(&scan.catalog.entries);
+            let (manual, notice) = catalog::receipts::manual_mcp(&scan.catalog.entries);
+            scan.catalog.manual_detection = manual;
+            scan.catalog.errors.extend(notice);
             scan.catalog.entries.sort_by_key(|entry| {
                 (
                     entry.kind == Kind::Mcp,
@@ -669,8 +676,8 @@ impl<'a> Scan<'a> {
                     }
                     if let Some(folder) = install["installPath"].as_str() {
                         let folder = PathBuf::from(folder);
-                        self.skills(&folder.join("skills"), "插件", 0);
-                        self.config(&folder.join(".mcp.json"), "插件", "mcpServers");
+                        self.skills(&folder.join("skills"), SCOPE_PLUGIN, 0);
+                        self.config(&folder.join(".mcp.json"), SCOPE_PLUGIN, "mcpServers");
                     }
                 }
             }
@@ -709,23 +716,23 @@ impl<'a> Scan<'a> {
                     continue;
                 }
                 let folder = version.path();
-                self.skills(&folder.join("skills"), "插件缓存", 0);
-                self.config(&folder.join(".mcp.json"), "插件缓存", "mcpServers");
+                self.skills(&folder.join("skills"), SCOPE_PLUGIN_CACHE, 0);
+                self.config(&folder.join(".mcp.json"), SCOPE_PLUGIN_CACHE, "mcpServers");
                 for manifest in [".codex-plugin/plugin.json", ".claude-plugin/plugin.json"] {
                     if let Some(value) = self.json(&folder.join(manifest)) {
                         if let Some(skills) = value["skills"].as_str() {
-                            self.skills(&folder.join(skills), "插件缓存", 0);
+                            self.skills(&folder.join(skills), SCOPE_PLUGIN_CACHE, 0);
                         }
                         if value["mcpServers"].is_object() {
                             self.servers(
                                 &value["mcpServers"],
                                 &folder.join(manifest),
-                                "插件缓存",
+                                SCOPE_PLUGIN_CACHE,
                                 &[],
                             );
                         }
                         if let Some(file) = value["mcpServers"].as_str() {
-                            self.config(&folder.join(file), "插件缓存", "mcpServers");
+                            self.config(&folder.join(file), SCOPE_PLUGIN_CACHE, "mcpServers");
                         }
                     }
                 }

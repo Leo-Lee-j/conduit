@@ -7,13 +7,14 @@ mod menu;
 pub(super) fn context_draft(
     task: &crate::workflow::WorkItem,
     project: Option<&DesignProject>,
-) -> String {
-    let mut draft = format!(
-        "{}\n\n{}\n\n{}",
-        label("design.design_prompt"),
-        task.prompt(),
-        label("design.output_prompt")
-    );
+) -> Result<String, String> {
+    if let Some(project) = project {
+        project.ensure_supported()?;
+    }
+    let project_type = project
+        .map(|p| &p.project_type)
+        .unwrap_or(&crate::design::ProjectType::WebPrototype);
+    let mut draft = project_type.handler()?.design_prompt(task);
     if let Some(project) = project
         && let Ok(directory) = project.working_directory(Store::path().parent().unwrap())
     {
@@ -39,7 +40,7 @@ pub(super) fn context_draft(
             ));
         }
     }
-    draft
+    Ok(draft)
 }
 
 impl ConduitApp {
@@ -122,7 +123,14 @@ impl ConduitApp {
         else {
             return;
         };
-        let draft = context_draft(&self.store.workflow.tasks[task], Some(project));
+        let draft = match context_draft(&self.store.workflow.tasks[task], Some(project)) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.design_ui.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         if draft.len() > crate::workflow::MAX_CONTEXT_BYTES {
             self.design_ui.error = Some(label("workflow.context_limit").into());
             cx.notify();

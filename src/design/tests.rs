@@ -25,6 +25,7 @@ fn artboard_manifest_loads_relative_html_and_refuses_invalid_batches() {
     }
 }
 
+mod project_types;
 mod working_copy;
 
 use super::*;
