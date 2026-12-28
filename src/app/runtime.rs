@@ -5,6 +5,50 @@ use super::*;
 pub(super) mod saves;
 pub(super) use saves::{PendingQueueSave, PendingTurn};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GeminiRetry {
+    WorkspaceWrite,
+    NewSession,
+}
+
+impl GeminiRetry {
+    pub(super) fn for_error(session: &SessionRecord, index: usize) -> Option<Self> {
+        let item = session.messages.get(index)?;
+        if session.provider != Provider::Gemini || item.kind != ItemKind::Error {
+            return None;
+        }
+        let error = conduit::i18n::retained(if item.detail.is_empty() {
+            &item.text
+        } else {
+            &item.detail
+        });
+        if error == conduit::i18n::text_static("gemini.untrusted_folder") {
+            return Some(Self::WorkspaceWrite);
+        }
+        // Older versions saved an ID before the first prompt. The generic error
+        // alone cannot prove history is absent, so offer an explicit alternative.
+        if session.native_id.is_some()
+            && index == 1
+            && session.messages.len() == 2
+            && session.messages[0].kind == ItemKind::User
+            && session.messages[0].key == "turn-0-user"
+            && ["gemini.request_failed", "gemini.resume_failed"]
+                .into_iter()
+                .any(|key| error == conduit::i18n::text_static(key))
+        {
+            return Some(Self::NewSession);
+        }
+        None
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        conduit::i18n::text_static(match self {
+            Self::WorkspaceWrite => "gemini.retry_workspace",
+            Self::NewSession => "gemini.retry_new",
+        })
+    }
+}
+
 /// Only the latest failed exchange can reuse its original prompt.
 pub(super) fn error_retry_prompt(session: &SessionRecord, index: usize) -> Option<&str> {
     if session.messages.get(index)?.kind != ItemKind::Error
@@ -708,6 +752,7 @@ impl ConduitApp {
                 remote: None,
                 release,
                 before,
+                gemini_retry: None,
                 composer: None,
                 child_composer: None,
                 queued: None,
@@ -742,6 +787,16 @@ impl ConduitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.retry_error_with(index, None, window, cx);
+    }
+
+    pub(super) fn retry_error_with(
+        &mut self,
+        index: usize,
+        recovery: Option<GeminiRetry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.composer_read_only() || self.closing || !self.writable {
             return;
         }
@@ -757,8 +812,25 @@ impl ConduitApp {
         let Some(prompt) = error_retry_prompt(session, index).map(str::to_owned) else {
             return;
         };
+        if let Some(action) = recovery
+            && (GeminiRetry::for_error(session, index) != Some(action)
+                || self.store.design.conversation_owner(id).is_some()
+                || id >= crate::app::REMOTE_MIRROR_BASE
+                || (action == GeminiRetry::WorkspaceWrite
+                    && session.permission != PermissionLevel::FullAccess))
+        {
+            return;
+        }
         let before = session.clone();
-        let removed = clear_retry_errors(self.session_mut(id).unwrap());
+        let session = self.session_mut(id).unwrap();
+        match recovery {
+            Some(GeminiRetry::WorkspaceWrite) => {
+                session.permission = PermissionLevel::WorkspaceWrite
+            }
+            Some(GeminiRetry::NewSession) => session.native_id = None,
+            None => {}
+        }
+        let removed = clear_retry_errors(session);
         if self.send_text(prompt, false, window, cx) {
             if let Some(pending) = self
                 .session_control
@@ -767,14 +839,13 @@ impl ConduitApp {
                 .and_then(|run| run.pending_save.as_mut())
             {
                 pending.before = Some(before);
+                pending.gemini_retry = recovery;
             }
             for (_, item) in removed {
                 self.expanded_errors.remove(&(id, item.key.clone()));
             }
         } else if let Some(session) = self.session_mut(id) {
-            for (index, item) in removed {
-                session.messages.insert(index, item);
-            }
+            *session = before;
             cx.notify();
         }
     }

@@ -50,6 +50,12 @@ fn compact_is_unavailable_and_discovery_never_sends_a_prompt() {
     adapter.accept(init());
     let mut step = adapter.accept(session(false));
     for _ in 0..8 {
+        assert!(
+            !step
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::NativeId(_)))
+        );
         if step.done {
             break;
         }
@@ -93,8 +99,19 @@ fn ready(req: AdapterRequest) -> (GeminiAdapter, Vec<Value>) {
         let message = step.writes[0].clone();
         writes.push(message.clone());
         if message["method"] == "session/prompt" {
+            assert!(
+                step.events
+                    .iter()
+                    .any(|event| matches!(event, Event::NativeId(id) if id == "original"))
+            );
             break;
         }
+        assert!(
+            !step
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::NativeId(_)))
+        );
         step = adapter.accept(json!({"id":message["id"],"result":{}}));
     }
     (adapter, writes)
@@ -131,6 +148,64 @@ fn new_and_restored_sessions_negotiate_mode_model_and_suppress_replay() {
         assert_eq!(adapter.settings.models().len(), 2);
         assert!(adapter.settings.variants().is_empty());
         assert!(!adapter.startup_pending());
+    }
+}
+
+#[test]
+fn untrusted_folder_does_not_publish_a_session_or_forward_private_details() {
+    let _locale = crate::test_support::chinese();
+    let mut req = request();
+    req.permission = PermissionLevel::FullAccess;
+    let mut adapter = GeminiAdapter::new(req);
+    adapter.accept(init());
+    let setup = adapter.accept(session(false));
+    assert_eq!(setup.writes[0]["params"]["modeId"], "yolo");
+    assert!(
+        !setup
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::NativeId(_)))
+    );
+    let failure = adapter.accept(json!({"id":3,"error":{"code":-32603,"message":"Internal error",
+        "data":{"details":"Cannot enable privileged approval modes in an untrusted folder. private detail"}}}));
+    assert!(failure.done && failure.writes.is_empty() && failure.events.is_empty());
+    assert_eq!(
+        failure.error.unwrap(),
+        conduit::i18n::text("gemini.untrusted_folder")
+    );
+}
+
+#[test]
+fn model_failure_and_startup_cancellation_leave_no_native_id() {
+    for cancel in [false, true] {
+        let mut req = request();
+        req.model = Some("test-model".into());
+        let mut adapter = GeminiAdapter::new(req);
+        adapter.accept(init());
+        for step in [
+            adapter.accept(session(false)),
+            adapter.accept(json!({"id":3,"result":{}})),
+        ] {
+            assert!(
+                !step
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::NativeId(_)))
+            );
+        }
+        if cancel {
+            assert_eq!(
+                adapter.cancel_message().unwrap()["params"]["sessionId"],
+                "original"
+            );
+        }
+        let step =
+            adapter.accept(json!({"id":4,"error":{"code":-32603,"message":"private detail"}}));
+        assert!(step.done && step.writes.is_empty() && step.events.is_empty());
+        assert_eq!(
+            step.error,
+            (!cancel).then(|| conduit::i18n::text("gemini.request_failed"))
+        );
     }
 }
 

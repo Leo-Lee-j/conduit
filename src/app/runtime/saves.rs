@@ -24,6 +24,7 @@ pub(in crate::app) struct PendingTurn {
     pub(in crate::app) remote: Option<super::super::remote::RemoteSend>,
     pub(super) release: std::sync::mpsc::Sender<()>,
     pub(super) before: Option<SessionRecord>,
+    pub(super) gemini_retry: Option<GeminiRetry>,
     pub(in crate::app) composer: Option<SentComposer>,
     pub(in crate::app) child_composer: Option<super::super::subagents::navigation::SentChild>,
     pub(in crate::app) queued: Option<queue::QueuedMessage>,
@@ -437,6 +438,24 @@ impl ConduitApp {
                     };
                     if let Some(run) = self.session_control.runs.remove(&id) {
                         self.defer_background_git(&run.worktree);
+                    }
+                    // Only undo the setting changed by this retry. Preserve later
+                    // user edits and all unrelated session settings.
+                    if let Some(action) = pending.gemini_retry
+                        && let Some(before) = &pending.before
+                        && let Some(session) = self.session_mut(id)
+                    {
+                        match action {
+                            GeminiRetry::WorkspaceWrite
+                                if session.permission == PermissionLevel::WorkspaceWrite =>
+                            {
+                                session.permission = before.permission;
+                            }
+                            GeminiRetry::NewSession if session.native_id.is_none() => {
+                                session.native_id = before.native_id.clone();
+                            }
+                            _ => {}
+                        }
                     }
                     self.restore_unsent_turn(id, pending.before);
                     #[cfg(feature = "remote")]

@@ -2223,6 +2223,7 @@ impl ConduitApp {
                 .child(item.text.clone())
                 .into_any_element(),
             ItemKind::Error | ItemKind::Notice => {
+                use super::runtime::GeminiRetry;
                 let raw_error = if item.detail.trim().is_empty() {
                     item.text.clone()
                 } else {
@@ -2235,6 +2236,7 @@ impl ConduitApp {
                     .get(&session_id)
                     .is_some_and(|run| item.key.starts_with(&format!("{}-", run.prefix)));
                 let recovered = crate::failure::recovered(&session.messages, index);
+                let gemini = GeminiRetry::for_error(session, index);
                 let retry_activity = (active && !recovered)
                     .then(|| crate::failure::retry_activity(&raw_error))
                     .flatten();
@@ -2244,6 +2246,11 @@ impl ConduitApp {
                     conduit::i18n::text_static("chat.the_engine_encountered_a_problem_then_resumed")
                 } else if active {
                     conduit::i18n::text_static("chat.the_engine_encountered_a_problem_the_task")
+                } else if let Some(action) = gemini {
+                    conduit::i18n::text_static(match action {
+                        GeminiRetry::WorkspaceWrite => "gemini.untrusted_title",
+                        GeminiRetry::NewSession => "gemini.first_failure_title",
+                    })
                 } else {
                     failure_title(&raw_error)
                 }
@@ -2254,10 +2261,19 @@ impl ConduitApp {
                     conduit::i18n::text_static("failure.recovered_guidance")
                 } else if active {
                     conduit::i18n::text_static("chat.wait_for_the_current_task_to_finish")
+                } else if let Some(action) = gemini {
+                    conduit::i18n::text_static(match action {
+                        GeminiRetry::WorkspaceWrite => "gemini.trust_guidance",
+                        GeminiRetry::NewSession => "gemini.first_failure_guidance",
+                    })
                 } else {
                     failure_guidance(&raw_error)
                 };
-                let summary = failure_summary(&raw_error);
+                let summary = if gemini.is_some() {
+                    conduit::i18n::retained(&raw_error).to_owned()
+                } else {
+                    failure_summary(&raw_error)
+                };
                 let error_key = (session_id, item.key.clone());
                 let expanded = self.expanded_errors.contains(&error_key);
                 let copy_text = raw_error.clone();
@@ -2268,6 +2284,14 @@ impl ConduitApp {
                     && !self.closing
                     && !self.session_busy(session_id)
                     && super::runtime::error_retry_prompt(session, index).is_some();
+                let recovery = gemini.filter(|action| {
+                    can_retry
+                        && !recovered
+                        && session_id < crate::app::REMOTE_MIRROR_BASE
+                        && self.store.design.conversation_owner(session_id).is_none()
+                        && (*action != GeminiRetry::WorkspaceWrite
+                            || session.permission == PermissionLevel::FullAccess)
+                });
                 let mut actions = h_flex().flex_shrink_0().items_center().gap(px(4.));
                 actions = actions.child(
                     message_action_button(
@@ -2379,6 +2403,36 @@ impl ConduitApp {
                             .text_color(rgb(palette().faint))
                             .child(guidance),
                     )
+                    .when_some(recovery, |card, action| {
+                        let binding = composer_binding.clone();
+                        card.child(
+                            h_flex().child(
+                                Button::new(SharedString::from(format!(
+                                    "gemini-retry-{session_id}-{index}"
+                                )))
+                                .debug_selector(|| format!("gemini-retry-{index}"))
+                                .small()
+                                .cursor_pointer()
+                                .label(action.label())
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        if let Some(binding) = &binding {
+                                            this.with_composer(binding.clone(), cx, |this, cx| {
+                                                if this.composer_session() == Some(session_id) {
+                                                    this.retry_error_with(
+                                                        index,
+                                                        Some(action),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    },
+                                )),
+                            ),
+                        )
+                    })
                     .child(
                         h_flex().child(
                             Button::new(SharedString::from(format!(

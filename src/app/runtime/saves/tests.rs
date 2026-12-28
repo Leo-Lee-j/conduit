@@ -934,6 +934,82 @@ fn cancel_or_close_while_saving_rolls_back_and_ignores_late_success(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn gemini_error_actions_retry_once_in_place_and_roll_back_on_save_failure(cx: &mut TestAppContext) {
+    use crate::app::runtime::GeminiRetry;
+    use crate::domain::PermissionLevel;
+    use gpui_kit::{Modifiers, MouseButton};
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = fixture(cx, "gemini-retry");
+    for (error, action, native_id, expected_permission) in [
+        (
+            "gemini.untrusted_folder",
+            GeminiRetry::WorkspaceWrite,
+            None,
+            PermissionLevel::WorkspaceWrite,
+        ),
+        (
+            "gemini.request_failed",
+            GeminiRetry::NewSession,
+            Some("reserved"),
+            PermissionLevel::FullAccess,
+        ),
+    ] {
+        let (release, snapshot) = cx.update(|_, cx| {
+            app.update(cx, |this, cx| {
+                this.startup = None;
+                this.store
+                    .cli
+                    .set(Provider::Gemini, Some(root.join("offline.cmd")));
+                let session = this.session_mut(1).unwrap();
+                session.provider = Provider::Gemini;
+                session.permission = PermissionLevel::FullAccess;
+                session.native_id = native_id.map(str::to_owned);
+                session.messages = serde_json::from_value(serde_json::json!([
+                    {"key":"turn-0-user", "kind":"User", "text":"original prompt"},
+                    {"key":"turn-0-error-1", "kind":"Error", "text":conduit::i18n::text(error)}
+                ]))
+                .unwrap();
+                assert_eq!(GeminiRetry::for_error(session, 1), Some(action));
+                let save = hold_save(this);
+                cx.notify();
+                save
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let point = cx.debug_bounds("gemini-retry-1").unwrap().center();
+        cx.simulate_mouse_move(point, None, Modifiers::default());
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let saved = snapshot.recv_timeout(Duration::from_secs(3)).unwrap();
+        let saved = &saved.workspaces[0].sessions[0];
+        assert_eq!(saved.id, 1);
+        assert_eq!(saved.permission, expected_permission);
+        assert!(saved.native_id.is_none());
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                assert_eq!(
+                    this.session_control.runs[&1].launch_permission,
+                    expected_permission
+                );
+                let session = this.session(1).unwrap();
+                assert_eq!(session.messages.len(), 1);
+                assert_eq!(session.messages[0].text, "original prompt");
+                release.send(Err("injected disk failure".into())).unwrap();
+                finish_save(this, window, cx);
+                let restored = this.session(1).unwrap();
+                assert_eq!(restored.permission, PermissionLevel::FullAccess);
+                assert_eq!(restored.native_id.as_deref(), native_id);
+                assert_eq!(restored.messages.len(), 2);
+            })
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn retry_and_regenerate_restore_original_output_when_save_fails(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, _) = fixture(cx, "retry-save");

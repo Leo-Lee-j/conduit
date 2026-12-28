@@ -11,6 +11,14 @@ Conduit 通过独立的 `GeminiAdapter` 启动 `gemini --acp`，使用 ACP 1 的
 
 安装版本、更新检查和已识别 npm 安装的原位更新使用现有 CLI 设置页。认证、模型可用性、代理、配额及服务访问条件由 Gemini CLI 和所选服务决定。
 
+### 第一次发送失败时
+
+Gemini 可能在检查权限前就分配会话 ID。Conduit 在权限和模型设置成功、准备发送消息时才记录这个 ID。若设置失败，可直接在原对话重试。
+
+如果 Gemini 尚未信任当前目录，完全权限会被拒绝，消息还没有发给模型。点击「改用工作区内修改并重试」可降低本会话权限并重发原消息，之后逐次审批工具请求。若要保留完全权限，请先在该目录运行 `gemini`，确认目录可信后再回到 Conduit 点击「重试」。Conduit 不会自动信任目录。
+
+旧版可能保留了尚无历史的 ID。如果对话里只有第一条消息和请求或恢复错误，可以点击「新建原生会话并重试」。这会保留当前 Conduit 对话，仅向新的 Gemini 会话发送原消息。普通「重试」仍尝试恢复原 ID。
+
 ## 从 cc-switch 导入服务
 
 在「设置 → 模型与服务」同步 cc-switch 后，Gemini CLI 的服务选择器会列出 Gemini API Key 服务。导入 env.GEMINI_API_KEY、env.GOOGLE_GEMINI_BASE_URL 和默认模型（env.GEMINI_MODEL，其次为 config.model.name）。未指定地址时使用 Google 官方 Gemini API 地址。第三方服务必须兼容 Gemini 原生协议；OpenAI 兼容接口不能直接使用。
