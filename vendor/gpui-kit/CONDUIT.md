@@ -12,6 +12,10 @@ checkout without changing Cargo's cache or running a preparation script.
 
 ## Local changes
 
+- `crates/component/src/diff/mod.rs` adds an opt-in `compact_unified` layout
+  for wrapped chat previews with a single gutter, leading change bars and
+  wheel containment only when the preview overflows.
+
 - `crates/component/src/setting/group.rs` and `setting/item.rs`: optional per-item
   surfaces and leading icons let Conduit use compact individual settings cards.
   `SettingGroup::item_dividers(color)` separates styled items with a hairline

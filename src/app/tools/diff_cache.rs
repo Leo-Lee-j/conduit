@@ -11,20 +11,38 @@ struct CachedDiff {
     used: u64,
 }
 
+// A manual choice follows the first message when a run grows or analysis finishes.
+pub(in crate::app) struct Disclosure {
+    pub expanded: bool,
+    pub icon: glyph_swap::GlyphSwap<bool>,
+}
+
 #[derive(Default)]
 pub(in crate::app) struct DiffCache {
-    entries: HashMap<(u64, String), CachedDiff>,
+    entries: HashMap<(u64, String, usize), CachedDiff>,
+    pub disclosures: HashMap<(u64, String), Disclosure>,
     clock: u64,
 }
 
 impl DiffCache {
     pub fn forget_session(&mut self, session: u64) {
-        self.entries.retain(|(owner, _), _| *owner != session);
+        self.entries.retain(|(owner, _, _), _| *owner != session);
+        self.disclosures.retain(|(owner, _), _| *owner != session);
+    }
+
+    pub fn toggle(&mut self, key: (u64, String), expanded: bool) {
+        self.disclosures
+            .entry(key)
+            .or_insert_with(|| Disclosure {
+                expanded,
+                icon: glyph_swap::GlyphSwap::seeded(expanded),
+            })
+            .expanded = !expanded;
     }
 
     pub fn state(
         &mut self,
-        key: &(u64, String),
+        key: &(u64, String, usize),
         patch: &str,
         cx: &mut Context<ConduitApp>,
     ) -> Option<Entity<DiffState>> {

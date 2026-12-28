@@ -567,6 +567,10 @@ impl DiffState {
     pub(crate) fn list(&self) -> &ListState {
         &self.list
     }
+    #[cfg(feature = "test-support")]
+    pub fn first_visible_row(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
+    }
     pub(crate) fn horizontal_scroll(&self) -> &ScrollHandle {
         &self.horizontal_scroll
     }

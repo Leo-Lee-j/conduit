@@ -1480,7 +1480,7 @@ impl ConduitApp {
         let item = &item.clone();
         let remote = session_id >= REMOTE_MIRROR_BASE;
         let provider = session.provider;
-        let edit_group = group.filter(|group| group.edits && group.count > 1);
+        let edit_group = group.filter(|group| group.edits);
         let group = group.filter(|group| !group.edits);
         let tool_group = group.map(|group| (group.start, group.end));
         let tool_group_expanded = group.is_some_and(|group| group.expanded);
@@ -1966,7 +1966,6 @@ impl ConduitApp {
                     session_id,
                     group,
                     &edits,
-                    &self.expanded_tools,
                     &typography,
                     (&mut self.tool_diffs, &mut self.tool_analysis),
                     cx,
