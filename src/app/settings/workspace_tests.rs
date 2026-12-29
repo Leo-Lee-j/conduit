@@ -1463,7 +1463,7 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     let (app, cx) = fixture(cx);
     let first: ModelProvider = serde_json::from_value(serde_json::json!({
         "id":"inline-local", "name":"Local service", "engine":"Codex",
-        "base_url":"https://example.invalid/v1", "api_key_env":"",
+        "base_url":format!("https://example.invalid/{}/v1", "research-".repeat(18)), "api_key_env":"",
         "models":["model-a", "model-b"]
     }))
     .unwrap();
@@ -1498,7 +1498,9 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     assert!(cx.debug_bounds("service-list").is_some());
     assert!(cx.debug_bounds("service-details").is_none());
     assert!(cx.debug_bounds("service-detail-back").is_none());
-    assert!(cx.debug_bounds("service-default-summary").is_none());
+    assert!(cx.debug_bounds("service-default-summary").is_some());
+    assert!(cx.debug_bounds("services-default-model").is_some());
+    assert!(cx.debug_bounds("settings-media-service-0").is_some());
     let before = cx.update(|_, cx| {
         app.read_with(cx, |app, _| {
             serde_json::to_value(&app.store.session_defaults).unwrap()
@@ -1534,6 +1536,7 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     };
     click(cx, "service-row-1");
     assert!(cx.debug_bounds("service-list").is_none());
+    assert!(cx.debug_bounds("settings-media-service-0").is_none());
     assert!(cx.debug_bounds("service-details").is_some());
     assert!(cx.debug_bounds("service-detail-back").is_some());
     assert!(cx.debug_bounds("service-models-section").is_some());
@@ -1566,6 +1569,14 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     click(cx, "service-detail-back");
     assert!(cx.debug_bounds("service-list").is_some());
     assert!(cx.debug_bounds("service-details").is_none());
+    cx.simulate_resize(size(px(720.), px(850.)));
+    draw(cx);
+    let compact_row = cx.debug_bounds("service-row-0").unwrap();
+    let metadata = cx.debug_bounds("service-row-0-metadata").unwrap();
+    assert!(compact_row.contains(&metadata.origin));
+    assert!(compact_row.contains(&metadata.bottom_right()));
+    cx.simulate_resize(size(px(1500.), px(850.)));
+    draw(cx);
     click(cx, "service-row-0");
     assert!(cx.debug_bounds("service-edit-local").is_some());
     assert!(cx.debug_bounds("service-delete-local").is_some());
@@ -1613,6 +1624,51 @@ fn settings_services_inline_selection_resizes_without_changing_defaults(cx: &mut
     });
     assert!(cx.debug_bounds("service-list").is_some());
     assert!(cx.debug_bounds("service-details").is_none());
+}
+
+#[gpui_kit::test]
+fn settings_service_can_follow_default_model_without_switching_routes(cx: &mut TestAppContext) {
+    use crate::{domain::Provider, providers::ModelChannel, store::SessionDefaults};
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.simulate_resize(size(px(1500.), px(850.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.writable = true;
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.store.providers.push(ai_service("follow-service-model"));
+            let channel = ModelChannel::Provider("follow-service-model".into());
+            app.store.session_defaults.insert(
+                Provider::Codex,
+                SessionDefaults {
+                    channel: channel.clone(),
+                    model: Some("exact-model".into()),
+                },
+            );
+            app.open_service_details(
+                Provider::Codex,
+                channel,
+                super::services::DetailTab::Overview,
+                window,
+                cx,
+            );
+        });
+    });
+    draw(cx);
+    let control = cx.debug_bounds("service-detail-default").unwrap().center();
+    cx.simulate_mouse_down(control, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(control, MouseButton::Left, Modifiers::default());
+    settle_ai_save(&app, cx);
+    draw(cx);
+    assert!(cx.debug_bounds("service-detail-default").is_none());
+    app.read_with(cx, |app, _| {
+        let current = &app.store.session_defaults[&Provider::Codex];
+        assert_eq!(
+            current.channel,
+            ModelChannel::Provider("follow-service-model".into())
+        );
+        assert!(current.model.is_none());
+    });
 }
 
 fn ai_service(id: &str) -> crate::providers::ModelProvider {

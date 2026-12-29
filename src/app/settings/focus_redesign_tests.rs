@@ -8,8 +8,8 @@ use crate::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, Focusable as _, Modifiers, MouseButton, Role,
-    TestAppContext, VisualTestContext,
+    AppContext as _, ElementId, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, Role, TestAppContext, VisualTestContext,
     base::test_support::{ElementSnapshot, snapshots},
     component::WindowExt as _,
     px, size,
@@ -173,6 +173,33 @@ fn tab_to(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     }
     let focused = cx.update(|window, cx| format!("{:?}", window.focused(cx)));
     panic!("Tab could not reach {id:?} after reflow/dismissal; current focus: {focused}");
+}
+
+#[gpui_kit::test]
+fn service_rows_stay_keyboard_operable_after_reflow(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (_, cx) = fixture(cx);
+    let row = ElementId::from(gpui_kit::SharedString::from(format!(
+        "service-row-{SERVICE_ID}"
+    )));
+    tab_to(cx, row.clone());
+    resize(cx, true);
+    assert_eq!(control(cx, row.clone()).focused(), Some(true));
+    // Native buttons activate on key release. simulate_keystrokes only sends key down.
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    draw(cx);
+    assert!(cx.debug_bounds("service-details").is_some());
+    assert!(cx.debug_bounds("service-list").is_none());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("service-list").is_some());
+    tab_to(cx, row);
 }
 
 fn assert_shared_dialog(cx: &mut VisualTestContext) {

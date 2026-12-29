@@ -206,7 +206,9 @@ impl ConduitApp {
                 .set_offset(point(px(0.), px(0.)));
             self.connection_settings.service_selection = None;
             self.connection_settings.service_detail_open = false;
-            self.connection_settings.service_tab = super::services::DetailTab::Models;
+            self.connection_settings
+                .service_scroll
+                .set_offset(point(px(0.), px(0.)));
             self.connection_settings.models_expanded = false;
             self.connection_settings.advanced = false;
             self.connection_settings.sources_expanded = false;

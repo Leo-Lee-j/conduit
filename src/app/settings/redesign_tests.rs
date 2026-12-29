@@ -428,7 +428,7 @@ fn settings_connection_tasks_keep_defaults_together_and_preferences_global(
             "service management is its own page"
         );
     });
-    assert!(cx.debug_bounds("service-default-summary").is_none());
+    assert!(cx.debug_bounds("service-default-summary").is_some());
     assert!(cx.debug_bounds("service-workbench").is_some());
     click(cx, "settings-nav-3");
     app.read_with(cx, |app, _| {

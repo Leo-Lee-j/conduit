@@ -48,7 +48,7 @@ impl ConduitApp {
         .detach();
     }
 
-    fn media_writable(&self) -> bool {
+    pub(in crate::app) fn media_writable(&self) -> bool {
         self.writable
             && !self.closing
             && !self.design_ui.media.saving

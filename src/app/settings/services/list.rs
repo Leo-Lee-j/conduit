@@ -1,87 +1,142 @@
 use super::*;
 
 pub(super) fn service_badge(label: &'static str) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py_0p5()
-        .rounded_md()
-        .text_size(ui_text_size(12.))
-        .font_medium()
-        .text_color(rgb(palette().activity_running))
-        .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x16))
-        .child(label)
+    management_badge(label, true)
 }
 
 impl ConduitApp {
-    pub(super) fn selected_service_channel(&self, engine: Provider) -> ModelChannel {
-        let valid = |channel: &ModelChannel| match channel {
-            ModelChannel::Cli => true,
-            ModelChannel::Ccs(_) => false,
+    pub(in crate::app::settings) fn selected_service_channel(
+        &self,
+        engine: Provider,
+    ) -> Option<&ModelChannel> {
+        let (selected_engine, channel) = self.connection_settings.service_selection.as_ref()?;
+        if !engine.descriptor().capabilities.model_services
+            || !self.connection_settings.service_detail_open
+            || *selected_engine != engine
+        {
+            return None;
+        }
+        match channel {
+            ModelChannel::Cli => Some(channel),
             ModelChannel::Provider(id) => self
                 .store
                 .providers
                 .iter()
-                .any(|p| p.engine == engine && p.id == *id),
-        };
-        if let Some((selected_engine, channel)) = &self.connection_settings.service_selection
-            && *selected_engine == engine
-            && valid(channel)
-        {
-            return channel.clone();
+                .any(|p| p.engine == engine && p.id == *id)
+                .then_some(channel),
+            ModelChannel::Ccs(_) => None,
         }
-        let defaults = self.default_selection(engine);
-        if matches!(defaults.channel, ModelChannel::Provider(_)) && valid(&defaults.channel) {
-            return defaults.channel;
-        }
-        self.store
-            .providers
-            .iter()
-            .find(|p| p.engine == engine)
-            .map(|p| ModelChannel::Provider(p.id.clone()))
-            .unwrap_or(ModelChannel::Cli)
     }
 
     pub(super) fn service_list(
         &self,
         engine: Provider,
-        selected: &ModelChannel,
+        width: f32,
         view: Entity<Self>,
     ) -> AnyElement {
-        let defaults = self.default_selection(engine);
-        let providers: Vec<_> = self
-            .store
-            .providers
-            .iter()
-            .filter(|p| p.engine == engine)
-            .enumerate()
-            .collect();
+        let defaults = self.displayed_service_defaults(engine);
+        let compact = width < 680. * (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE);
         let mut rows = vec![];
         let row = |id: SharedString,
                    selector: String,
                    title: String,
-                   description: Option<String>,
-                   current: bool,
+                   endpoint: Option<String>,
+                   source: &'static str,
+                   model_count: usize,
                    channel: ModelChannel| {
             let open = view.clone();
-            settings_list_row()
-                .id(id)
-                .debug_selector(move || selector.clone())
-                .cursor_pointer()
-                .hover(|row| row.bg(rgb(palette().surface_hover)))
-                .when(selected == &channel, |row| {
-                    row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
+            let current = defaults.channel == channel;
+            let sessions = self.service_session_count(engine, &channel);
+            let counts = conduit::i18n::format(
+                "settings.services.list_counts",
+                &[
+                    ("models", model_count.to_string()),
+                    ("sessions", sessions.to_string()),
+                ],
+            );
+            let details = [
+                title.as_str(),
+                source,
+                counts.as_str(),
+                if current {
+                    service_text("settings.services.current_default")
+                } else {
+                    ""
+                },
+            ]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let title = div()
+                .min_w_0()
+                .truncate()
+                .text_size(ui_text_size(14.))
+                .font_semibold()
+                .child(title);
+            let endpoint = endpoint.map(|endpoint| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(palette().muted))
+                    .child(endpoint)
+            });
+            let metadata = h_flex()
+                .debug_selector({
+                    let selector = selector.clone();
+                    move || format!("{selector}-metadata")
                 })
-                .child(settings_row_text(title, description.map(Into::into)))
+                .min_w_0()
+                .flex_wrap()
+                .gap_2()
+                .text_color(rgb(palette().muted))
+                .child(div().child(source))
+                .child(div().child(counts))
                 .when(current, |row| {
                     row.child(service_badge(service_text(
                         "settings.services.current_default",
                     )))
-                })
+                });
+            let (inline, trailing) = if compact {
+                (Some(metadata), None)
+            } else {
+                (None, Some(metadata))
+            };
+            let content = h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .text_size(ui_text_size(12.))
                 .child(
-                    Icon::new(FullIconName::ChevronRight)
-                        .small()
-                        .text_color(rgb(palette().muted)),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(title)
+                        .children(endpoint)
+                        .children(inline),
+                )
+                .children(trailing);
+            // Keep the same button across layouts so focus survives a resize.
+            Button::new(id)
+                .debug_selector(move || selector.clone())
+                .accessibility_label(details)
+                .ghost()
+                .small()
+                .w_full()
+                .h_auto()
+                .min_h(ui_text_size(56.))
+                .px_4()
+                .py_3()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .child(
+                    content.child(
+                        Icon::new(FullIconName::ChevronRight)
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(rgb(palette().muted)),
+                    ),
                 )
                 .on_click(move |_, window, cx| {
                     open.update(cx, |app, cx| {
@@ -92,55 +147,46 @@ impl ConduitApp {
                             window,
                             cx,
                         );
+                        app.settings_ui.focus.focus(window, cx);
                     })
                 })
                 .into_any_element()
         };
-        for (index, provider) in &providers {
-            let channel = ModelChannel::Provider(provider.id.clone());
+        for (index, provider) in self
+            .store
+            .providers
+            .iter()
+            .filter(|p| p.engine == engine)
+            .enumerate()
+        {
             rows.push(row(
                 SharedString::from(format!("service-row-{}", provider.id)),
                 format!("service-row-{index}"),
                 provider.name.clone(),
                 Some(provider.base_url.clone()).filter(|url| !url.is_empty()),
-                defaults.channel == channel,
-                channel,
+                if provider.source.is_local() {
+                    service_text("settings.services.local")
+                } else {
+                    "cc-switch"
+                },
+                provider.catalog().len(),
+                ModelChannel::Provider(provider.id.clone()),
             ));
+        }
+        if rows.is_empty() {
+            rows.push(settings_list_note(service_text(
+                "settings.services.empty_custom",
+            )));
         }
         rows.push(row(
             "service-native-row".into(),
             "service-native-row".into(),
             service_text("settings.defaults.native_cli_configuration").into(),
             None,
-            defaults.channel == ModelChannel::Cli,
+            service_text("settings.services.native_source"),
+            self.managed_native_models(engine, true).len(),
             ModelChannel::Cli,
         ));
-        if providers.is_empty() {
-            let add = view.clone();
-            rows.insert(
-                0,
-                settings_list_row()
-                    .child(settings_row_text(
-                        service_text("settings.models.no_model_services_yet_add_endpoints_and"),
-                        None,
-                    ))
-                    .child(
-                        Button::new("service-empty-add")
-                            .debug_selector(|| "service-empty-add".into())
-                            .settings_control()
-                            .outline()
-                            .icon(FullIconName::Plus)
-                            .label(service_text("settings.connections.add_service"))
-                            .disabled(
-                                !self.writable || self.closing || self.connection_settings.saving,
-                            )
-                            .on_click(move |_, window, cx| {
-                                add.update(cx, |app, cx| app.open_provider_editor(None, window, cx))
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
         settings_list(rows)
             .id("service-list")
             .test_support()

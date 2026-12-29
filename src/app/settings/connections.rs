@@ -17,7 +17,6 @@ pub(in crate::app) struct ConnectionsUi {
     pub(super) service_detail_open: bool,
     pub(super) service_scroll: ScrollHandle,
     pub(super) service_detail_scroll: ScrollHandle,
-    pub(super) service_tab: super::services::DetailTab,
     pub(super) cli_updates: HashMap<Provider, super::cli_settings::CliUpdateAction>,
 }
 
@@ -38,7 +37,6 @@ impl ConnectionsUi {
             service_detail_open: false,
             service_scroll: ScrollHandle::new(),
             service_detail_scroll: ScrollHandle::new(),
-            service_tab: super::services::DetailTab::Models,
             cli_updates: HashMap::new(),
         }
     }
@@ -55,6 +53,7 @@ impl ConduitApp {
         let disabled = !self.writable || self.closing || self.connection_settings.saving;
         let scale = self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE;
         let narrow = available_width < 540. * scale;
+        let in_detail = services && self.selected_service_channel(engine).is_some();
         let mut actions = h_flex().gap_2().flex_wrap();
         if services {
             let refresh = view.clone();
@@ -63,8 +62,13 @@ impl ConduitApp {
                     .settings_control()
                     .outline()
                     .icon(FullIconName::RefreshCw)
+                    .loading(self.connection_settings.syncing)
                     .accessibility_label(conduit::i18n::text_static(
-                        "settings.connections.reload_configuration",
+                        if self.connection_settings.syncing {
+                            "settings.connections.reading"
+                        } else {
+                            "settings.connections.reload_configuration"
+                        },
                     ))
                     .tooltip(if self.connection_settings.syncing {
                         conduit::i18n::text_static("settings.connections.reading")
@@ -87,7 +91,7 @@ impl ConduitApp {
                         refresh.update(cx, |app, cx| app.reload_all_models_async(true, window, cx))
                     }),
             );
-            if engine.descriptor().capabilities.model_services {
+            if engine.descriptor().capabilities.model_services && !in_detail {
                 let add = view.clone();
                 actions = actions.child(
                     Button::new("add-custom-provider")

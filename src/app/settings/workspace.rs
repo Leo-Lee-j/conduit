@@ -47,8 +47,9 @@ impl ConduitApp {
                 .overflow_hidden()
                 .close_button(false)
                 .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
-                // Enter activates settings controls; it must not confirm the whole dialog.
-                .on_ok(|_, _, _| false)
+                // Let focused controls handle Enter. The workspace owns Escape
+                // so it can clear search or return from a detail page first.
+                .keyboard(false)
                 .on_close(move |_, window, cx| {
                     let _ = close.update(cx, |app, cx| {
                         if app.settings_ui.presentation_id == presentation_id {
@@ -287,9 +288,7 @@ impl ConduitApp {
                 return;
             }
             if self.settings_ui.page == 8 && self.connection_settings.service_detail_open {
-                self.connection_settings.service_detail_open = false;
-                self.settings_ui.focus.focus(window, cx);
-                cx.notify();
+                self.close_service_details(window, cx);
             } else {
                 self.close_settings(window, cx);
             }

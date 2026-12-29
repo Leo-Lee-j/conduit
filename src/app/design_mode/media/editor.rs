@@ -11,7 +11,7 @@ struct Editor {
 }
 
 impl ConduitApp {
-    pub(super) fn edit_media_route(
+    pub(in crate::app) fn edit_media_route(
         &mut self,
         kind: Kind,
         window: &mut Window,
