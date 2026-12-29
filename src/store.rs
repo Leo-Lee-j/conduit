@@ -132,6 +132,9 @@ pub struct UiSettings {
     /// Fill the available chat area instead of a centered 840px column.
     #[serde(default = "default_full_width_content")]
     pub full_width_content: bool,
+    /// Tint chat composer borders with the workspace color and breathe while running.
+    #[serde(default = "default_composer_workspace_color")]
+    pub composer_workspace_color: bool,
     /// Open new read-only files beside Main. Missing preferences keep full-page navigation.
     #[serde(default)]
     pub files_open_beside: bool,
@@ -251,6 +254,10 @@ fn default_full_width_content() -> bool {
     true
 }
 
+fn default_composer_workspace_color() -> bool {
+    true
+}
+
 fn default_compact_middle_packages() -> bool {
     true
 }
@@ -352,6 +359,7 @@ impl Default for UiSettings {
             auto_collapse_inactive_days: default_auto_collapse_inactive_days(),
             auto_sort_workspaces: true,
             full_width_content: default_full_width_content(),
+            composer_workspace_color: default_composer_workspace_color(),
             files_open_beside: false,
             content_split_ratio: None,
             compact_middle_packages: default_compact_middle_packages(),
@@ -1769,6 +1777,7 @@ mod tests {
         assert!(store.ui.auto_sort_workspaces);
         assert_eq!(store.ui.max_tabs, 8);
         assert!(store.ui.full_width_content);
+        assert!(store.ui.composer_workspace_color);
         assert!(!store.ui.files_open_beside);
         assert_eq!(store.ui.content_split_ratio(), 0.5);
         assert!(store.ui.compact_middle_packages);
@@ -1807,6 +1816,7 @@ mod tests {
         store.ui.auto_sort_workspaces = false;
         store.ui.max_tabs = 12;
         store.ui.full_width_content = false;
+        store.ui.composer_workspace_color = false;
         store.ui.files_open_beside = true;
         store.ui.content_split_ratio = Some(0.65);
         store.ui.compact_middle_packages = false;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::composer::{
-    composer_actions, composer_input_state, composer_shell, composer_textarea,
+    composer_actions, composer_input_state, composer_shell, composer_textarea, workspace_accent,
 };
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -581,6 +581,11 @@ impl ConduitApp {
         let stop_key = key.clone();
         let busy = self.live_child_owner(key).is_some()
             || child.is_some_and(|id| self.session_control.runs.contains_key(&id));
+        let workspace = self
+            .session_control
+            .locate(&self.store.workspaces, key.root)
+            .map(|(workspace, _)| workspace);
+        let workspace_color = self.workspace_composer_color(workspace);
         v_flex()
             .id("child-composer")
             .debug_selector(|| "child-composer".into())
@@ -615,7 +620,7 @@ impl ConduitApp {
                         .update(cx, |input, cx| input.insert("\n", window, cx));
                 }
             }))
-            .child(
+            .child(workspace_accent(
                 composer_shell("child-composer-shell", input_focused)
                     .debug_selector(|| "child-composer-shell".into())
                     .when(!self.store.ui.full_width_content, |shell| {
@@ -745,7 +750,10 @@ impl ConduitApp {
                                     })),
                             ),
                     ),
-            )
+                workspace_color,
+                busy,
+                cx.reduce_motion(),
+            ))
             .into_any_element()
     }
 }

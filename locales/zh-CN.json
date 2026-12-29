@@ -1588,6 +1588,8 @@
   "settings.general.default_session_permission": "默认会话权限",
   "settings.general.workbench_layout": "工作台布局",
   "settings.general.full_width_content": "内容铺满",
+  "settings.general.composer_workspace_color": "输入框跟随工作区颜色",
+  "settings.general.composer_workspace_color_description": "输入框边框使用工作区颜色并向外渐隐，空闲时变浅，运行时呈现呼吸效果。",
   "files.view_options": "文件树视图选项",
   "settings.general.compact_middle_packages": "紧凑显示中间目录",
   "settings.general.compact_middle_packages_description": "将只有单一路径的连续目录合并为文件树中的一行路径",

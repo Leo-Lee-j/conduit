@@ -1588,6 +1588,8 @@
   "settings.general.default_session_permission": "Default session permission",
   "settings.general.workbench_layout": "Workbench layout",
   "settings.general.full_width_content": "Full-width content",
+  "settings.general.composer_workspace_color": "Use workspace color for the input border",
+  "settings.general.composer_workspace_color_description": "Tint the input border with the workspace color and a fading outer glow. Use a softer color when idle and a breathing effect while running.",
   "files.view_options": "File tree view options",
   "settings.general.compact_middle_packages": "Compact Middle Packages",
   "settings.general.compact_middle_packages_description": "Collapse directory chains that contain only another directory into one path row in the file tree",

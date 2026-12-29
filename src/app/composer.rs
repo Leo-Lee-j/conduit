@@ -3,6 +3,8 @@
 use super::*;
 use chat::ChatLayout;
 
+mod accent;
+pub(in crate::app) use accent::workspace_accent;
 mod binding;
 pub(in crate::app) use binding::{ComposerBinding, EditorState};
 
@@ -705,8 +707,10 @@ impl ConduitApp {
         let selected_run = self
             .composer_session()
             .and_then(|id| self.session_control.runs.get(&id));
+        let running = selected_run.is_some();
         let show_stop = selected_run.is_some() && !host_command_ready;
         let stopping = selected_run.is_some_and(|run| run.runtime.is_cancelled());
+        let workspace_color = self.workspace_composer_color(self.composer_workspace());
         let model_picker = self.composer_model_picker(cx.entity(), session_id, !can_edit);
         // One composer for every state: an active session, a workspace without
         // a session (the first send creates one with the last engine), and no
@@ -1013,7 +1017,7 @@ impl ConduitApp {
         if !self.store.ui.full_width_content {
             composer = composer.max_w(px(chat::CHAT_CONTENT_MAX_WIDTH)).mx_auto();
         }
-        let composer: AnyElement = composer.into_any_element();
+        let composer = workspace_accent(composer, workspace_color, running, cx.reduce_motion());
         // Branch status and step/file tags reserve their own status row.
         // The latest-message control floats over the transcript, so showing it
         // never changes the viewport during a wheel gesture.

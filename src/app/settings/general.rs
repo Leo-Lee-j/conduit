@@ -116,6 +116,18 @@ impl ConduitApp {
                 .disabled(disabled),
                 system_notifications,
                 SettingItem::new(
+                    conduit::i18n::text_static("settings.general.composer_workspace_color"),
+                    switch_field(
+                        view.clone(),
+                        |app| app.store.ui.composer_workspace_color,
+                        |app, value| app.store.ui.composer_workspace_color = value,
+                    ),
+                )
+                .description(settings_description(conduit::i18n::text_static(
+                    "settings.general.composer_workspace_color_description",
+                )))
+                .disabled(disabled),
+                SettingItem::new(
                     conduit::i18n::text_static("settings.general.files_open_beside"),
                     files_beside,
                 )
