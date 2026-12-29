@@ -2868,6 +2868,7 @@ impl ConduitApp {
 
     pub(super) fn activate_git_navigation(&mut self, cx: &mut Context<Self>) {
         if self.git_navigation_open() && !self.github_ui.sidebar_active {
+            self.cancel_incoming_fetch();
             if self.git.workspace != self.selected_workspace_path() {
                 self.sync_git_workspace(cx);
                 return;
@@ -2964,6 +2965,7 @@ impl ConduitApp {
     }
 
     pub(super) fn show_branch_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_incoming_fetch();
         if self.branch_manager.is_none() {
             let app = cx.weak_entity();
             let workspace = self.selected_workspace_path();

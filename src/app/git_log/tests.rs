@@ -511,7 +511,7 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
     };
     wait(cx, &app);
     cx.update(|_, cx| {
-        app.update(cx, |app, _| {
+        app.update(cx, |app, cx| {
             assert!(
                 app.git.operation.is_none(),
                 "cooldown must defer automatic fetch"
@@ -521,10 +521,21 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
             for until in app.git.background_resume_at.values_mut() {
                 *until = Instant::now();
             }
-            app.refresh_branches();
+            app.poll_branches(cx);
+            assert!(
+                app.git.operation.is_none(),
+                "open branch controls defer fetch"
+            );
+            assert!(app.git.incoming_fetch.is_none());
+            // Closing the view must resume the due check without another local read.
+            app.leave_branch_navigation();
         });
     });
     wait_for_check(cx, false);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.show_branch_navigation(window, cx));
+    });
+    wait(cx, &app);
     cx.update(|_, cx| {
         let repository = app.read(cx).git.repository.as_ref().unwrap();
         assert!(
@@ -551,10 +562,15 @@ fn incoming_badge_follows_current_branch_and_retains_count_after_remote_failure(
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.git.incoming_fetch.as_mut().unwrap().attempted_at -= Duration::from_secs(300);
+            app.leave_branch_navigation();
             app.refresh_branches();
         });
     });
     wait_for_check(cx, true);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.show_branch_navigation(window, cx));
+    });
+    wait(cx, &app);
     cx.update(|_, cx| {
         let repository = app.read(cx).git.repository.as_ref().unwrap();
         assert!(

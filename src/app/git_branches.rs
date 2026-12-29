@@ -286,6 +286,7 @@ pub(super) fn branch_menu(
     let can_integrate =
         repository.context.current_ref.is_some() && repository.context.head.is_some() && !current;
     if let Some(reason) = write_blocked
+        .filter(|_| state.git.operation.is_none())
         .map(str::to_owned)
         .or_else(|| occupied_elsewhere_reason.clone())
     {

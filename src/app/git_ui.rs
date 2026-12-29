@@ -2825,12 +2825,14 @@ impl ConduitApp {
                 }
                 cx.notify();
             }
-            self.poll_incoming_fetch(cx);
         }
         // Pick up changes made in an external terminal, even with the dock closed.
         if self.git.last_branch_check.elapsed() >= BRANCH_REFRESH_INTERVAL {
             self.refresh_branches();
         }
+        // Remote checks have their own schedule; local refreshes must not be
+        // their trigger, and a deferred check should resume without another read.
+        self.poll_incoming_fetch(cx);
     }
 
     pub(super) fn cancel_incoming_fetch(&self) {
@@ -2842,6 +2844,12 @@ impl ConduitApp {
     }
 
     fn poll_incoming_fetch(&mut self, cx: &mut Context<Self>) {
+        if self.git_navigation_open() || self.branch_navigation_open() {
+            // Foreground Git controls share the operation interlock. Yield the
+            // automatic fetch instead of making interaction wait on the network.
+            self.cancel_incoming_fetch();
+            return;
+        }
         if !self.store.git.auto_fetch_incoming
             || !self.writable
             || self.closing

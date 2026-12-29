@@ -64,6 +64,59 @@ fn complete_git() -> OperationResult {
     }
 }
 
+#[gpui_kit::test]
+fn automatic_fetch_yields_to_commit_and_branch_navigation(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = fixture(cx, "git-navigation-yields");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.store.git.auto_fetch_incoming = true;
+            app.git.workspace = Some(root.clone());
+            app.git.repository = Some(repository());
+            for branches in [false, true] {
+                app.leave_branch_navigation();
+                app.plugins.set_collapsed(true);
+                let done = hold_git(app, root.clone(), true, false);
+                if branches {
+                    app.show_branch_navigation(window, cx);
+                } else {
+                    app.show_git_navigation(cx);
+                }
+                let operation = app.git.operation.as_ref().unwrap();
+                assert!(operation.probe.cancellation_requested());
+                assert!(app.git_write_blocked().is_some(), "wait for worker exit");
+                done.send(Err("cancelled for navigation".into())).unwrap();
+                app.poll_git_actions(window, cx);
+                app.git.branch_probe = None;
+                app.poll_branches(cx);
+                assert!(
+                    app.git.operation.is_none(),
+                    "visible controls keep fetch paused"
+                );
+                assert!(app.git_write_blocked().is_none());
+
+                let done = hold_git(app, root.clone(), false, false);
+                if branches {
+                    app.show_branch_navigation(window, cx);
+                } else {
+                    app.activate_git_navigation(cx);
+                }
+                app.poll_branches(cx);
+                assert!(
+                    !app.git
+                        .operation
+                        .as_ref()
+                        .unwrap()
+                        .probe
+                        .cancellation_requested()
+                );
+                done.send(Ok(complete_git())).unwrap();
+                app.poll_git_actions(window, cx);
+            }
+        });
+    });
+}
+
 fn launcher(root: &Path, marker_name: &str) -> PathBuf {
     let marker = root.join(marker_name);
     if marker.exists() {
