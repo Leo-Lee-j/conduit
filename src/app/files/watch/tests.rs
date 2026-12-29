@@ -45,6 +45,31 @@ fn content_watch_pending_is_bounded_and_rejects_old_generations_and_shutdown() {
 }
 
 #[test]
+fn content_watch_idle_sync_keeps_pending_changes_and_retargets_same_id() {
+    let mut watcher = Watcher::default();
+    watcher.retry_at = Some(Instant::now() + Duration::from_secs(60));
+    let mut key = crate::workspace_files::FileKey {
+        workspace: "root".into(),
+        relative: "a".into(),
+    };
+    watcher.sync_documents([Some((1, &key)), None]);
+    let now = Instant::now();
+    watcher.shared.lock().unwrap().signal(1, [1], now);
+    let shared = watcher.shared.clone();
+    watcher.sync_documents([Some((1, &key)), None]);
+    assert_eq!(shared.lock().unwrap().generation, 1);
+    assert_eq!(watcher.take_changes(now + MAX_DELAY), vec![1]);
+    key.relative = "b".into();
+    watcher.sync_documents([Some((1, &key)), None]);
+    assert_eq!(
+        shared.lock().unwrap().targets,
+        vec![(1, key.workspace.join("b"))]
+    );
+    watcher.sync_documents([None; 2]);
+    assert!(shared.lock().unwrap().targets.is_empty());
+}
+
+#[test]
 fn content_watch_target_changes_clear_pending_and_keep_stable_order() {
     let mut watcher = Watcher::default();
     // Keep this pure: no native thread is started for the manually staged state.

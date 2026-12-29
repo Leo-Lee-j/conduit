@@ -287,6 +287,38 @@ fn selected(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui_kit::test]
+fn idle_plugin_input_tracks_session_removal_and_document_kind(cx: &mut TestAppContext) {
+    let (app, cx) = fixture(cx, store(), plugins(1));
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.active_file = Some(7);
+            app.sync_plugin_context();
+            let version = app.plugins.snapshot.version();
+            assert_eq!(
+                app.plugins.snapshot.input().document.as_deref(),
+                Some("file:7")
+            );
+            assert!(app.plugins.snapshot.input().session.is_some());
+            app.sync_plugin_context();
+            assert_eq!(app.plugins.snapshot.version(), version);
+            app.active_file = None;
+            app.active_diff = Some(7);
+            app.sync_plugin_context();
+            assert_eq!(
+                app.plugins.snapshot.input().document.as_deref(),
+                Some("diff:7")
+            );
+            app.store.workspaces[0].sessions.clear();
+            app.sync_plugin_context();
+            assert!(app.plugins.snapshot.input().session.is_none());
+            app.writable = false;
+            app.sync_plugin_context();
+            assert!(!app.plugins.snapshot.input().writable);
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn context_changes_and_revocation_reject_saved_navigation_requests(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx) = fixture(cx, store(), plugins(1));

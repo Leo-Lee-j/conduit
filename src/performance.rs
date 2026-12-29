@@ -40,7 +40,10 @@ struct Sample {
     private_bytes: Option<usize>,
 }
 
-/// Only numeric, process-local diagnostics. Never retains chat payloads.
+mod webview;
+pub(crate) use webview::{WebMemory, WebProcess};
+
+/// Numeric diagnostics only. Never retains chat payloads.
 pub(crate) struct PerformanceMonitor {
     started: Instant,
     last_sample: Instant,
@@ -50,6 +53,7 @@ pub(crate) struct PerformanceMonitor {
     pending_render: Timings,
     pending_messages: Timings,
     pending_events: usize,
+    pending_host_poll: Timings,
     pending_stream_poll: Timings,
     pending_stream_drain: Timings,
     pending_transcript_load: Timings,
@@ -61,6 +65,8 @@ pub(crate) struct PerformanceMonitor {
     pub render: Timings,
     pub message_render: Timings,
     pub event_count: usize,
+    pub host_poll: Timings,
+    pub web_memory: Option<WebMemory>,
     pub stream_poll: Timings,
     pub stream_drain: Timings,
     pub transcript_load: Timings,
@@ -85,6 +91,7 @@ impl PerformanceMonitor {
             pending_render: Timings::default(),
             pending_messages: Timings::default(),
             pending_events: 0,
+            pending_host_poll: Timings::default(),
             pending_stream_poll: Timings::default(),
             pending_stream_drain: Timings::default(),
             pending_transcript_load: Timings::default(),
@@ -96,6 +103,8 @@ impl PerformanceMonitor {
             render: Timings::default(),
             message_render: Timings::default(),
             event_count: 0,
+            host_poll: Timings::default(),
+            web_memory: None,
             stream_poll: Timings::default(),
             stream_drain: Timings::default(),
             transcript_load: Timings::default(),
@@ -124,6 +133,9 @@ impl PerformanceMonitor {
         self.pending_render = Timings::default();
         self.pending_messages = Timings::default();
         self.pending_events = 0;
+        self.pending_host_poll = Timings::default();
+        self.host_poll = Timings::default();
+        self.web_memory = None;
         self.pending_stream_poll = Timings::default();
         self.pending_stream_drain = Timings::default();
         self.pending_transcript_load = Timings::default();
@@ -163,6 +175,7 @@ impl PerformanceMonitor {
         self.render = std::mem::take(&mut self.pending_render);
         self.message_render = std::mem::take(&mut self.pending_messages);
         self.event_count = std::mem::take(&mut self.pending_events);
+        self.host_poll = std::mem::take(&mut self.pending_host_poll);
         self.stream_poll = std::mem::take(&mut self.pending_stream_poll);
         self.stream_drain = std::mem::take(&mut self.pending_stream_drain);
         self.transcript_load = std::mem::take(&mut self.pending_transcript_load);
@@ -189,6 +202,14 @@ impl PerformanceMonitor {
     }
     pub fn record_render(&mut self, elapsed: Duration) {
         self.pending_render.record(elapsed);
+    }
+    pub fn record_host_poll(&mut self, elapsed: Duration) {
+        self.pending_host_poll.record(elapsed);
+    }
+
+    pub fn polls_per_second(&self) -> Option<f64> {
+        (!self.sample_duration.is_zero())
+            .then(|| self.host_poll.count as f64 / self.sample_duration.as_secs_f64())
     }
     pub fn record_message_render(&mut self, index: usize, elapsed: Duration) {
         self.rendered_indices.insert(index);
@@ -296,6 +317,27 @@ mod tests {
         assert_eq!(cpu_percent(0, Duration::from_secs(1), 4), 0.0);
         assert_eq!(cpu_percent(100_000_000, Duration::from_secs(1), 4), 100.0);
     }
+    #[test]
+    fn host_poll_rates_use_the_actual_interval_and_reset() {
+        let mut monitor = PerformanceMonitor::new();
+        assert_eq!(monitor.polls_per_second(), None);
+        monitor.record_host_poll(Duration::from_millis(2));
+        monitor.record_host_poll(Duration::from_millis(4));
+        monitor.sample();
+        monitor.sample_duration = Duration::from_millis(2500);
+        assert_eq!(monitor.polls_per_second(), Some(0.8));
+        assert_eq!(monitor.host_poll.average(), Some(Duration::from_millis(3)));
+        assert_eq!(monitor.host_poll.maximum, Duration::from_millis(4));
+        monitor.sample();
+        assert_eq!(monitor.host_poll.count, 0);
+        monitor.record_host_poll(Duration::from_secs(1));
+        monitor.web_memory = Some(WebMemory::default());
+        monitor.reset();
+        assert!(monitor.web_memory.is_none());
+        monitor.sample();
+        assert_eq!(monitor.host_poll.count, 0);
+    }
+
     #[test]
     fn samples_real_private_memory_and_resets_interval_counters() {
         let _locale = crate::test_support::chinese();

@@ -102,6 +102,7 @@ mod opencode_models;
 mod outline;
 mod performance_view;
 mod plugin_ui;
+mod polling;
 mod project_files;
 mod queue;
 #[cfg(feature = "remote")]
@@ -305,6 +306,7 @@ pub struct ConduitApp {
     _subscriptions: Vec<Subscription>,
     dirty: bool,
     window_active: bool,
+    poll_wake: polling::PollWake,
     last_save: Instant,
     scroll: gpui_kit::ListState,
     timeline: Entity<shell::ChatTimeline>,
@@ -742,6 +744,7 @@ impl ConduitApp {
         });
         let shift_subscription = cx.observe_window_activation(window, |this, window, _| {
             this.window_active = window.is_window_active();
+            this.poll_wake.interrupt();
             this.double_shift = file_picker::DoubleShift::default();
         });
         let search = cx.new(|cx| {
@@ -875,25 +878,31 @@ impl ConduitApp {
             weak.update(cx, |this, cx| this.request_close(window, cx))
                 .unwrap_or(true)
         });
+        let poll_wake = polling::PollWake::default();
+        let wake = poll_wake.clone();
+        let poll_subscription = cx.observe_self(|this, _| this.poll_wake.interrupt());
         cx.spawn_in(window, async move |this, cx| {
-            let mut delay = Duration::from_millis(33);
+            let mut delay = polling::ACTIVE;
+            let mut last_busy = Instant::now();
             loop {
-                cx.background_executor().timer(delay).await;
-                match this.update_in(cx, |this, window, cx| {
-                    this.poll(window, cx);
-                    this.session_control
-                        .runs
-                        .values()
-                        .any(|run| run.pending_save.is_some())
-                        || !this.session_control.queue_saves.is_empty()
-                }) {
-                    Ok(pending_send) => {
-                        delay = if pending_send {
-                            Duration::from_millis(8)
-                        } else {
-                            Duration::from_millis(33)
-                        };
+                let timer = cx.background_executor().timer(delay);
+                if delay > polling::ACTIVE {
+                    if wake.wait(timer).await {
+                        last_busy = Instant::now();
                     }
+                } else {
+                    timer.await;
+                }
+                match this.update_in(cx, |this, window, cx| {
+                    let started = this.store.ui.performance_monitor.then(Instant::now);
+                    this.poll(window, cx);
+                    if let Some(started) = started {
+                        this.performance
+                            .update(cx, |monitor, _| monitor.record_host_poll(started.elapsed()));
+                    }
+                    this.poll_delay(&mut last_busy)
+                }) {
+                    Ok(next) => delay = next,
                     Err(_) => break,
                 }
             }
@@ -1034,6 +1043,7 @@ impl ConduitApp {
             workspace_color_picker,
             workspace_color_target: None,
             _subscriptions: vec![
+                poll_subscription,
                 settings_search_subscription,
                 appearance_filter_subscription,
                 review_experience_filter_subscription,
@@ -1056,6 +1066,7 @@ impl ConduitApp {
             ],
             dirty: false,
             window_active: window.is_window_active(),
+            poll_wake,
             last_save: Instant::now(),
             scroll,
             timeline,

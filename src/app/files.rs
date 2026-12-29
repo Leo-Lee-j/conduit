@@ -1422,20 +1422,16 @@ impl ConduitApp {
     }
 
     fn sync_file_watch(&mut self) {
-        let targets = if self.closing {
-            Vec::new()
+        let slots = if self.closing {
+            [None; 2]
         } else {
-            self.visible_file_documents()
-                .into_iter()
-                .filter_map(|id| {
-                    self.files
-                        .documents
-                        .get(&id)
-                        .map(|document| (id, document.key.workspace.join(&document.key.relative)))
-                })
-                .collect()
+            self.visible_file_slots()
         };
-        self.files.watcher.sync(targets);
+        let targets = slots.map(|slot| {
+            let id = slot?;
+            Some((id, &self.files.documents.get(&id)?.key))
+        });
+        self.files.watcher.sync_documents(targets);
     }
 
     /// Drain native notifications each UI tick; keep metadata polling and a

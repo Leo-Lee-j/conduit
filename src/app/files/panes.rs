@@ -157,17 +157,20 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn visible_file_documents(&self) -> Vec<u64> {
+        self.visible_file_slots().into_iter().flatten().collect()
+    }
+
+    pub(in crate::app) fn visible_file_slots(&self) -> [Option<u64>; 2] {
         if self.content_overlay_open() {
-            return vec![];
+            return [None; 2];
         }
-        let mut ids = Vec::with_capacity(2);
-        if self.main_pane_visible() {
-            ids.extend(self.active_file);
-        }
-        if self.reference_pane_visible() {
-            ids.extend(self.files.panes.active);
-        }
-        ids
+        [
+            self.active_file.filter(|_| self.main_pane_visible()),
+            self.files
+                .panes
+                .active
+                .filter(|_| self.reference_pane_visible()),
+        ]
     }
 
     pub(in crate::app) fn focus_main_pane(&mut self) {

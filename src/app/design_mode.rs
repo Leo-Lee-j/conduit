@@ -78,6 +78,20 @@ struct CreatedSession {
 }
 
 impl DesignUi {
+    pub(super) fn needs_fast_poll(&self) -> bool {
+        self.busy
+            || self.pending_save.is_some()
+            || self.preview.as_ref().is_some_and(|p| p.needs_fast_poll())
+    }
+
+    pub(super) fn web_memory(&self) -> Option<crate::performance::WebMemory> {
+        #[cfg(target_os = "windows")]
+        if let Some(preview) = &self.preview {
+            return crate::performance::WebMemory::sample(preview.processes()?);
+        }
+        None
+    }
+
     pub fn close_preview(&mut self) {
         self.discovery_at = None;
         self.preview_auto_open_blocked = false;

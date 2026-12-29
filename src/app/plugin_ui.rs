@@ -420,6 +420,57 @@ fn activity_icon(name: &str) -> Option<FullIconName> {
     }
 }
 impl ConduitApp {
+    // The host polls even while idle. Compare borrowed values before building owned
+    // workspace/session keys. Still validate membership when a session was removed.
+    fn sync_plugin_input(&mut self) {
+        let selected = self
+            .selected_workspace
+            .and_then(|index| self.store.workspaces.get(index))
+            .filter(|w| w.path.is_absolute());
+        let session_id = self
+            .selected_session
+            .filter(|id| selected.is_some_and(|w| w.sessions.iter().any(|s| s.id == *id)));
+        let running = session_id.is_some_and(|id| self.session_control.runs.contains_key(&id));
+        let document = self
+            .active_file
+            .map(|id| ("file", id))
+            .or_else(|| self.active_diff.map(|id| ("diff", id)));
+        let input = self.plugins.snapshot.input();
+        let same_document = match (input.document.as_deref(), document) {
+            (None, None) => true,
+            (Some(old), Some((kind, id))) => old
+                .split_once(':')
+                .is_some_and(|(prefix, value)| prefix == kind && value.parse::<u64>() == Ok(id)),
+            _ => false,
+        };
+        if self.plugins.reconciled_revision == Some(self.plugins.registry.revision())
+            && input.workspace.as_ref().map(WorkspaceKey::path)
+                == selected.map(|w| w.path.as_path())
+            && input.session.as_ref().map(|key| key.id) == session_id
+            && input.session_running == running
+            && input.writable == self.writable
+            && input.closing == self.closing
+            && same_document
+        {
+            return;
+        }
+        let workspace = selected.and_then(|w| WorkspaceKey::from_host_path(w.path.clone()).ok());
+        let session = session_id
+            .zip(workspace.as_ref())
+            .map(|(id, key)| SessionKey {
+                workspace: key.clone(),
+                id,
+            });
+        self.plugins.update_context(ContextInput {
+            workspace,
+            session,
+            document: document.map(|(kind, id)| format!("{kind}:{id}")),
+            session_running: running,
+            writable: self.writable,
+            closing: self.closing,
+        });
+    }
+
     pub(super) fn sync_plugin_context(&mut self) {
         use conduit::plugins::context::ScopeKey;
         let removed =
@@ -434,37 +485,7 @@ impl ConduitApp {
                         w.path == workspace.path() && w.sessions.iter().any(|s| s.id == *id)
                     }),
                 });
-        let workspace = self
-            .selected_workspace
-            .and_then(|index| self.store.workspaces.get(index));
-        let key = workspace.and_then(|w| WorkspaceKey::from_host_path(w.path.clone()).ok());
-        let session = workspace
-            .and_then(|w| {
-                w.sessions
-                    .iter()
-                    .find(|s| Some(s.id) == self.selected_session)
-            })
-            .and_then(|s| {
-                key.clone().map(|workspace| SessionKey {
-                    workspace,
-                    id: s.id,
-                })
-            });
-        let session_running = session
-            .as_ref()
-            .is_some_and(|s| self.session_control.runs.contains_key(&s.id));
-        let document = self
-            .active_file
-            .map(|id| format!("file:{id}"))
-            .or_else(|| self.active_diff.map(|id| format!("diff:{id}")));
-        self.plugins.update_context(ContextInput {
-            workspace: key,
-            session,
-            document,
-            session_running,
-            writable: self.writable,
-            closing: self.closing,
-        });
+        self.sync_plugin_input();
         self.plugins.session_data.retain(|key, _| {
             self.store.workspaces.iter().any(|workspace| {
                 workspace.path == key.workspace.path()
@@ -479,6 +500,13 @@ impl ConduitApp {
                 .state
                 .reset_right(&self.plugins.registry, &self.plugins.snapshot)
                 .expect("core fallback remains registered");
+        }
+        #[cfg(conduit_shell_desktop)]
+        let has_shell = self.plugins.shell.is_some();
+        #[cfg(not(conduit_shell_desktop))]
+        let has_shell = false;
+        if !has_shell && self.plugins.instances.is_empty() {
+            return;
         }
         let visible = if self.startup.is_some() {
             vec![]

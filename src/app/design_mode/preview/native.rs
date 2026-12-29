@@ -1,5 +1,6 @@
 mod live;
 mod overlay;
+mod sleep;
 mod surface;
 use surface::Surface;
 
@@ -18,6 +19,8 @@ use windows::{
 #[derive(Default)]
 struct State {
     closed: bool,
+    parent: Option<HWND>,
+    sleep: sleep::Sleep,
     controller: Option<ICoreWebView2Controller>,
     environment: Option<ICoreWebView2Environment>,
     bounds: RECT,
@@ -95,6 +98,7 @@ impl Preview {
         };
         let parent = HWND(handle.hwnd.get() as *mut _);
         let preview = Self(Rc::new(RefCell::new(State::default())));
+        preview.0.borrow_mut().parent = Some(parent);
         if let Surface::Canvas { boards, .. } = &surface {
             let mut state = preview.0.borrow_mut();
             state.board_count = boards.len();
@@ -186,16 +190,31 @@ impl Preview {
     pub fn close(&self) {
         self.0.borrow_mut().close();
     }
-    pub fn visible(&self, visible: bool) {
-        let mut state = self.0.borrow_mut();
-        let visible = visible && !state.closed && !state.overlay.painted;
-        if state.visible != visible {
-            state.visible = visible;
-            if let Some(controller) = &state.controller {
-                unsafe {
-                    let _ = controller.SetIsVisible(visible);
-                }
+    pub fn processes(&self) -> Option<Vec<(u32, crate::performance::WebProcess)>> {
+        use crate::performance::WebProcess;
+        let environment = self.0.borrow().environment.clone()?;
+        let environment = environment.cast::<ICoreWebView2Environment8>().ok()?;
+        // Read the active environment only. COM objects stay on their UI thread.
+        unsafe {
+            let list = environment.GetProcessInfos().ok()?;
+            let mut count = 0;
+            list.Count(&mut count).ok()?;
+            let mut processes = Vec::new();
+            for index in 0..count {
+                let info = list.GetValueAtIndex(index).ok()?;
+                let mut pid = 0;
+                let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+                info.ProcessId(&mut pid).ok()?;
+                info.Kind(&mut kind).ok()?;
+                let group = match kind {
+                    COREWEBVIEW2_PROCESS_KIND_BROWSER => WebProcess::Browser,
+                    COREWEBVIEW2_PROCESS_KIND_RENDERER => WebProcess::Renderer,
+                    COREWEBVIEW2_PROCESS_KIND_GPU => WebProcess::Gpu,
+                    _ => WebProcess::Other,
+                };
+                processes.push((u32::try_from(pid).ok()?, group));
             }
+            (!processes.is_empty()).then_some(processes)
         }
     }
     pub fn layout(&self, bounds: Bounds<Pixels>, scale: f32, visible: bool) {
@@ -236,12 +255,12 @@ impl Preview {
         }
     }
     pub fn cancel_selection(&self) {
-        let mut state = self.0.borrow_mut();
-        if state.selecting {
-            state.selecting = false;
-            if state.board_count > 0 {
-                self.script("window.conduitBoards?.cancelAnnotate()");
-            }
+        let cancel = {
+            let mut state = self.0.borrow_mut();
+            std::mem::take(&mut state.selecting) && state.board_count > 0
+        };
+        if cancel {
+            self.script("window.conduitBoards?.cancelAnnotate()");
         }
     }
     pub fn discovered(&self) -> Vec<std::path::PathBuf> {
@@ -259,6 +278,7 @@ impl Preview {
         self.script(&format!("window.conduitBoards?.viewport({mobile})"));
     }
     fn script(&self, script: &str) {
+        self.wake_for_script();
         let controller = self.0.borrow().controller.clone();
         if let Some(controller) = controller {
             unsafe {
@@ -359,6 +379,25 @@ unsafe fn configure(
         )?;
         let state_for_navigation = state.clone();
         let canvas = matches!(surface, Surface::Canvas { .. });
+        if !canvas {
+            let snapshot_state = state.clone();
+            view.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    if let (Some(state), Some(args)) = (snapshot_state.upgrade(), args) {
+                        let mut success = windows::core::BOOL::default();
+                        args.IsSuccess(&mut success)?;
+                        if success.as_bool() {
+                            let mut state = state.borrow_mut();
+                            if !state.closed {
+                                state.canvas_ready = true;
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         view.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 if let (Some(state), Some(args)) = (state.upgrade(), args) {

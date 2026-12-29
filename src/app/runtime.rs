@@ -770,6 +770,7 @@ impl ConduitApp {
         }
         // Reserve the turn before yielding Git: its pending save protects the
         // repository from new background work, even before the CLI is released.
+        self.poll_wake.interrupt();
         let worktree = self.session_control.runs[&id].worktree.clone();
         self.defer_background_git(&worktree);
         if let Some(operation) = self.git_send_operation(&worktree)
@@ -1025,8 +1026,10 @@ impl ConduitApp {
                 .fold((0, 0), |(total, largest), bytes| {
                     (total + bytes, largest.max(bytes))
                 });
+            let web_memory = self.design_ui.web_memory();
             // Notify only the diagnostics view; idle chats need no extra rebuild.
             self.performance.update(cx, |monitor, cx| {
+                monitor.web_memory = web_memory;
                 monitor.record_transcript_memory(total, largest);
                 monitor.sample();
                 cx.notify();

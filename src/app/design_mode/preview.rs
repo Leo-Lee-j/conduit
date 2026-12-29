@@ -69,6 +69,9 @@ impl Preview {
         false
     }
     pub fn poll_live(&self) {}
+    pub fn needs_fast_poll(&self) -> bool {
+        false
+    }
     pub fn changed(&self) -> bool {
         false
     }

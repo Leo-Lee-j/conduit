@@ -36,7 +36,7 @@ impl Render for PerformanceMonitor {
                     conduit::i18n::text_static("performance_view.idle_this_interval").into()
                 })
         };
-        let rows = [
+        let mut rows = vec![
             (
                 conduit::i18n::text_static("performance_view.cpu_total_system_capacity"),
                 percent(self.cpu_percent),
@@ -67,6 +67,44 @@ impl Render for PerformanceMonitor {
                         conduit::i18n::text_static("performance_view.waiting_for_more_samples")
                             .into()
                     }),
+            ),
+        ];
+        if let Some(web) = &self.web_memory {
+            rows.extend([
+                (
+                    conduit::i18n::text_static("performance_view.web_browser"),
+                    memory(Some(web.browser)),
+                ),
+                (
+                    conduit::i18n::text_static("performance_view.web_renderers"),
+                    memory(Some(web.renderer)),
+                ),
+                (
+                    conduit::i18n::text_static("performance_view.web_gpu"),
+                    memory(Some(web.gpu)),
+                ),
+                (
+                    conduit::i18n::text_static("performance_view.web_other"),
+                    memory(Some(web.other)),
+                ),
+                (
+                    conduit::i18n::text_static("performance_view.total_private_working_set"),
+                    memory(Some(web.total_with_host)),
+                ),
+            ]);
+        }
+        rows.extend([
+            (
+                conduit::i18n::text_static("performance_view.host_poll_rate"),
+                self.polls_per_second()
+                    .map(|rate| format!("{rate:.1}"))
+                    .unwrap_or_else(|| {
+                        conduit::i18n::text_static("performance_view.sampling").into()
+                    }),
+            ),
+            (
+                conduit::i18n::text_static("performance_view.host_poll_time"),
+                timing(self.host_poll),
             ),
             (
                 conduit::i18n::text_static("performance_view.main_view_build_mean_max"),
@@ -132,7 +170,7 @@ impl Render for PerformanceMonitor {
                 conduit::i18n::text_static("performance_view.uptime"),
                 self.uptime(),
             ),
-        ];
+        ]);
         v_flex()
             .id("performance-details")
             .w(px(350.))

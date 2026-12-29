@@ -215,7 +215,7 @@ impl ConduitApp {
             vec![]
         };
         let shell = self.plugins.shell.as_mut().unwrap();
-        // Metadata equality prevents a ScriptView refresh on every 33ms host poll.
+        // Metadata equality prevents a ScriptView refresh on every host poll.
         if shell.host.context().input() != &input || shell.data.as_ref() != Some(&data) {
             match shell.host.set_context(input, data.clone(), cx) {
                 Ok(()) => shell.data = Some(data),

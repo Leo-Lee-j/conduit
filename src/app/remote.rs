@@ -65,6 +65,10 @@ struct DeviceScopeEdit {
 }
 
 impl RemoteUi {
+    pub(super) fn needs_fast_poll(&self) -> bool {
+        self.server.is_some() || !self.pending.is_empty() || !self.hosts.hosts.is_empty()
+    }
+
     /// Stops serving but keeps a saved Tailscale pairing for the next launch.
     pub(super) fn stop(&mut self) {
         self.tailscale_task = None;

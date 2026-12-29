@@ -53,14 +53,38 @@ impl Signals {
 
 #[derive(Default)]
 pub(super) struct Watcher {
+    documents: [Option<(u64, super::FileKey)>; 2],
     shared: Arc<Mutex<Signals>>,
     worker: Option<JoinHandle<()>>,
     retry_at: Option<Instant>,
 }
 
 impl Watcher {
-    pub(super) fn sync(&mut self, mut targets: Vec<(u64, PathBuf)>) {
+    pub(super) fn sync_documents(&mut self, targets: [Option<(u64, &super::FileKey)>; 2]) {
+        // Compare borrowed paths before allocating joined paths or locking the worker.
+        let current = self
+            .documents
+            .each_ref()
+            .map(|slot| slot.as_ref().map(|(id, key)| (*id, key)));
+        if current == targets {
+            if targets.iter().any(Option::is_some) {
+                self.ensure_worker();
+            }
+            return;
+        }
+        self.documents = targets.map(|slot| slot.map(|(id, key)| (id, key.clone())));
+        self.sync(
+            targets
+                .into_iter()
+                .flatten()
+                .map(|(id, key)| (id, key.workspace.join(&key.relative)))
+                .collect(),
+        );
+    }
+
+    fn sync(&mut self, mut targets: Vec<(u64, PathBuf)>) {
         targets.sort_by_key(|(id, _)| *id);
+        let active = !targets.is_empty();
         let changed = {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             if shared.targets == targets {
@@ -72,27 +96,25 @@ impl Watcher {
                 true
             }
         };
+        if active {
+            self.ensure_worker();
+        }
+        if changed && let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+
+    fn ensure_worker(&mut self) {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             self.worker.take();
         }
-        if self.worker.is_none()
-            && !self
-                .shared
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .targets
-                .is_empty()
-            && self.retry_at.is_none_or(|at| Instant::now() >= at)
-        {
+        if self.worker.is_none() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
             self.retry_at = Some(Instant::now() + RETRY);
             let shared = self.shared.clone();
             self.worker = thread::Builder::new()
                 .name("file-preview-watch".into())
                 .spawn(move || run(shared))
                 .ok();
-        }
-        if changed && let Some(worker) = &self.worker {
-            worker.thread().unpark();
         }
     }
 
