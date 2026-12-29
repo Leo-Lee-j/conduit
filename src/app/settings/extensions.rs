@@ -1303,9 +1303,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px};
 
     #[gpui_kit::test]
-    fn settings_mcp_checks_only_on_request_and_continue_after_failure(
-        cx: &mut TestAppContext,
-    ) {
+    fn settings_mcp_checks_only_on_request_and_continue_after_failure(cx: &mut TestAppContext) {
         let _locale = crate::test_support::chinese();
         cx.update(gpui_kit::init);
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -1451,7 +1449,9 @@ mod tests {
                     "leaving mid-check marks the interrupted entry as cancelled"
                 );
                 assert!(
-                    !app.extensions_ui.connection_results.contains_key(&second.id()),
+                    !app.extensions_ui
+                        .connection_results
+                        .contains_key(&second.id()),
                     "queued entries do not keep a stale waiting status"
                 );
                 app.select_settings_page(9, window, cx);

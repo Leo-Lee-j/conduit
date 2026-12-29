@@ -15,6 +15,11 @@ checkout without changing Cargo's cache or running a preparation script.
 - `crates/component/src/diff/mod.rs` adds an opt-in `compact_unified` layout
   for wrapped chat previews with a single gutter, leading change bars and
   wheel containment only when the preview overflows.
+- `crates/component/src/diff/state.rs`: exposes the first visible row under
+  `test-support` so chat diff tests can verify scrolling.
+- `crates/component/src/button/button.rs` and `crates/component/src/sizing.rs`:
+  use a shared 32px height for small labeled buttons and small/medium form
+  controls to keep compact controls aligned.
 
 - `crates/component/src/setting/group.rs` and `setting/item.rs`: optional per-item
   surfaces and leading icons let Conduit use compact individual settings cards.
