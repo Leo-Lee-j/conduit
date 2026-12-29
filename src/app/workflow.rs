@@ -5,6 +5,7 @@ use crate::workflow::{self, Criterion, Preset, TaskStatus, WorkItem};
 use conduit::plugins::{builtins, ids::ViewId, state::ViewInstanceKey};
 use gpui_kit::component::tag::Tag;
 mod branching;
+mod presets;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
@@ -64,6 +65,7 @@ pub(super) struct WorkflowPanel {
     criteria: Entity<TextareaState>,
     preset_name: Entity<InputState>,
     preset_prompt: Entity<TextareaState>,
+    preset_extensions: presets::Fields,
     through: Entity<InputState>,
     context: Entity<TextareaState>,
     source_session: Option<u64>,
@@ -218,6 +220,7 @@ impl ConduitApp {
                         criteria,
                         preset_name,
                         preset_prompt,
+                        preset_extensions: presets::Fields::new(window, cx),
                         through,
                         context,
                         source_session,
@@ -274,6 +277,8 @@ impl ConduitApp {
         {
             return Err(label("workflow.unavailable").into());
         }
+        let composed = preset.map(|preset| preset.composed_prompt(true));
+        let prompt = composed.as_deref().unwrap_or(prompt);
         if prompt.trim().is_empty() || prompt.len() > workflow::MAX_CONTEXT_BYTES {
             return Err(label("workflow.context_limit").into());
         }
@@ -587,9 +592,13 @@ impl WorkflowPanel {
     fn save_preset(&mut self, cx: &mut Context<Self>) {
         let name = self.preset_name.read(cx).value().to_string();
         let prompt = self.preset_prompt.read(cx).value().to_string();
+        let skills =
+            workflow::parse_extension_names(&self.preset_extensions.skills.read(cx).value());
+        let mcp_servers =
+            workflow::parse_extension_names(&self.preset_extensions.mcp.read(cx).value());
         let result = self.write(cx, |app, _| {
             let (selection, permission) = self.preset_configuration(app);
-            app.store.workflow.save_preset(Preset {
+            let mut preset = Preset {
                 id: 0,
                 workspace: self.workspace.clone(),
                 name,
@@ -600,22 +609,34 @@ impl WorkflowPanel {
                 effort: selection.effort,
                 acp_variant: selection.opencode.variant,
                 permission,
+                skills,
+                mcp_servers,
                 archived: false,
-            })
+            };
+            if let Some(id) = self.preset_extensions.editing {
+                let saved = self.find_preset(app, id)?;
+                preset.id = id;
+                if !self.preset_extensions.sync_route {
+                    preset.provider = saved.provider;
+                    preset.channel = saved.channel.clone();
+                    preset.model = saved.model.clone();
+                    preset.effort = saved.effort;
+                    preset.acp_variant = saved.acp_variant.clone();
+                    preset.permission = saved.permission;
+                }
+            }
+            app.store.workflow.save_preset(preset)
         });
+        if let Ok(id) = &result {
+            self.preset_extensions.editing = Some(*id);
+            self.preset_extensions.sync_route = false;
+        }
         self.result(result, cx);
     }
 
     fn use_preset(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let result = self.write(cx, |app, cx| {
-            let preset = app
-                .store
-                .workflow
-                .presets
-                .iter()
-                .find(|p| p.id == id && p.workspace == self.workspace && !p.archived)
-                .cloned()
-                .ok_or_else(|| label("workflow.missing").to_owned())?;
+            let preset = self.find_preset(app, id)?.clone();
             app.workflow_session(
                 SessionDraft {
                     workspace: &self.workspace,
@@ -1028,29 +1049,58 @@ impl WorkflowPanel {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let configuration = self
+        let route = self
             .host()
             .ok()
-            .map(|host| {
-                let app = host.read(cx);
-                let (selection, permission) = self.preset_configuration(app);
-                format!(
-                    "{} · {} · {}",
-                    selection.engine.label(),
-                    selection
-                        .model
-                        .as_deref()
-                        .unwrap_or(label("workflow.default_model")),
-                    permission.label()
-                )
-            })
-            .unwrap_or_default();
+            .map(|host| self.edited_route(host.read(cx)));
         let mut page = v_flex()
             .gap_2()
             .child(label("workflow.preset_hint"))
-            .child(configuration)
-            .child(Input::new(&self.preset_name))
-            .child(Textarea::new(&self.preset_prompt).h(px(100.)))
+            .when_some(self.preset_extensions.editing, |page, id| {
+                page.child(conduit::i18n::format(
+                    "workflow.preset_editing",
+                    &[("id", id.to_string())],
+                ))
+                .child(
+                    Button::new("preset-sync-route")
+                        .small()
+                        .ghost()
+                        .label(label("workflow.preset_sync_route"))
+                        .selected(self.preset_extensions.sync_route)
+                        .disabled(!writable)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preset_extensions.sync_route = !this.preset_extensions.sync_route;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("preset-new")
+                        .small()
+                        .ghost()
+                        .label(label("workflow.preset_new"))
+                        .disabled(!writable)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.edit_preset(None, window, cx)),
+                        ),
+                )
+            })
+            .when_some(route.as_ref(), |page, (provider, model, permission)| {
+                page.child(format!(
+                    "{} · {} · {}",
+                    provider.label(),
+                    model.as_deref().unwrap_or(label("workflow.default_model")),
+                    permission.label()
+                ))
+            })
+            .child(Input::new(&self.preset_name).disabled(!writable))
+            .child(
+                Textarea::new(&self.preset_prompt)
+                    .h(px(100.))
+                    .disabled(!writable),
+            )
+            .when_some(route, |page, (provider, _, _)| {
+                page.child(self.preset_extension_fields(provider, writable, cx))
+            })
             .child(
                 Button::new("preset-archived-filter")
                     .label(label("workflow.show_archived"))
@@ -1095,6 +1145,23 @@ impl WorkflowPanel {
                             .text_size(ui_text_size(12.))
                             .child(preset.prompt.clone()),
                     )
+                    .when(!preset.skills.is_empty(), |card| {
+                        card.child(format!(
+                            "{} · {}",
+                            label("workflow.preset_skills_label"),
+                            preset.skills.join(", ")
+                        ))
+                    })
+                    .when(!preset.mcp_servers.is_empty(), |card| {
+                        card.child(format!(
+                            "{} · {}",
+                            label("workflow.preset_mcp_label"),
+                            preset.mcp_servers.join(", ")
+                        ))
+                    })
+                    .when_some(self.preset_extension_warning(preset), |card, warning| {
+                        card.child(div().text_color(rgb(palette().danger_text)).child(warning))
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -1103,11 +1170,23 @@ impl WorkflowPanel {
                                 Button::new(("preset-use", id))
                                     .small()
                                     .label(label("workflow.prepare_session"))
-                                    .disabled(!writable)
+                                    .disabled(!writable || preset.archived)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.use_preset(id, window, cx)
                                     })),
                             )
+                            .when(!preset.archived, |row| {
+                                row.child(
+                                    Button::new(("preset-edit", id))
+                                        .small()
+                                        .ghost()
+                                        .label(label("workflow.edit"))
+                                        .disabled(!writable)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_preset(Some(id), window, cx)
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(("preset-archive", id))
                                     .small()
@@ -1236,6 +1315,25 @@ impl Render for WorkflowPanel {
             })
             .map(Workspace::name)
             .unwrap_or_default();
+        if self.page == Page::Presets
+            && let Some(app) = app
+        {
+            let mut providers = HashSet::from([self.edited_route(app).0]);
+            providers.extend(
+                app.store
+                    .workflow
+                    .presets
+                    .iter()
+                    .filter(|p| p.workspace == self.workspace && p.archived == self.show_archived)
+                    .rev()
+                    .take(self.shown)
+                    .filter(|p| p.has_extensions())
+                    .map(|p| p.provider),
+            );
+            for provider in providers {
+                self.scan_preset_extensions(provider, false, cx);
+            }
+        }
         let mut body = v_flex()
             .id("project-workflow-content")
             .w_full()

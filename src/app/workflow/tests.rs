@@ -329,6 +329,8 @@ fn native_branch_completion_binds_history_without_dispatching_work(cx: &mut Test
                         effort: ReasoningEffort::Default,
                         acp_variant: None,
                         permission: PermissionLevel::ReadOnly,
+                        skills: vec![],
+                        mcp_servers: vec![],
                         archived: false,
                     },
                     None,
@@ -407,6 +409,8 @@ fn preset_sessions_preserve_the_source_draft_and_never_reuse_native_context(
                 effort: ReasoningEffort::High,
                 acp_variant: None,
                 permission: PermissionLevel::ReadOnly,
+                skills: vec!["review-skill".into()],
+                mcp_servers: vec!["docs-server".into()],
                 archived: false,
             };
             let id = app
@@ -423,7 +427,9 @@ fn preset_sessions_preserve_the_source_draft_and_never_reuse_native_context(
                 )
                 .unwrap();
             assert_eq!(app.drafts[&1], "original draft");
-            assert_eq!(app.input.read(cx).value().as_ref(), "review this change");
+            let prompt = preset.composed_prompt(true);
+            assert_eq!(app.input.read(cx).value().as_ref(), prompt);
+            assert_eq!(app.drafts[&id], prompt);
             let session = app.session(id).unwrap();
             assert!(session.native_id.is_none());
             assert!(session.messages.is_empty());
@@ -457,7 +463,7 @@ fn preset_sessions_preserve_the_source_draft_and_never_reuse_native_context(
 }
 
 #[gpui_kit::test]
-fn reopened_panel_saves_current_session_configuration(cx: &mut TestAppContext) {
+fn preset_editor_preserves_configuration_until_explicit_sync(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "review-preset-source");
     let panel = cx.update(|window, cx| {
@@ -490,18 +496,62 @@ fn reopened_panel_saves_current_session_configuration(cx: &mut TestAppContext) {
             panel
                 .preset_prompt
                 .update(cx, |input, cx| input.set_value("review", window, cx));
+            panel.preset_extensions.skills.update(cx, |input, cx| {
+                input.set_value("review, docs，review", window, cx)
+            });
             panel.save_preset(cx);
             assert!(panel.error.is_none(), "{:?}", panel.error);
         })
+    });
+    cx.update(|window, cx| {
+        let saved = app.read(cx).store.workflow.presets.last().unwrap().clone();
+        assert_eq!(saved.model.as_deref(), Some("model-B"));
+        assert_eq!(saved.skills, ["review", "docs"]);
+        let current = app.update(cx, |this, _| {
+            let session = this.session_mut(3).unwrap();
+            session.model = Some("model-C".into());
+            session.permission = PermissionLevel::ReadOnly;
+            session.clone()
+        });
+        panel.update(cx, |panel, cx| {
+            panel.edit_preset(Some(saved.id), window, cx);
+            assert_eq!(
+                panel.preset_extensions.skills.read(cx).value().as_ref(),
+                "review, docs"
+            );
+            panel
+                .preset_extensions
+                .mcp
+                .update(cx, |input, cx| input.set_value("docs-server", window, cx));
+            panel.save_preset(cx);
+            assert!(panel.error.is_none(), "{:?}", panel.error);
+        });
+        let store = &app.read(cx).store.workflow.presets;
+        assert_eq!(store.len(), 1);
+        let edited = &store[0];
+        assert_eq!(edited.id, saved.id);
+        assert_eq!(edited.provider, saved.provider);
+        assert_eq!(edited.channel, saved.channel);
+        assert_eq!(edited.model, saved.model);
+        assert_eq!(edited.effort, saved.effort);
+        assert_eq!(edited.acp_variant, saved.acp_variant);
+        assert_eq!(edited.permission, saved.permission);
+        assert_eq!(edited.mcp_servers, ["docs-server"]);
+        panel.update(cx, |panel, cx| {
+            panel.preset_extensions.sync_route = true;
+            panel.save_preset(cx);
+            assert!(panel.error.is_none(), "{:?}", panel.error);
+            assert!(!panel.preset_extensions.sync_route);
+        });
+        let synced = &app.read(cx).store.workflow.presets[0];
+        assert_eq!(synced.model, current.model);
+        assert_eq!(synced.permission, current.permission);
+        assert_eq!(synced.mcp_servers, ["docs-server"]);
     });
     cx.update(|_, cx| {
         app.update(cx, |this, _| {
             this.persistence.flush();
             this.writable = false;
-            assert_eq!(
-                this.store.workflow.presets.last().unwrap().model.as_deref(),
-                Some("model-B")
-            );
         })
     });
 }
@@ -546,6 +596,94 @@ fn message_handoff_preserves_task_and_preset_drafts(cx: &mut TestAppContext) {
                 "unsaved template"
             );
         })
+    });
+}
+
+#[gpui_kit::test]
+fn preset_discovery_refresh_replaces_pending_scan(cx: &mut TestAppContext) {
+    use crate::extensions::{Catalog, Context, Entry, Kind, Probe};
+    let _locale = crate::test_support::scoped("en");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "preset-discovery-refresh");
+    let (panel, preset) = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.activate_workflow(window, cx);
+            let preset = Preset {
+                id: 1,
+                workspace: root.clone(),
+                name: "Review".into(),
+                prompt: "Review the change".into(),
+                provider: Provider::Codex,
+                channel: ModelChannel::Cli,
+                model: None,
+                effort: ReasoningEffort::Default,
+                acp_variant: None,
+                permission: PermissionLevel::ReadOnly,
+                skills: vec!["old-skill".into(), "new-skill".into()],
+                mcp_servers: vec![],
+                archived: false,
+            };
+            (app.workflow_panels[&root].clone(), preset)
+        })
+    });
+    let context = Context {
+        engine: Provider::Codex,
+        workspace: Some(root),
+        cli_path: None,
+    };
+    let (old, sender) = Probe::test_pending(context.clone());
+    let entry = |name: &str| Entry {
+        name: name.into(),
+        kind: Kind::Skill,
+        description: String::new(),
+        path: Default::default(),
+        scope: "workspace".into(),
+        disabled: false,
+        transport: String::new(),
+        target: String::new(),
+    };
+    panel.update(cx, |panel, cx| {
+        panel.load_preset_extensions(
+            Provider::Codex,
+            false,
+            |target| {
+                assert_eq!(target, context);
+                old
+            },
+            cx,
+        );
+        panel.load_preset_extensions(Provider::Codex, false, |_| panic!("duplicate scan"), cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.load_preset_extensions(
+            Provider::Codex,
+            true,
+            |target| {
+                assert_eq!(target, context);
+                Probe::ready(
+                    target,
+                    Catalog {
+                        entries: vec![entry("new-skill")],
+                        ..Default::default()
+                    },
+                )
+            },
+            cx,
+        );
+        assert!(panel.preset_extension_warning(&preset).is_none());
+    });
+    let _ = sender.send(Catalog {
+        entries: vec![entry("old-skill")],
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let warning = panel.read_with(cx, |panel, _| {
+            panel.preset_extension_warning(&preset).unwrap()
+        });
+        assert!(warning.contains("old-skill"));
+        assert!(!warning.contains("new-skill"));
     });
 }
 

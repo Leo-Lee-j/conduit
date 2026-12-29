@@ -106,6 +106,55 @@ impl WorkItem {
     }
 }
 
+pub const MAX_PRESET_EXTENSIONS: usize = 32;
+pub const MAX_PRESET_EXTENSION_BYTES: usize = 128;
+const EXTENSION_SEPARATORS: [char; 5] = [',', '，', '\n', ';', '；'];
+
+pub fn valid_extension_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_PRESET_EXTENSION_BYTES
+        && !name
+            .chars()
+            .any(|c| c.is_control() || EXTENSION_SEPARATORS.contains(&c))
+}
+
+pub fn parse_extension_names(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    raw.split(EXTENSION_SEPARATORS)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .take(MAX_PRESET_EXTENSIONS + 1)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn clean_extension_names(items: Vec<String>) -> Result<Vec<String>, String> {
+    let mut cleaned = Vec::new();
+    for item in items {
+        let name = item.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if !valid_extension_name(name) {
+            return Err(error("workflow.preset_extension_limit"));
+        }
+        if !cleaned.iter().any(|existing| existing == name) {
+            if cleaned.len() == MAX_PRESET_EXTENSIONS {
+                return Err(error("workflow.preset_extension_limit"));
+            }
+            cleaned.push(name.to_owned());
+        }
+    }
+    Ok(cleaned)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionAvailability {
+    Active,
+    Disabled,
+    Missing,
+}
+
 /// No credentials or native conversation IDs are copied into a reusable preset.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preset {
@@ -119,6 +168,10 @@ pub struct Preset {
     pub effort: ReasoningEffort,
     #[serde(default)]
     pub acp_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     pub permission: PermissionLevel,
     pub archived: bool,
 }
@@ -132,6 +185,118 @@ impl Preset {
         // Dynamic ACP options and composer variants belong to their original session.
         session.opencode = Default::default();
         session.opencode.variant = self.acp_variant.clone();
+    }
+
+    pub fn validate_extensions(&mut self) -> Result<(), String> {
+        let skills = clean_extension_names(self.skills.clone())?;
+        self.mcp_servers = clean_extension_names(self.mcp_servers.clone())?;
+        self.skills = skills;
+        Ok(())
+    }
+
+    pub fn has_extensions(&self) -> bool {
+        !self.skills.is_empty() || !self.mcp_servers.is_empty()
+    }
+
+    pub fn composed_prompt(&self, include_mcp: bool) -> String {
+        let mcp = if include_mcp {
+            self.mcp_servers.as_slice()
+        } else {
+            &[]
+        };
+        if self.skills.is_empty() && mcp.is_empty() {
+            return self.prompt.clone();
+        }
+        let mut out = self.prompt.clone();
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&conduit::i18n::text("workflow.preset_extensions_prompt"));
+        if !self.skills.is_empty() {
+            out.push_str("\n- Skills: ");
+            out.push_str(&self.skills.join(", "));
+        }
+        if !mcp.is_empty() {
+            out.push_str("\n- MCP: ");
+            out.push_str(&mcp.join(", "));
+        }
+        out
+    }
+
+    pub fn inspect_extensions(
+        &self,
+        catalog: &crate::extensions::Catalog,
+    ) -> Vec<(crate::extensions::Kind, String, ExtensionAvailability)> {
+        let check = |kind: crate::extensions::Kind, name: &str| {
+            let mut saw_disabled = false;
+            for entry in &catalog.entries {
+                if entry.kind == kind && entry.name == name {
+                    if !entry.disabled {
+                        return ExtensionAvailability::Active;
+                    }
+                    saw_disabled = true;
+                }
+            }
+            if saw_disabled {
+                ExtensionAvailability::Disabled
+            } else {
+                ExtensionAvailability::Missing
+            }
+        };
+        let mut statuses = Vec::with_capacity(self.skills.len() + self.mcp_servers.len());
+        for skill in &self.skills {
+            statuses.push((
+                crate::extensions::Kind::Skill,
+                skill.clone(),
+                check(crate::extensions::Kind::Skill, skill),
+            ));
+        }
+        for server in &self.mcp_servers {
+            statuses.push((
+                crate::extensions::Kind::Mcp,
+                server.clone(),
+                check(crate::extensions::Kind::Mcp, server),
+            ));
+        }
+        statuses
+    }
+
+    pub fn extension_warning(&self, catalog: &crate::extensions::Catalog) -> Option<String> {
+        if matches!(self.provider, Provider::Gemini | Provider::Qoder) || !self.has_extensions() {
+            return None;
+        }
+        let issues = self
+            .inspect_extensions(catalog)
+            .into_iter()
+            .filter_map(|(kind, name, availability)| {
+                let key = match (kind, availability) {
+                    (_, ExtensionAvailability::Active) => return None,
+                    (crate::extensions::Kind::Skill, ExtensionAvailability::Disabled) => {
+                        "workflow.preset_skill_disabled"
+                    }
+                    (crate::extensions::Kind::Skill, ExtensionAvailability::Missing) => {
+                        "workflow.preset_skill_missing"
+                    }
+                    (crate::extensions::Kind::Mcp, ExtensionAvailability::Disabled) => {
+                        "workflow.preset_mcp_disabled"
+                    }
+                    (crate::extensions::Kind::Mcp, ExtensionAvailability::Missing) => {
+                        "workflow.preset_mcp_missing"
+                    }
+                };
+                Some(conduit::i18n::format(key, &[("name", name)]))
+            })
+            .collect::<Vec<_>>();
+        (!issues.is_empty()).then(|| {
+            conduit::i18n::format(
+                "workflow.preset_extensions_warning",
+                &[
+                    ("engine", self.provider.label().to_owned()),
+                    ("items", issues.join(", ")),
+                ],
+            )
+        })
     }
 }
 
@@ -291,6 +456,16 @@ impl Workflow {
         {
             return Err(error("workflow.preset_limit"));
         }
+        preset.validate_extensions()?;
+        if preset.id != 0 {
+            let existing = self
+                .presets
+                .iter_mut()
+                .find(|p| p.id == preset.id && p.workspace == preset.workspace && !p.archived)
+                .ok_or_else(|| error("workflow.missing"))?;
+            *existing = preset;
+            return Ok(existing.id);
+        }
         if self.presets.len() >= MAX_ITEMS {
             return Err(error("workflow.limit"));
         }
@@ -384,6 +559,114 @@ impl Workflow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy_preset() -> Preset {
+        serde_json::from_value(serde_json::json!({
+            "id": 0, "workspace": "C:/one", "name": " Review ", "prompt": "Review this change",
+            "provider": "Codex", "channel": "cli", "model": null, "effort": "default",
+            "permission": "read_only", "archived": false,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn preset_extensions_round_trip_and_respect_limits() {
+        let mut preset = legacy_preset();
+        assert!(!preset.has_extensions());
+        assert_eq!(preset.composed_prompt(true), preset.prompt);
+        assert!(
+            !serde_json::to_value(&preset)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("skills")
+        );
+        assert_eq!(
+            parse_extension_names(" review, graph，review；docs\n audit "),
+            ["review", "graph", "docs", "audit"]
+        );
+        preset.skills = vec![" review ".into(), " review".into(), "".into()];
+        preset.mcp_servers = vec!["dbx".into()];
+        let mut workflow = Workflow::default();
+        let id = workflow.save_preset(preset).unwrap();
+        let json = serde_json::to_string(&workflow).unwrap();
+        let restored: Workflow = serde_json::from_str(&json).unwrap();
+        let preset = &restored.presets[0];
+        assert_eq!(preset.id, id);
+        assert_eq!(preset.name, "Review");
+        assert_eq!(preset.skills, ["review"]);
+        assert_eq!(preset.mcp_servers, ["dbx"]);
+        assert!(
+            preset
+                .composed_prompt(true)
+                .ends_with("- Skills: review\n- MCP: dbx")
+        );
+        assert!(preset.composed_prompt(false).ends_with("- Skills: review"));
+        let mut edited = preset.clone();
+        edited.skills.clear();
+        assert_eq!(edited.composed_prompt(false), edited.prompt);
+        edited.mcp_servers = vec!["read-only".into()];
+        assert_eq!(workflow.save_preset(edited.clone()).unwrap(), id);
+        assert_eq!(workflow.presets.len(), 1);
+        assert_eq!(workflow.presets[0].mcp_servers, ["read-only"]);
+        for bad in [
+            vec!["a\tb".into()],
+            vec!["测".repeat(43)],
+            (0..=MAX_PRESET_EXTENSIONS)
+                .map(|i| format!("skill-{i}"))
+                .collect(),
+        ] {
+            edited.skills = bad;
+            assert!(workflow.save_preset(edited.clone()).is_err());
+            assert!(workflow.presets[0].skills.is_empty());
+        }
+        edited.skills.clear();
+        edited.workspace = PathBuf::from("C:/two");
+        assert!(workflow.save_preset(edited).is_err());
+    }
+
+    #[test]
+    fn preset_extensions_report_disabled_and_missing_names() {
+        use crate::extensions::{Catalog, Entry, Kind};
+        use ExtensionAvailability::*;
+        let _locale = crate::test_support::scoped("en");
+        let mut preset = legacy_preset();
+        preset.skills = vec!["review".into(), "missing-skill".into()];
+        preset.mcp_servers = vec!["offline-server".into()];
+        let entry = |name: &str, kind, disabled| Entry {
+            name: name.into(),
+            kind,
+            disabled,
+            description: String::new(),
+            path: PathBuf::new(),
+            scope: String::new(),
+            transport: String::new(),
+            target: String::new(),
+        };
+        let catalog = Catalog {
+            entries: vec![
+                entry("review", Kind::Skill, true),
+                entry("review", Kind::Skill, false),
+                entry("offline-server", Kind::Mcp, true),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            preset.inspect_extensions(&catalog),
+            [
+                (Kind::Skill, "review".into(), Active),
+                (Kind::Skill, "missing-skill".into(), Missing),
+                (Kind::Mcp, "offline-server".into(), Disabled),
+            ]
+        );
+        let warning = preset.extension_warning(&catalog).unwrap();
+        assert!(warning.contains("missing-skill (not found)"));
+        assert!(warning.contains("offline-server (disabled)"));
+        for provider in [Provider::Gemini, Provider::Qoder] {
+            preset.provider = provider;
+            assert!(preset.extension_warning(&catalog).is_none());
+        }
+    }
     #[test]
     fn handoff_keeps_the_selected_boundary_and_reports_missing_content() {
         let mut session = crate::app::tests::session();

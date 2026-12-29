@@ -259,6 +259,20 @@ impl Render for AutomationPanel {
             );
         let owner = cx.weak_entity();
         let editing = self.editing.is_some();
+        let mcp_omitted = if let Some(id) = self.preset {
+            app.store.workflow.presets.iter().any(|p| {
+                p.id == id
+                    && p.workspace == self.workspace
+                    && !p.archived
+                    && !p.mcp_servers.is_empty()
+            })
+        } else {
+            app.store.scheduler.schedules.iter().any(|s| {
+                Some(s.id) == self.editing
+                    && s.preset.workspace == self.workspace
+                    && !s.preset.mcp_servers.is_empty()
+            })
+        };
         let mut body = v_flex()
             .id("automation-panel")
             .debug_selector(|| "automation-panel".into())
@@ -280,6 +294,9 @@ impl Render for AutomationPanel {
                 ),
             )
             .child(label("automation.hint"))
+            .when(mcp_omitted, |body| {
+                body.child(label("automation.mcp_omitted"))
+            })
             .child(
                 ChoicePicker::new("automation-template")
                     .small()
