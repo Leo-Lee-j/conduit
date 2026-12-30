@@ -312,6 +312,11 @@ impl Usage {
 pub struct SessionRecord {
     #[serde(
         default,
+        skip_serializing_if = "crate::workflow::HandoffState::is_empty"
+    )]
+    pub handoff: crate::workflow::HandoffState,
+    #[serde(
+        default,
         skip_serializing_if = "crate::review::execution::observation::Ledger::is_empty"
     )]
     pub command_observations: crate::review::execution::observation::Ledger,

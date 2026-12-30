@@ -545,6 +545,21 @@ impl Center {
             self.resolve(&key, now);
         }
     }
+    /// Enrich the live record without generating a second toast or resetting read state.
+    pub(crate) fn update_approval_message(&mut self, id: u64, mut message: String) {
+        if let Some(record) = self.snapshot.records.iter_mut().find(|record| {
+            record.id == id
+                && record.lifecycle == Lifecycle::Active
+                && record.approval_category.is_some()
+        }) {
+            truncate(&mut message, MAX_TEXT_BYTES - record.title.len());
+            record.message = message;
+            record.message_i18n = None;
+            self.revision += 1;
+            record.revision = self.revision;
+        }
+    }
+
     /// Updates the original record only after a live approval ends; never republishes it.
     pub(crate) fn resolve_approval(&mut self, id: u64, outcome: ApprovalOutcome, now: u64) {
         if let Some(record) = self

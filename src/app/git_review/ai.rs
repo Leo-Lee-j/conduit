@@ -5,7 +5,7 @@ use crate::review::evidence::{CodeQuery, Evidence, Freshness};
 use crate::review::follow_up::{Brief, Reviewer};
 
 impl ConduitApp {
-    pub(super) fn prepare_structured_review(
+    pub(in crate::app) fn prepare_structured_review(
         &mut self,
         mut review: Review,
         provider: Provider,

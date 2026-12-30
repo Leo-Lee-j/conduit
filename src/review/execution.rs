@@ -143,50 +143,72 @@ fn command_input(item: &ChatItem, provider: Provider) -> Option<Value> {
     Some(input)
 }
 
+// Local diagnosis has no transport budget. Use the same validated envelope
+// as review evidence, without hashing, copying output or looking up observations.
+pub(crate) fn local_exit(item: &ChatItem, provider: Provider) -> Option<i64> {
+    if provider != Provider::Codex
+        || item.kind != ItemKind::Tool
+        || item.input.len().saturating_add(item.detail.len()) > MAX_PAYLOAD_BYTES
+    {
+        return None;
+    }
+    let input = command_input(item, provider)?;
+    native_result(item, &input, provider).map(|(_, _, _, code)| code)
+}
+
+fn native_result<'a>(
+    item: &ChatItem,
+    input: &'a Value,
+    provider: Provider,
+) -> Option<(ToolStatus, &'a str, Value, i64)> {
+    let status = if item.status == "完成" {
+        ToolStatus::Completed
+    } else {
+        ToolStatus::from_wire(item.status.as_str())
+    };
+    if !matches!(status, ToolStatus::Completed | ToolStatus::Failed)
+        || item.status.eq_ignore_ascii_case("aborted")
+        || item
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.status != ApprovalStatus::Allowed)
+        || item.key.is_empty()
+        || item.key.len() > 512
+    {
+        return None;
+    }
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))?
+        .as_str()?;
+    // Only the Codex native adapter/importer constructs this process-result
+    // envelope. Claude/shell detail is stdout, which may itself contain JSON
+    // resembling an exit-code envelope and must not become process evidence.
+    if provider != Provider::Codex || item.text != command {
+        return None;
+    }
+    if command.trim().is_empty() || command.len() > MAX_COMMAND_BYTES {
+        return None;
+    }
+    let result: Value = serde_json::from_str(&item.detail).ok()?;
+    // A successful tool envelope or prose saying "tests passed" is insufficient.
+    let exit_code = result.get("exitCode")?.as_i64()?;
+    if result
+        .get("exitCode")
+        .is_some_and(|v| v.as_i64() != Some(exit_code))
+        || result
+            .get("exit_code")
+            .is_some_and(|v| v.as_i64() != Some(exit_code))
+        || result.get("session_id").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    Some((status, command, result, exit_code))
+}
+
 impl Execution {
     fn capture(item: &ChatItem, input: &Value, provider: Provider) -> Option<Self> {
-        let status = if item.status == "完成" {
-            ToolStatus::Completed
-        } else {
-            ToolStatus::from_wire(item.status.as_str())
-        };
-        if !matches!(status, ToolStatus::Completed | ToolStatus::Failed)
-            || item.status.eq_ignore_ascii_case("aborted")
-            || item
-                .approval
-                .as_ref()
-                .is_some_and(|a| a.status != ApprovalStatus::Allowed)
-            || item.key.is_empty()
-            || item.key.len() > 512
-        {
-            return None;
-        }
-        let command = input
-            .get("command")
-            .or_else(|| input.get("cmd"))?
-            .as_str()?;
-        // Only the Codex native adapter/importer constructs this process-result
-        // envelope. Claude/shell detail is stdout, which may itself contain JSON
-        // resembling an exit-code envelope and must not become process evidence.
-        if provider != Provider::Codex || item.text != command {
-            return None;
-        }
-        if command.trim().is_empty() || command.len() > MAX_COMMAND_BYTES {
-            return None;
-        }
-        let result: Value = serde_json::from_str(&item.detail).ok()?;
-        // A successful tool envelope or prose saying "tests passed" is insufficient.
-        let exit_code = result.get("exitCode")?.as_i64()?;
-        if result
-            .get("exitCode")
-            .is_some_and(|v| v.as_i64() != Some(exit_code))
-            || result
-                .get("exit_code")
-                .is_some_and(|v| v.as_i64() != Some(exit_code))
-            || result.get("session_id").is_some_and(|v| !v.is_null())
-        {
-            return None;
-        }
+        let (status, command, result, exit_code) = native_result(item, input, provider)?;
         let cwd = input.get("cwd").or_else(|| input.get("workdir"));
         let cwd = match cwd {
             None | Some(Value::Null) => None,

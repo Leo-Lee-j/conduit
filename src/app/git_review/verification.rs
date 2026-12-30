@@ -8,11 +8,67 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[derive(Clone, Copy)]
+struct TrialCheck {
+    trial: u64,
+    side: usize,
+    saved: u64,
+}
+
+impl TrialCheck {
+    // Resolve again before launch: the parent configuration or child task may have changed.
+    fn resolve(&self, app: &ConduitApp) -> Result<(RunConfig, Requirements), String> {
+        let changed = || label("workflow.trial_changed").to_owned();
+        let workflow = &app.store.workflow;
+        let plan = workflow
+            .trials
+            .iter()
+            .find(|t| t.id == self.trial)
+            .ok_or_else(changed)?;
+        if app.selected_workspace_path().as_ref() != Some(&plan.workspace)
+            || plan.source(workflow).is_none()
+        {
+            return Err(changed());
+        }
+        let side = plan.sides.get(self.side).ok_or_else(changed)?;
+        let session = app
+            .store
+            .workspaces
+            .iter()
+            .find(|w| w.path == side.path)
+            .and_then(|w| w.sessions.iter().find(|s| side.matches(s) && !s.archived))
+            .ok_or_else(changed)?;
+        if app.session_busy(session.id)
+            || !workflow.tasks.iter().any(|t| {
+                Some(t.id) == side.task
+                    && !t.archived
+                    && t.workspace == side.path
+                    && t.sessions.contains(&session.id)
+            })
+        {
+            return Err(changed());
+        }
+        let mut config = workflow
+            .run_configs
+            .iter()
+            .find(|c| c.workspace == plan.workspace && c.id == self.saved && c.id != 0)
+            .cloned()
+            .ok_or_else(changed)?;
+        config.id = 0;
+        config.workspace = side.path.clone();
+        let requirements = Requirements::capture(&side.path, Some(session), &workflow.tasks)?;
+        Ok((config, requirements))
+    }
+}
+
 struct VerificationDialog {
+    trial: Option<TrialCheck>,
     host: WeakEntity<ConduitApp>,
     config: RunConfig,
     preview: String,
     requirements: Option<Requirements>,
+    previous: Option<(String, String)>,
+    comparison: Option<Task<()>>,
     request: Option<Record>,
     cancel: Option<Arc<AtomicBool>>,
     error: Option<String>,
@@ -68,24 +124,84 @@ impl ConduitApp {
         {
             config = saved.clone();
         }
-        let preview = config.preview();
         let requirements = self.verification_requirements(&config.workspace);
+        self.verification_preview(config, requirements, None, window, cx);
+    }
+
+    pub(in crate::app) fn open_trial_verification(
+        &mut self,
+        trial: u64,
+        side: usize,
+        saved: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let check = TrialCheck { trial, side, saved };
+        let (config, requirements) = check.resolve(self)?;
+        self.verification_preview(config, Ok(requirements), Some(check), window, cx);
+        Ok(())
+    }
+
+    fn verification_preview(
+        &self,
+        config: RunConfig,
+        requirements: Result<Requirements, String>,
+        trial: Option<TrialCheck>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = config.preview();
         let error = preview
             .as_ref()
             .err()
             .map(ToString::to_string)
             .or_else(|| requirements.as_ref().err().cloned());
+        let previous = self.store.reviews.verifications.latest(&config);
+        let comparison = previous.map(|record| {
+            let reason = requirements.as_ref().map_or_else(
+                |e| Some(e.clone()),
+                |req| {
+                    record
+                        .mismatch(&config, req)
+                        .map(|key| label(key).to_owned())
+                },
+            );
+            let state = reason.unwrap_or_else(|| {
+                if record.result.as_ref().is_some_and(|r| r.snapshot.is_some()) {
+                    label("workflow.check_comparing").into()
+                } else {
+                    record.applicability(None).label()
+                }
+            });
+            (record.id.clone(), state)
+        });
         let host = cx.entity();
         let view = cx.new(|cx| VerificationDialog {
+            trial,
             host: host.downgrade(),
             config,
             preview: preview.as_ref().cloned().unwrap_or_default(),
             error,
             requirements: requirements.ok(),
+            previous: comparison,
+            comparison: None,
             request: None,
             cancel: None,
             _subscription: cx.observe(&host, |_, _, cx| cx.notify()),
         });
+        if let Some(record) =
+            previous.filter(|r| r.result.as_ref().is_some_and(|v| v.snapshot.is_some()))
+        {
+            view.update(cx, |view, cx| {
+                if view
+                    .requirements
+                    .as_ref()
+                    .is_some_and(|req| record.mismatch(&view.config, req).is_none())
+                {
+                    view.compare(record.clone(), cx);
+                }
+            });
+        }
         window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
@@ -98,7 +214,92 @@ impl ConduitApp {
     }
 }
 
+fn watch_preview(workspace: &Path, dirty: Arc<AtomicBool>) -> Option<notify::RecommendedWatcher> {
+    use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+    let mut watcher = RecommendedWatcher::new(move |event: notify::Result<notify::Event>| {
+        if !matches!(event, Ok(ref e) if matches!(e.kind, EventKind::Access(_)) && !e.need_rescan()) {
+            dirty.store(true, Ordering::Release);
+        }
+    }, Config::default().with_follow_symlinks(false)).ok()?;
+    watcher.watch(workspace, RecursiveMode::Recursive).ok()?;
+    Some(watcher)
+}
+
 impl VerificationDialog {
+    fn compare(&mut self, record: Record, cx: &mut Context<Self>) {
+        self.previous = Some((record.id.clone(), label("workflow.check_comparing").into()));
+        cx.notify();
+        let workspace = self.config.workspace.clone();
+        let cwd = workspace.join(&self.config.cwd);
+        self.comparison = Some(cx.spawn(async move |this, cx| {
+            let dirty = Arc::new(AtomicBool::new(false));
+            let signal = dirty.clone();
+            let (snapshot, watch) = cx
+                .background_executor()
+                .spawn(async move {
+                    // Subscribe before reading to catch changes while the scan is in flight.
+                    let watch = watch_preview(&workspace, signal);
+                    (crate::git::observation::read(&workspace, &cwd), watch)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let state = match snapshot {
+                    Ok(snapshot) => record.applicability(Some(&snapshot)).label(),
+                    Err(reason) => format!(
+                        "{} · {}",
+                        record.applicability(None).label(),
+                        reason.label()
+                    ),
+                };
+                let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                let checked =
+                    conduit::i18n::format("review.evidence_checked_at", &[("time", time)]);
+                let hint = if watch.is_none() {
+                    label("workflow.check_unwatched")
+                } else {
+                    ""
+                };
+                view.previous = Some((record.id, format!("{state}{checked}{hint}")));
+                cx.notify();
+            });
+            let Some(_watch) = watch else {
+                return;
+            };
+            // Only invalidate; never rescan or run a verification automatically.
+            while !dirty.load(Ordering::Acquire) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+            }
+            let _ = this.update(cx, |view, cx| {
+                if let Some((_, state)) = &mut view.previous {
+                    *state = label("workflow.check_dirty").into();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn current(&self, app: &ConduitApp) -> bool {
+        if let Some(check) = self.trial {
+            return check.resolve(app).is_ok_and(|(config, req)| {
+                Some(&req) == self.requirements.as_ref()
+                    && config.workspace == self.config.workspace
+                    && verification::configuration(&config)
+                        == verification::configuration(&self.config)
+            });
+        }
+        self.requirements.is_some()
+            && app.verification_requirements(&self.config.workspace).ok() == self.requirements
+            && (self.config.id == 0
+                || app.store.workflow.run_configs.iter().any(|saved| {
+                    saved.workspace == self.config.workspace
+                        && saved.id == self.config.id
+                        && verification::configuration(saved)
+                            == verification::configuration(&self.config)
+                }))
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         if self.request.is_some() || self.error.is_some() {
             return;
@@ -120,14 +321,8 @@ impl VerificationDialog {
             {
                 return Err(label("review.controlled_unavailable").to_owned());
             }
-            if app
-                .verification_requirements(&config.workspace)
-                .ok()
-                .as_ref()
-                != requirements.as_ref()
-                || requirements.is_none()
-            {
-                return Err(label("review.controlled_requirements_changed").to_owned());
+            if !self.current(app) {
+                return Err(label("workflow.check_reopen").to_owned());
             }
             let request = app
                 .store
@@ -146,6 +341,7 @@ impl VerificationDialog {
                 return;
             }
         };
+        self.comparison = None;
         self.request = Some(request.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -173,7 +369,7 @@ impl VerificationDialog {
     }
 }
 
-pub(super) fn details(record: &Record) -> String {
+pub(in crate::app) fn details(record: &Record) -> String {
     let mut text = format!(
         "{}\n{}\n{}\n",
         record.command,
@@ -300,6 +496,41 @@ impl Render for VerificationDialog {
             .as_ref()
             .is_some_and(|a| a.writable && !a.closing && !a.updater.preparing());
         let preview = self.preview.clone();
+        let changed =
+            self.request.is_none() && self.error.is_none() && app.is_none_or(|a| !self.current(a));
+        let history = self.previous.as_ref().and_then(|(id, state)| {
+            let record = app?
+                .store
+                .reviews
+                .verifications
+                .records()
+                .iter()
+                .find(|r| r.id == *id)?;
+            let outcome = record.result.as_ref().map_or_else(
+                || label("review.controlled_pending").into(),
+                |r| r.outcome.label(),
+            );
+            let time = chrono::DateTime::from_timestamp_millis(record.requested_at_ms as i64)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let refresh = state != label("workflow.check_comparing")
+                && record.result.as_ref().is_some_and(|r| r.snapshot.is_some())
+                && self
+                    .requirements
+                    .as_ref()
+                    .is_some_and(|req| record.mismatch(&self.config, req).is_none());
+            Some((
+                format!(
+                    "{} · {time} · {outcome}\n{state}",
+                    label("workflow.check_previous")
+                ),
+                refresh,
+            ))
+        });
         let preview_selector = preview.clone();
         v_flex()
             .id("controlled-verification-dialog")
@@ -311,6 +542,10 @@ impl Render for VerificationDialog {
             ))
             .overflow_y_scroll()
             .child(div().font_medium().child(self.config.name.clone()))
+            .when(self.trial.is_some(), |body| {
+                body.child(label("workflow.trial_check_hint"))
+                    .child(display_path(&self.config.workspace.join(&self.config.cwd)))
+            })
             .child(
                 div()
                     .id("controlled-verification-preview")
@@ -339,6 +574,37 @@ impl Render for VerificationDialog {
             .when_some(self.error.clone(), |body, error| {
                 body.child(div().text_color(rgb(palette().danger_text)).child(error))
             })
+            .when(changed, |body| {
+                body.child(div().child(label("workflow.check_reopen")))
+            })
+            .when(!changed && self.request.is_none(), |body| {
+                body.when_some(history, |body, (history, refresh)| {
+                    body.child(div().text_size(ui_text_size(12.)).child(history))
+                        .when(refresh, |body| {
+                            body.child(
+                                Button::new("verification-refresh")
+                                    .small()
+                                    .label(label("workflow.check_refresh"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let Some(host) = this.host.upgrade() else {
+                                            return;
+                                        };
+                                        let app = host.read(cx);
+                                        if this.current(app)
+                                            && let Some(record) =
+                                                app.store.reviews.verifications.latest(&this.config)
+                                            && this
+                                                .previous
+                                                .as_ref()
+                                                .is_some_and(|(id, _)| id == &record.id)
+                                        {
+                                            this.compare(record.clone(), cx);
+                                        }
+                                    })),
+                            )
+                        })
+                })
+            })
             .when_some(
                 app.as_ref().and_then(|a| a.persistence.error.clone()),
                 |body, error| body.child(div().child(error)),
@@ -350,7 +616,9 @@ impl Render for VerificationDialog {
                 Button::new("controlled-verification-start")
                     .small()
                     .label(label("review.controlled_start"))
-                    .disabled(!writable || self.request.is_some() || self.error.is_some())
+                    .disabled(
+                        changed || !writable || self.request.is_some() || self.error.is_some(),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             )
             .when(active, |body| {
@@ -435,6 +703,85 @@ mod tests {
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(cx);
+    }
+
+    #[gpui_kit::test]
+    fn controlled_trial_preview_binds_child_session_and_rechecks_the_original_config(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            domain::{Provider, Workspace},
+            git::BranchContext,
+            workflow::trials::Trial,
+        };
+        let (host, cx, root) = fixture(cx, "trial-check-source");
+        cx.update(|window, cx| {
+            host.update(cx, |app, cx| {
+                app.startup = None;
+                app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+                let source = task(&root);
+                let mut plan = Trial::plan(
+                    12,
+                    &source,
+                    BranchContext {
+                        current_ref: Some("refs/heads/main".into()),
+                        head: Some("a".repeat(40)),
+                    },
+                    [Provider::Claude, Provider::Codex],
+                )
+                .unwrap();
+                let mut parent = config(&root);
+                parent.id = 8;
+                app.store.workflow.run_configs.push(parent);
+                for (i, side) in plan.sides.iter_mut().enumerate() {
+                    let mut session = app.session(1).unwrap().clone();
+                    session.id = 100 + i as u64;
+                    session.provider = side.engine;
+                    side.session = Some((session.id, session.created_at));
+                    let mut child = side.fork_task(&source, 10);
+                    child.id = 20 + i as u64;
+                    child.sessions.push(session.id);
+                    side.task = Some(child.id);
+                    app.store.workflow.tasks.push(child);
+                    app.store.workspaces.push(Workspace {
+                        path: side.path.clone(),
+                        sessions: vec![session],
+                    });
+                }
+                app.store.workflow.tasks.push(source);
+                app.store.workflow.trials.push(plan.clone());
+                for side in 0..2 {
+                    let check = super::TrialCheck {
+                        trial: 12,
+                        side,
+                        saved: 8,
+                    };
+                    let (config, req) = check.resolve(app).unwrap();
+                    assert_eq!(config.workspace, plan.sides[side].path);
+                    assert_eq!(config.id, 0);
+                    assert_eq!(req.session.unwrap().id, 100 + side as u64);
+                    assert_eq!(req.tasks[0].identity.task, 20 + side as u64);
+                }
+                app.open_trial_verification(12, 0, 8, window, cx).unwrap();
+                assert!(app.store.reviews.verifications.records().is_empty());
+                assert_eq!(app.store.workflow.run_configs[0].workspace, root);
+                app.store.workflow.run_configs.clear();
+                cx.notify();
+            })
+        });
+        draw(cx);
+        click(cx, "controlled-verification-start");
+        cx.update(|window, cx| {
+            assert!(
+                host.read(cx)
+                    .store
+                    .reviews
+                    .verifications
+                    .records()
+                    .is_empty()
+            );
+            window.close_dialog(cx);
+        });
     }
 
     #[gpui_kit::test]
@@ -614,10 +961,13 @@ mod tests {
             for change in 0..5 {
                 let requirements = host.read(cx).verification_requirements(&root).unwrap();
                 let view = cx.new(|cx| super::VerificationDialog {
+                    trial: None,
                     host: host.downgrade(),
                     config: config(&root),
                     preview: String::new(),
                     requirements: Some(requirements),
+                    previous: None,
+                    comparison: None,
                     request: None,
                     cancel: None,
                     error: None,
@@ -630,7 +980,10 @@ mod tests {
                     1 => app.store.workspaces[0].sessions[0].created_at += 1,
                     2 => app.store.workspaces[0].sessions[0].archived = true,
                     3 => app.selected_workspace = None,
-                    _ => app.store.workflow.tasks[0].goal = "x".repeat(4096),
+                    _ => {
+                        app.store.workflow.tasks[0].goal =
+                            "x".repeat(crate::review::verification::requirements::MAX_BYTES)
+                    }
                 });
                 view.update(cx, |view, cx| view.start(cx));
                 assert!(view.read(cx).request.is_none());

@@ -16,6 +16,7 @@ mod ignored;
 mod locks;
 mod log;
 pub mod observation;
+pub mod parallel;
 mod push_preview;
 mod review;
 mod selected;
@@ -34,7 +35,7 @@ pub use log::{
     load_commit_diff, load_history,
 };
 pub use push_preview::{PushPreview, load_push_preview};
-pub use review::review_file_diff;
+pub use review::{automatic_review_diff, review_file_diff};
 pub use stash::{StashEntry, StashProbe};
 use std::{
     fs::{self, File},
@@ -409,6 +410,7 @@ pub struct RemoteTags {
 
 #[derive(Clone, Debug)]
 pub struct OperationResult {
+    pub parallel: Option<Box<parallel::Created>>,
     pub retry_completed: bool,
     pub retry_tag: Option<TagRetry>,
     pub committed: bool,
@@ -549,6 +551,7 @@ impl OperationProbe {
         let mut probe = Self::spawn(path, move |workspace, cancel| {
             branches::fetch_incoming(workspace, &target, cancel)?;
             Ok(OperationResult {
+                parallel: None,
                 retry_completed: false,
                 retry_tag: None,
                 committed: false,
@@ -1033,6 +1036,16 @@ pub fn load_file_diff_scoped(
     scope: FileDiffScope,
     cancel: &AtomicBool,
 ) -> Result<FileDiff> {
+    file_diff_with_context(workspace, file, scope, cancel, FULL_FILE_CONTEXT_LINES)
+}
+
+fn file_diff_with_context(
+    workspace: &Path,
+    file: &ChangedFile,
+    scope: FileDiffScope,
+    cancel: &AtomicBool,
+    context_lines: usize,
+) -> Result<FileDiff> {
     if !workspace.is_dir() {
         bail!(conduit::i18n::format(
             "git.working_directory_does_not_exist",
@@ -1076,7 +1089,7 @@ pub fn load_file_diff_scoped(
         }
         added_file_patch(&file.path, content.text.as_deref())
     } else {
-        let context = format!("--unified={FULL_FILE_CONTEXT_LINES}");
+        let context = format!("--unified={context_lines}");
         let mut args = vec![
             "--no-optional-locks",
             "--no-pager",
@@ -1675,6 +1688,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
     })();
     let mut result = match result {
         Ok(message) => OperationResult {
+            parallel: None,
             retry_completed,
             retry_tag: None,
             worktree_created: None,
@@ -1683,6 +1697,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
             error: None,
         },
         Err(error) => OperationResult {
+            parallel: None,
             retry_completed,
             retry_tag,
             worktree_created: None,

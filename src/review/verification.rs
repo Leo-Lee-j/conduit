@@ -38,6 +38,8 @@ pub struct Record {
     pub command: String,
     pub cwd: String,
     pub configuration: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<u64>,
     pub requested_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requirements: Option<requirements::Requirements>,
@@ -113,6 +115,18 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 impl Ledger {
+    pub fn latest(&self, config: &RunConfig) -> Option<&Record> {
+        if config.id == 0 {
+            return None;
+        }
+        let hash = configuration(config)?;
+        self.records.iter().rev().find(|r| {
+            r.workspace == config.workspace
+                && (r.config_id == Some(config.id)
+                    || (r.config_id.is_none() && r.configuration == hash))
+        })
+    }
+
     pub fn records(&self) -> &[Record] {
         &self.records
     }
@@ -157,6 +171,7 @@ impl Ledger {
             command,
             cwd: config.cwd.clone(),
             configuration: digest(&encoded),
+            config_id: (config.id != 0).then_some(config.id),
             requested_at_ms,
             requirements,
             result: None,
@@ -193,6 +208,34 @@ impl Ledger {
         self.records
             .retain(|r| r.id != id || r.workspace != workspace);
         before != self.records.len()
+    }
+}
+
+pub fn configuration(config: &RunConfig) -> Option<String> {
+    Some(digest(&serde_json::to_vec(config).ok()?))
+}
+
+impl Record {
+    pub fn mismatch(
+        &self,
+        config: &RunConfig,
+        current: &requirements::Requirements,
+    ) -> Option<&'static str> {
+        if self.workspace != config.workspace
+            || configuration(config).as_ref() != Some(&self.configuration)
+        {
+            return Some("workflow.check_config_changed");
+        }
+        let Some(previous) = &self.requirements else {
+            return Some("review.controlled_requirements_unknown");
+        };
+        if previous.session != current.session {
+            return Some("review.controlled_requirements_source");
+        }
+        if previous.turn.is_none() || previous.turn != current.turn {
+            return Some("workflow.check_other_turn");
+        }
+        (previous != current).then_some("workflow.check_tasks_changed")
     }
 }
 

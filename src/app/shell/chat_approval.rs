@@ -15,13 +15,9 @@ impl ConduitApp {
         let approval_count = run.approvals.len();
         let index: usize = 0;
         let submitted = run.approvals.is_submitted(&approval.id);
-        let preview = notifications::approval_preview(&approval);
+        let (effect, preview, high) = self.approval_summary(id, &approval);
         let detail_copy = approval.detail.clone();
-        let origin = self
-            .session_control
-            .locate(&self.store.workspaces, id)
-            .map(|(index, _)| display_path(&self.store.workspaces[index].path))
-            .unwrap_or_default();
+        let origin = display_path(&run.launch_directory);
         let allow_id = approval.id.clone();
         let deny_id = approval.id;
         let toggle_id = deny_id.clone();
@@ -106,6 +102,17 @@ impl ConduitApp {
                                             this.toggle_approval_detail(id, toggle_id.clone(), cx)
                                         })),
                                 ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("approval-effect-{id}"))
+                                .min_w_0()
+                                .text_size(ui_text_size(12.))
+                                .text_color(rgb(palette().warning_text))
+                                .when(high, |line| {
+                                    line.font_semibold().text_color(rgb(palette().danger_text))
+                                })
+                                .child(effect),
                         )
                         .when_some(preview, |column, preview| {
                             column.child(

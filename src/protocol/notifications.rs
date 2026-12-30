@@ -23,11 +23,7 @@ impl Protocol {
                 }
                 "compact_boundary" => {
                     self.claude_compaction_completed = true;
-                    self.presentation.notice(
-                        "claude:compacted",
-                        conduit::i18n::text("commands.compacted"),
-                        step,
-                    );
+                    self.presentation.compacted(step);
                 }
                 "api_retry" => {
                     let attempt = value["attempt"].as_u64();
@@ -150,11 +146,7 @@ impl Protocol {
             "item/fileChange/outputDelta" | "item/fileChange/patchUpdated" => self
                 .presentation
                 .activity("protocol.activity_file_change", &[], step),
-            "thread/compacted" => self.presentation.notice(
-                "codex:compacted",
-                conduit::i18n::text("commands.compacted"),
-                step,
-            ),
+            "thread/compacted" => self.presentation.compacted(step),
             // Addressed to the client author (Conduit's own request shapes), not
             // to the person chatting; they cannot act on it.
             "deprecationNotice" => self.presentation.ignored("Codex/deprecationNotice"),
@@ -259,7 +251,7 @@ mod tests {
         );
         assert!(p.accept(json!({"type":"keep_alive"})).events.is_empty());
         let compact = p.accept(json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":100}}));
-        assert!(matches!(&compact.events[..], [Event::Notice(_)]));
+        assert!(matches!(&compact.events[..], [Event::ContextCompacted]));
         let limit =
             p.accept(json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}));
         assert!(matches!(&limit.events[..], [Event::Notice(_)]));

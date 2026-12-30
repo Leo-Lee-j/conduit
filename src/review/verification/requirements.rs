@@ -7,7 +7,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 
-const MAX_BYTES: usize = 4 * 1024;
+// A task can have a 32 KiB goal plus fifty 1 KiB criteria. Keep the
+// separate, smaller review transport budget; it omits oversized runs whole.
+pub(crate) const MAX_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -27,6 +29,8 @@ pub struct Task {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requirements {
     pub session: Option<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
     pub tasks: Vec<Task>,
 }
 
@@ -40,6 +44,34 @@ pub enum Status {
 }
 
 impl Requirements {
+    /// Bind to the user request without persisting another copy of its text.
+    pub fn turn_key(session: &SessionRecord) -> Option<String> {
+        if !session.transcript.loaded {
+            return None;
+        }
+        let (index, item) = session
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, item)| item.kind == crate::domain::ItemKind::User)?;
+        if item.key.is_empty() || item.key.len() > 512 {
+            return None;
+        }
+        Some(super::digest(
+            &serde_json::to_vec(&(
+                session.id,
+                session.created_at,
+                session.provider,
+                index,
+                &item.key,
+                item.created_at,
+                crate::review::fingerprint(&item.text),
+            ))
+            .ok()?,
+        ))
+    }
+
     pub fn capture(
         workspace: &Path,
         source: Option<&SessionRecord>,
@@ -71,6 +103,7 @@ impl Requirements {
         }
         let identities = evidence::requirements(&linked);
         let captured = Self {
+            turn: source.and_then(Self::turn_key),
             session: source.map(|s| Session {
                 id: s.id,
                 created_at: s.created_at,

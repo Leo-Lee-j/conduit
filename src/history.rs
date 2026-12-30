@@ -204,6 +204,7 @@ fn merge_session(
     let id = *next_id;
     *next_id += 1;
     let mut record = crate::domain::SessionRecord {
+        handoff: Default::default(),
         command_observations: Default::default(),
         task_list: session.task_list,
         subagents: session.subagents,
@@ -2431,6 +2432,7 @@ mod tests {
         // Simulate an existing GUI session that shares a native id with one
         // imported session plus one completely new import.
         workspace.sessions.push(crate::domain::SessionRecord {
+            handoff: Default::default(),
             command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),

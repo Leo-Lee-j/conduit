@@ -14,7 +14,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         conduit::i18n::text_static(match self {
             Self::Tests => "review.risk_tests",
             Self::Ci => "review.risk_ci",
@@ -33,6 +33,18 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    pub(crate) fn for_edit(path: &str, deleted: bool, removed: usize) -> Self {
+        let mut result = Self::default();
+        result.path(path);
+        if deleted {
+            result.add(Reason::DeletedFile);
+        }
+        if removed >= LARGE_DELETION_LINES {
+            result.add(Reason::LargeDeletion);
+        }
+        result
+    }
+
     /// Status-only hints for every changed file, including untracked files and both
     /// rename paths. No staged patch is treated as the full working-tree contents.
     pub fn from_change(file: &crate::git::ChangedFile) -> Self {

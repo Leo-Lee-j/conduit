@@ -31,6 +31,52 @@ impl Token {
 
 mod python;
 
+/// Advisory only. Match command positions, never arbitrary text in arguments.
+/// Unrecognized syntax must not be used to infer a read-only operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommandImpact {
+    Push,
+    Delete,
+    PushAndDelete,
+}
+
+pub(super) fn command_impact(source: &str) -> Option<CommandImpact> {
+    if source.len() > 16 * 1024 {
+        return None;
+    }
+    let tokens = unwrap_shell(tokenize(source)?)?;
+    let mut push = false;
+    let mut delete = false;
+    for part in tokens.split(|t| matches!(t, Token::Symbol(';' | '\n' | '&' | '|'))) {
+        let Some((Token::Word(exe), args)) = part.split_first() else {
+            continue;
+        };
+        let name = exe.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        match name.strip_suffix(".exe").unwrap_or(&name) {
+            "rm" | "rmdir" | "del" | "erase" | "remove-item" | "unlink" => delete = true,
+            "git" => {
+                let mut args = args;
+                while let [Token::Word(flag), _, rest @ ..] = args
+                    && flag == "-C"
+                {
+                    args = rest;
+                }
+                if let Some(cmd) = args.first() {
+                    push |= cmd.word("push");
+                    delete |= cmd.word("rm");
+                }
+            }
+            _ => {}
+        }
+    }
+    match (push, delete) {
+        (true, true) => Some(CommandImpact::PushAndDelete),
+        (true, false) => Some(CommandImpact::Push),
+        (false, true) => Some(CommandImpact::Delete),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Evidence {
     pub paths: Vec<String>,

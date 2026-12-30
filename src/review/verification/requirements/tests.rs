@@ -141,7 +141,18 @@ fn controlled_requirements_reject_oversized_text_and_metadata_without_truncation
     let mut large = task(&source);
     large.criteria[0].text = "界".repeat(MAX_BYTES);
     assert!(Requirements::capture(Path::new("C:/repo"), Some(&source), &[large]).is_err());
-    let tasks: Vec<_> = (0..100)
+    let mut full = task(&source);
+    full.goal = "x".repeat(32 * 1024);
+    full.criteria = (1..=50)
+        .map(|id| {
+            let mut c = full.criteria[0].clone();
+            c.id = id;
+            c.text = "y".repeat(1024);
+            c
+        })
+        .collect();
+    assert!(Requirements::capture(Path::new("C:/repo"), Some(&source), &[full]).is_ok());
+    let tasks: Vec<_> = (0..1000)
         .map(|id| {
             let mut t = task(&source);
             t.id = id;

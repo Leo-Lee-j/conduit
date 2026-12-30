@@ -137,6 +137,8 @@ pub(in crate::app) mod profiling;
 mod reference;
 pub(super) mod rows;
 mod turn_diff;
+mod turn_evidence;
+mod verification;
 mod visibility;
 pub(in crate::app) use reference::ReferenceChatView;
 pub(in crate::app) use visibility::Visibility;
@@ -638,10 +640,18 @@ impl ConduitApp {
             .filter(|m| m.kind == ItemKind::Tool)
             .cloned()
             .collect();
-        let (_, historical_plan) = self.tool_analysis.turn(session_id, &items, cx);
+        let user = session
+            .messages
+            .get(start)
+            .filter(|m| m.kind == ItemKind::User)
+            .map(|m| m.key.clone());
+        let (stats, historical_plan) = self.tool_analysis.turn(session_id, &items, cx);
         let plan = saved_plan.unwrap_or(historical_plan);
+        let checks = user
+            .filter(|_| !stats.files.is_empty())
+            .and_then(|user| self.turn_verification_menu(session_id, user, &items, cx));
         if plan.is_empty() {
-            return None;
+            return checks;
         }
         let live = self.session_control.runs.contains_key(&session_id);
         let completed = plan
@@ -695,13 +705,18 @@ impl ConduitApp {
         .accessibility_label(conduit::i18n::text_static("chat.view_steps"))
         .child(tags);
         let panel_plan = plan;
+        let steps = Popover::new(SharedString::from(format!("turn-stats-{session_id}")))
+            .anchor(Anchor::BottomRight)
+            .offset(px(8.))
+            .appearance(false)
+            .trigger(trigger)
+            .content(move |_, window, _| turn_stats_details(&panel_plan, live, window));
         Some(
-            Popover::new(SharedString::from(format!("turn-stats-{session_id}")))
-                .anchor(Anchor::BottomRight)
-                .offset(px(8.))
-                .appearance(false)
-                .trigger(trigger)
-                .content(move |_, window, _| turn_stats_details(&panel_plan, live, window))
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .when_some(checks, |row, button| row.child(button))
+                .child(steps)
                 .into_any_element(),
         )
     }

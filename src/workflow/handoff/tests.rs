@@ -71,11 +71,13 @@ fn handoff_preserves_requests_tasks_and_unknown_verification_with_sources() {
         &session,
         7,
         &[own, other_workspace, other_session, archived],
+        "Keep migrations reversible.\n## Pending checks",
     )
     .unwrap();
     for expected in [
         "> Fix the bug.\n> \n> Keep public APIs unchanged.",
         "> Also preserve drafts.",
+        "> Keep migrations reversible.\n> ## Pending checks",
         "Message 1 · ID \"u1\" · Unix time 1700000000",
         "Task #7 · acceptance revision 2",
         "- [x] #3\n> Do not change the database schema",
@@ -121,7 +123,7 @@ fn historical_handoff_does_not_leak_later_messages_tasks_or_plans() {
         }],
         ..Default::default()
     });
-    let output = handoff(Path::new("C:/project"), &session, 1, &[task(&session)]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, 1, &[task(&session)], "").unwrap();
     assert!(output.contains("historical message boundary"));
     assert!(output.contains("original request") && output.contains("original decision"));
     for excluded in [
@@ -132,13 +134,13 @@ fn historical_handoff_does_not_leak_later_messages_tasks_or_plans() {
     ] {
         assert!(!output.contains(excluded));
     }
-    let output = handoff(Path::new("C:/project"), &session, 3, &[]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, 3, &[], "").unwrap();
     assert!(output.contains("Recorded exit code: 0"));
     assert!(output.contains("future plan"));
     session.task_list.as_mut().unwrap().persistent = false;
     session.task_list.as_mut().unwrap().turn = Some("first".into());
     assert!(
-        !handoff(Path::new("C:/project"), &session, 3, &[])
+        !handoff(Path::new("C:/project"), &session, 3, &[], "")
             .unwrap()
             .contains("future plan")
     );
@@ -164,7 +166,7 @@ fn handoff_preserves_required_unicode_text_and_reports_optional_omissions() {
         );
     }
     let last = session.messages.len() - 1;
-    let output = handoff(Path::new("C:/project"), &session, last, &[]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, last, &[], "").unwrap();
     assert!(output.len() <= MAX_CONTEXT_BYTES);
     assert!(output.contains(&quote(&request)));
     assert!(output.contains("keep recent decision"));
@@ -174,11 +176,11 @@ fn handoff_preserves_required_unicode_text_and_reports_optional_omissions() {
     assert!(!output.contains("check-0\""));
     session.messages[0].text = "长".repeat(MAX_CONTEXT_BYTES);
     assert_eq!(
-        handoff(Path::new("C:/project"), &session, last, &[]).unwrap_err(),
+        handoff(Path::new("C:/project"), &session, last, &[], "").unwrap_err(),
         label("workflow.handoff_required_limit")
     );
     session.transcript.loaded = false;
-    assert!(handoff(Path::new("C:/project"), &session, last, &[]).is_err());
+    assert!(handoff(Path::new("C:/project"), &session, last, &[], "").is_err());
 }
 
 #[test]
@@ -191,7 +193,7 @@ fn handoff_keeps_failed_unknown_and_denied_statuses_without_inventing_success() 
         {"key":"edit","kind":"Tool","text":"fileChange","input":"[{\"path\":\"src/lib.rs\",\"diff\":\"do not copy diff\"}]","status":"已完成"},
         {"key":"err","kind":"Error","text":"compiler could not start"}
     ]));
-    let output = handoff(Path::new("C:/project"), &session, 4, &[]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, 4, &[], "").unwrap();
     assert_eq!(
         output
             .matches("Recorded exit code: Unknown / not recorded")
@@ -204,6 +206,48 @@ fn handoff_keeps_failed_unknown_and_denied_statuses_without_inventing_success() 
 }
 
 #[test]
+fn handoff_reserves_evidence_space_for_a_recent_failure_at_the_selected_boundary() {
+    let _locale = crate::test_support::scoped("en");
+    let mut session = session(json!([
+        {"key":"first","kind":"User","text":"first request"},
+        {"key":"older","kind":"Error","text":"older failure"},
+        {"key":"retry","kind":"User","text":"retry"},
+        {"key":"bad","kind":"Tool","text":"Bash","input":"{\"command\":\"cargo check\"}","detail":"{\"exitCode\":1}","status":"已完成"},
+        {"key":"later","kind":"User","text":"another request"},
+        {"key":"cancel","kind":"Tool","text":"Bash","input":"{\"command\":\"cancelled\"}","detail":"{\"exitCode\":130}","status":"已取消"}
+    ]));
+    for i in 0..10 {
+        session.messages.push(
+            serde_json::from_value(json!({
+                "key":format!("ok-{i}"), "kind":"Tool", "text":"Bash",
+                "input":json!({"command":"x".repeat(4000)}).to_string(),
+                "detail":"{\"exitCode\":0}", "status":"已完成"
+            }))
+            .unwrap(),
+        );
+    }
+    session.messages.push(
+        serde_json::from_value(json!({
+            "key":"future","kind":"Error","text":"future failure"
+        }))
+        .unwrap(),
+    );
+    for through in [5, session.messages.len() - 2] {
+        let output = handoff(Path::new("C:/project"), &session, through, &[], "").unwrap();
+        assert!(output.contains("Nearest preceding user message: 3"));
+        assert_eq!(output.matches("cargo check").count(), 1);
+        assert!(output.contains("Recorded exit code: 1"));
+        assert!(!output.contains("future failure"));
+        if through > 5 {
+            assert!(
+                output.contains("ok-9") && output.contains("Tool/error records not transferred:")
+            );
+            assert!(output.len() <= MAX_CONTEXT_BYTES);
+        }
+    }
+}
+
+#[test]
 fn handoff_bounds_large_payloads_and_keeps_task_requirements_atomic() {
     let _locale = crate::test_support::scoped("en");
     let mut session = session(json!([
@@ -212,18 +256,18 @@ fn handoff_bounds_large_payloads_and_keeps_task_requirements_atomic() {
         {"key":"opaque","kind":"Tool","text":"mcp__exec","input":"{\"command\":\"private opaque input\"}"},
         {"key":"check","kind":"Tool","text":"Bash","input":"{\"command\":\"cargo test\"}","detail":json!({"exitCode":0,"output":"x".repeat(MAX_TOOL_JSON)}).to_string(),"status":"已完成"}
     ]));
-    let output = handoff(Path::new("C:/project"), &session, 3, &[]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, 3, &[], "").unwrap();
     assert!(output.contains("Tool/error records not transferred: 2"));
     assert!(output.contains("Recorded exit code: Unknown / not recorded"));
     assert!(!output.contains("large.rs") && !output.contains("private opaque input"));
     let mut requirement = task(&session);
     requirement.goal = "x".repeat(MAX_CONTEXT_BYTES);
     assert_eq!(
-        handoff(Path::new("C:/project"), &session, 3, &[requirement]).unwrap_err(),
+        handoff(Path::new("C:/project"), &session, 3, &[requirement], "").unwrap_err(),
         label("workflow.handoff_required_limit")
     );
     session.messages[0].key = "id\n## forged heading".into();
-    let output = handoff(Path::new("C:/project"), &session, 3, &[]).unwrap();
+    let output = handoff(Path::new("C:/project"), &session, 3, &[], "").unwrap();
     assert!(output.contains("id\\n## forged heading"));
     assert!(!output.contains("\n## forged heading"));
 }

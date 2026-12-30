@@ -1036,7 +1036,18 @@ impl ConduitApp {
             .composer_session()
             .filter(|_| coding && branch_status.is_none())
             .and_then(|id| self.turn_stats_tags(id, cx));
-        let has_status_row = branch_status.is_some() || turn_stats.is_some();
+        let recovery = self
+            .composer_session()
+            .filter(|_| coding && branch_status.is_none())
+            .and_then(|id| self.recovery_button(id, cx));
+        let evidence = self
+            .composer_session()
+            .filter(|_| coding && branch_status.is_none())
+            .and_then(|id| self.turn_evidence_button(id, cx));
+        let has_status_row = branch_status.is_some()
+            || turn_stats.is_some()
+            || recovery.is_some()
+            || evidence.is_some();
         // Status, queued prompts, and the composer share the transcript column.
         let status_row = div().w_full().px(px(layout.gutter())).child(
             h_flex()
@@ -1053,6 +1064,8 @@ impl ConduitApp {
                 .pb(px(8.))
                 .flex_wrap()
                 .when_some(branch_status, |row, status| row.child(status))
+                .when_some(recovery, |row, button| row.child(button))
+                .when_some(evidence, |row, button| row.child(button))
                 .when_some(turn_stats, |row, tags| row.child(tags)),
         );
         let area = div()

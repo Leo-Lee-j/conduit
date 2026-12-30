@@ -16,6 +16,7 @@ pub(crate) fn ledger(workspace: &Path) -> Ledger {
         command: "test.exe --check".into(),
         cwd: "".into(),
         configuration: "configuration".into(),
+        config_id: None,
         requested_at_ms: 10,
         requirements: None,
         result: Some(ResultRecord {

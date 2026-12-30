@@ -16,6 +16,7 @@ pub(in crate::app) struct SentComposer {
 }
 
 pub(in crate::app) struct PendingTurn {
+    pub(super) automatic_review: Option<String>,
     pub(super) receipt: SaveReceipt,
     // SaveReceipt is single-use; retain its acknowledgement while Git exits.
     pub(super) saved: bool,
@@ -279,6 +280,9 @@ impl ConduitApp {
                 if let Some(reason) = self.child_resume_blocked(id) {
                     return Err(reason);
                 }
+                if let Some(key) = &pending.automatic_review {
+                    self.check_automatic_review(id, key)?;
+                }
                 pending.release.send(()).map_err(|_| {
                     conduit::i18n::text_static(
                         "runtime.saves.cli_wait_thread_exited_the_message_was",
@@ -456,6 +460,9 @@ impl ConduitApp {
                             }
                             _ => {}
                         }
+                    }
+                    if pending.automatic_review.is_some() {
+                        self.finish_ai_review(id, "", true, cx);
                     }
                     self.restore_unsent_turn(id, pending.before);
                     #[cfg(feature = "remote")]

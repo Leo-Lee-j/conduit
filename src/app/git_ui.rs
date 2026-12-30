@@ -1869,6 +1869,9 @@ impl ConduitApp {
             }
             match result {
                 Ok(result) => {
+                    if let Some(created) = result.parallel {
+                        self.finish_trial(*created, operation.probe.cancellation_requested(), cx);
+                    }
                     if let Some(created) = &result.worktree_created
                         && let Some(mut task) = task_worktree
                     {

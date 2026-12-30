@@ -861,6 +861,7 @@ impl ConduitApp {
             return;
         }
         let removed = self.store.workspaces.remove(index);
+        self.store.workflow.review_rules.remove(&removed.path);
         self.store.ui.workspace_colors.remove(&removed.path);
         self.store.ui.pinned_workspaces.remove(&removed.path);
         if self.workspace_color_target.as_ref() == Some(&removed.path) {
@@ -1968,6 +1969,7 @@ impl ConduitApp {
             .get(&provider)
             .and_then(|catalog| catalog.current.clone());
         let mut session = SessionRecord {
+            handoff: Default::default(),
             command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),

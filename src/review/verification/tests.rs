@@ -5,6 +5,56 @@ use std::{os::windows::process::CommandExt, sync::Arc};
 struct Repo(PathBuf);
 
 #[test]
+fn controlled_history_binds_config_turn_tasks_and_tree_independently() {
+    use evidence::Applicability;
+    use requirements::Requirements;
+    let repo = Repo::new();
+    let config = repo.config("exit 0");
+    let mut source = crate::app::tests::session();
+    source.transcript.loaded = true;
+    source.messages = serde_json::from_value(serde_json::json!([
+        {"kind":"User","key":"first","text":"Fix it"}
+    ]))
+    .unwrap();
+    let req = Requirements::capture(&repo.0, Some(&source), &[]).unwrap();
+    let mut ledger = Ledger::default();
+    let request = ledger.reserve(&config, Some(req.clone())).unwrap();
+    let mut result = evidence::tests::ledger(&repo.0).records()[0]
+        .result
+        .clone()
+        .unwrap();
+    let mut tree = result.snapshot.clone().unwrap();
+    result.outcome = Outcome::Exited(0);
+    assert!(ledger.finish(&request, result));
+    let ledger: Ledger = serde_json::from_slice(&serde_json::to_vec(&ledger).unwrap()).unwrap();
+    let record = ledger.latest(&config).unwrap();
+    assert_eq!(record.mismatch(&config, &req), None);
+    assert_eq!(record.applicability(Some(&tree)), Applicability::Matches);
+    tree.head.push('!');
+    assert_eq!(record.applicability(Some(&tree)), Applicability::Changed);
+    let edited = repo.config("exit 1");
+    assert_eq!(
+        ledger.latest(&edited).unwrap().mismatch(&edited, &req),
+        Some("workflow.check_config_changed")
+    );
+    let mut other = config.clone();
+    other.workspace.push("other");
+    assert!(ledger.latest(&other).is_none());
+    source.messages[0].text.push('!');
+    let changed = Requirements::capture(&repo.0, Some(&source), &[]).unwrap();
+    assert_eq!(
+        record.mismatch(&config, &changed),
+        Some("workflow.check_other_turn")
+    );
+    let mut legacy = record.clone();
+    legacy.requirements.as_mut().unwrap().turn = None;
+    assert_eq!(
+        legacy.mismatch(&config, &req),
+        Some("workflow.check_other_turn")
+    );
+}
+
+#[test]
 fn review_risk_respects_staged_and_unstaged_git_comparisons() {
     use crate::git::{ChangedFile, FileDiffScope, load_file_diff_scoped};
     use crate::review::risk::{Assessment, Reason};

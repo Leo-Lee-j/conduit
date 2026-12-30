@@ -21,6 +21,29 @@ pub(super) struct ReviewUi {
 fn label(key: &'static str) -> &'static str {
     conduit::i18n::text_static(key)
 }
+
+pub(super) fn patch_prompt(capture: &review::ai::Review, notes: String, lessons: String) -> String {
+    conduit::i18n::format(
+        "review.ai_prompt",
+        &[
+            ("path", capture.target.path.clone()),
+            ("source", capture.target.source.clone()),
+            ("fingerprint", capture.fingerprint.clone()),
+            ("notes", notes),
+            ("lessons", lessons),
+            (
+                "patch",
+                capture
+                    .patch
+                    .lines()
+                    .map(|line| format!("    {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        ],
+    )
+}
+
 fn diff_side(side: Side) -> DiffSide {
     match side {
         Side::Original => DiffSide::Original,
@@ -376,24 +399,7 @@ impl GitDiffDialog {
                 .reviews
                 .experience_context_for_patch(&capture.target.workspace, patch)
         };
-        let mut prompt = conduit::i18n::format(
-            "review.ai_prompt",
-            &[
-                ("path", self.file.path.clone()),
-                ("source", self.review_target().source),
-                ("fingerprint", self.review.fingerprint.clone()),
-                ("notes", self.notes.join("\n")),
-                ("lessons", lessons),
-                (
-                    "patch",
-                    patch
-                        .lines()
-                        .map(|line| format!("    {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-            ],
-        );
+        let mut prompt = patch_prompt(&capture, self.notes.join("\n"), lessons);
         if let Some(attention) = self.review_attention() {
             prompt.push_str("\n\n");
             prompt.push_str(&attention);
@@ -994,9 +1000,10 @@ mod risk_tests;
 mod tests;
 
 mod ai;
+mod automatic;
 mod configurations;
 mod follow_up;
 mod inbox;
 mod observation;
 mod preparation;
-mod verification;
+pub(super) mod verification;

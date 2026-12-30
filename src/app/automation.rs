@@ -95,7 +95,13 @@ impl ConduitApp {
         if self.store.scheduler.finish(session, failed, cancelled) {
             self.persist();
         }
-        if automatic || failed || cancelled || !self.writable || self.closing {
+        if automatic
+            || self.automatic_review(session).is_some()
+            || failed
+            || cancelled
+            || !self.writable
+            || self.closing
+        {
             return;
         }
         let Some(workspace) = self

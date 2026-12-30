@@ -703,17 +703,22 @@ impl ConduitApp {
         let target = task.workspace;
         let host = cx.weak_entity();
         window.close_dialog(cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let target = target.clone();
             let parent = parent.clone();
             let host = host.clone();
             let displayed = target.display().to_string();
             dialog
+                .confirm()
                 .title(conduit::i18n::text_static("workflow.cleanup"))
-                .content(move |body, _, _| {
-                    body.child(conduit::i18n::text_static("workflow.cleanup_hint"))
-                        .child(displayed.clone())
-                })
+                .ok_text(conduit::i18n::text_static("workflow.cleanup_confirm"))
+                .cancel_text(conduit::i18n::text_static("catalog.cancel"))
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .child(conduit::i18n::text_static("workflow.cleanup_hint"))
+                        .child(displayed),
+                )
                 .on_ok(move |_, _, cx| {
                     host.update(cx, |app, cx| {
                         if app.selected_workspace_path().as_ref() != Some(&target)

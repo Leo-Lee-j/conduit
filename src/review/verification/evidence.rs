@@ -122,7 +122,13 @@ impl BoundRun {
     /// Only compares the complete worktree at the last explicit check. Neither
     /// a matching tree nor exit zero proves coverage of the patch or requirements.
     pub fn applicability(&self, current: Option<&Snapshot>) -> Applicability {
-        let Some(result) = &self.record.result else {
+        self.record.applicability(current)
+    }
+}
+
+impl Record {
+    pub fn applicability(&self, current: Option<&Snapshot>) -> Applicability {
+        let Some(result) = &self.result else {
             return Applicability::Incomplete;
         };
         let Some(before) = &result.snapshot else {

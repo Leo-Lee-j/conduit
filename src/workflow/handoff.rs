@@ -10,6 +10,20 @@ const MAX_TOOL_BLOCK: usize = 8 * 1024;
 const MAX_TOOL_CONTEXT: usize = 24 * 1024;
 const MAX_TOOLS: usize = 48;
 
+/// Local conversation metadata. Never derive a recovery offer from display text.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HandoffState {
+    pub notes: String,
+    pub pending_compaction: Option<String>,
+}
+
+impl HandoffState {
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.pending_compaction.is_none()
+    }
+}
+
 fn label(key: &str) -> String {
     conduit::i18n::text(key)
 }
@@ -69,6 +83,7 @@ pub fn handoff(
     session: &SessionRecord,
     through: usize,
     tasks: &[WorkItem],
+    notes: &str,
 ) -> Result<String, String> {
     if !session.transcript.loaded || through >= session.messages.len() {
         return Err(error("workflow.transcript_unavailable"));
@@ -99,6 +114,13 @@ pub fn handoff(
         }
     }
 
+    if through + 1 == session.messages.len() && !notes.trim().is_empty() {
+        if notes.len() > MAX_CONTEXT_BYTES {
+            return Err(error("workflow.handoff_required_limit"));
+        }
+        required(&mut output, &section("workflow.handoff_notes"))?;
+        required(&mut output, &quote(notes))?;
+    }
     required(&mut output, &section("workflow.handoff_tasks"))?;
     if through + 1 == session.messages.len() {
         current_tasks(&mut output, workspace, session, tasks)?;
@@ -114,29 +136,60 @@ pub fn handoff(
     let mut remaining = (MAX_CONTEXT_BYTES - RESERVE)
         .saturating_sub(output.len() + history_header.len() + history_hint.len());
     let mut evidence = Vec::new();
-    let mut evidence_bytes = 0;
-    let mut tool_count = 0;
-    let mut omitted_tools = 0;
+    let mut tool_count = 0usize;
+    let mut recent_failure = None;
     for (index, item) in messages.iter().enumerate().rev() {
         if !matches!(item.kind, ItemKind::Tool | ItemKind::Error) {
             continue;
         }
         tool_count += 1;
-        let block = (tool_count <= MAX_TOOLS)
-            .then(|| tool_evidence(index, item))
-            .flatten();
-        if let Some(block) = block
-            && block.len() <= remaining
-            && evidence_bytes + block.len() <= MAX_TOOL_CONTEXT
+        if tool_count <= MAX_TOOLS
+            && let Some((block, failed)) = tool_evidence(index, item)
         {
-            remaining -= block.len();
-            evidence_bytes += block.len();
-            evidence.push(block);
-        } else {
-            omitted_tools += 1;
+            if failed && recent_failure.is_none() {
+                recent_failure = Some((index, block));
+            } else {
+                evidence.push(block);
+            }
         }
     }
-    if evidence.is_empty() {
+    // Reserve space for the most recent recorded failure first, even if
+    // subsequent successful calls alone would exhaust the evidence budget.
+    remaining = remaining.min(MAX_TOOL_CONTEXT);
+    let mut omitted_tools = tool_count;
+    if let Some((index, block)) = recent_failure {
+        let request = messages[..index]
+            .iter()
+            .rposition(|m| m.kind == ItemKind::User);
+        let heading = formatted(
+            "workflow.handoff_recent_failure",
+            &[(
+                "request",
+                request.map_or_else(
+                    || label("workflow.handoff_unknown"),
+                    |i| (i + 1).to_string(),
+                ),
+            )],
+        );
+        if heading.len() + block.len() <= remaining {
+            required(&mut output, &heading)?;
+            required(&mut output, &block)?;
+            remaining -= heading.len() + block.len();
+            omitted_tools -= 1;
+        } else {
+            // Preserve the record itself when only its annotation would overflow.
+            evidence.insert(0, block);
+        }
+    }
+    evidence.retain(|block| {
+        if block.len() > remaining {
+            return false;
+        }
+        remaining -= block.len();
+        omitted_tools -= 1;
+        true
+    });
+    if omitted_tools == tool_count {
         required(
             &mut output,
             &format!("\n{}", label("workflow.handoff_no_evidence")),
@@ -184,6 +237,47 @@ pub fn handoff(
     }
     if output.len() > MAX_CONTEXT_BYTES {
         return Err(error("workflow.context_limit"));
+    }
+    Ok(output)
+}
+
+/// A small supplement to the native summary, not a replay of the transcript.
+pub fn recovery(
+    workspace: &Path,
+    session: &SessionRecord,
+    tasks: &[WorkItem],
+) -> Result<String, String> {
+    if !session.transcript.loaded || session.handoff.pending_compaction.is_none() {
+        return Err(error("workflow.transcript_unavailable"));
+    }
+    let mut output = label("workflow.recovery_intro");
+    if !session.handoff.notes.trim().is_empty() {
+        required(&mut output, &section("workflow.handoff_notes"))?;
+        required(&mut output, &quote(&session.handoff.notes))?;
+    }
+    required(&mut output, &section("workflow.handoff_tasks"))?;
+    current_tasks(&mut output, workspace, session, tasks)?;
+    const LIMIT: usize = 32 * 1024;
+    if output.len() > LIMIT - RESERVE {
+        return Err(error("workflow.recovery_limit"));
+    }
+    if let Some((index, item)) = session
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, m)| m.kind == ItemKind::User)
+    {
+        let remaining = LIMIT - RESERVE - output.len();
+        let block = (item.text.len() <= remaining).then(|| message(index, item));
+        if let Some(block) = block.filter(|b| b.len() <= remaining) {
+            output.push_str(&block);
+        } else {
+            output.push_str(&formatted(
+                "workflow.recovery_omitted",
+                &[("index", (index + 1).to_string())],
+            ));
+        }
     }
     Ok(output)
 }
@@ -292,7 +386,9 @@ fn json(text: &str) -> Option<Value> {
         .flatten()
 }
 
-fn tool_evidence(index: usize, item: &ChatItem) -> Option<String> {
+fn tool_evidence(index: usize, item: &ChatItem) -> Option<(String, bool)> {
+    use crate::message_status::ToolStatus;
+    let mut failed = item.kind == ItemKind::Error || item.status == ToolStatus::Failed;
     let mut body = String::new();
     if item.kind == ItemKind::Error {
         if item.text.len() > MAX_TOOL_BLOCK / 2 {
@@ -323,6 +419,11 @@ fn tool_evidence(index: usize, item: &ChatItem) -> Option<String> {
                 .as_ref()
                 .and_then(|v| v.get("exitCode").or_else(|| v.get("exit_code")))
                 .and_then(Value::as_i64);
+            if matches!(item.status, ToolStatus::Completed | ToolStatus::Unspecified)
+                && exit.is_some_and(|code| code != 0)
+            {
+                failed = true;
+            }
             body.push_str(&formatted(
                 "workflow.handoff_exit",
                 &[(
@@ -410,7 +511,7 @@ fn tool_evidence(index: usize, item: &ChatItem) -> Option<String> {
         formatted("workflow.handoff_tool_status", &[("status", status)]),
         body
     );
-    (block.len() <= MAX_TOOL_BLOCK).then_some(block)
+    (block.len() <= MAX_TOOL_BLOCK).then_some((block, failed))
 }
 
 #[cfg(test)]

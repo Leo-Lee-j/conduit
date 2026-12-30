@@ -24,6 +24,8 @@ pub fn now() -> u64 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CodeQuery {
+    // Older reports retain WorkingTree and their original full-context fingerprints.
+    Automatic,
     WorkingTree {
         scope: git::FileDiffScope,
     },
@@ -40,6 +42,9 @@ pub enum CodeQuery {
 impl CodeQuery {
     pub fn read(&self, target: &Target, cancel: &AtomicBool) -> Result<String, String> {
         let result = match self {
+            Self::Automatic if target.source == "working-tree:All" => {
+                git::automatic_review_diff(&target.workspace, &target.path, cancel)
+            }
             Self::WorkingTree { scope } if target.source == format!("working-tree:{scope:?}") => {
                 git::review_file_diff(&target.workspace, &target.path, *scope, cancel)
             }

@@ -1578,6 +1578,7 @@ mod tests {
         };
         store.save_to(&path).unwrap();
         store.workspaces[0].sessions.push(SessionRecord {
+            handoff: Default::default(),
             command_observations: Default::default(),
             task_list: None,
             subagents: Default::default(),

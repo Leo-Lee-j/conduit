@@ -123,6 +123,8 @@ impl ReportState {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_rule: Option<u64>,
     pub key: String,
     pub session: u64,
     pub session_created_at: u64,
@@ -157,6 +159,7 @@ impl Review {
             .unwrap_or_default()
             .as_nanos();
         Ok(Self {
+            automatic_rule: None,
             key: fingerprint(&format!("{}:{now}:{nonce}", std::process::id())),
             session: 0,
             session_created_at: 0,

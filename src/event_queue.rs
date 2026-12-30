@@ -80,6 +80,7 @@ pub(crate) fn event_bytes(event: &Event) -> usize {
             event,
         } => thread_id.len() + turn_id.len() + event_bytes(event),
         Event::Subagent(agent) => agent.bytes(),
+        Event::ContextCompacted => 1,
         Event::NativeTurnCompleted { thread_id, turn_id } => thread_id.len() + turn_id.len(),
         Event::Delta { key, text }
         | Event::Text { key, text }
@@ -233,6 +234,7 @@ impl Sender {
                 | Event::ApprovalResolved { .. }
                 | Event::ApprovalCancelled(_)
                 | Event::Notice(_)
+                | Event::ContextCompacted
                 | Event::SessionNotice { .. }
         );
         let limit = MAX_EVENTS

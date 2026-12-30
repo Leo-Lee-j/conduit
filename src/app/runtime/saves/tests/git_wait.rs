@@ -61,6 +61,7 @@ fn complete_git() -> OperationResult {
         message: String::new(),
         error: None,
         worktree_created: None,
+        parallel: None,
     }
 }
 

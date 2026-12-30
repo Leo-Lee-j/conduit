@@ -233,6 +233,7 @@ pub fn prepare(
     session.messages.truncate(through);
     // The latest task snapshot may include operations after the fork point.
     session.task_list = None;
+    session.handoff = Default::default();
     session.transcript = Default::default();
     session.branching = Branching {
         points: vec![],

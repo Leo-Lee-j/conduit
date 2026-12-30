@@ -659,7 +659,13 @@ impl ConduitApp {
                     .iter()
                     .any(|message| message.kind == ItemKind::Assistant)
             });
-        let naming_snippet = (self.store.ui.auto_rename
+        let automatic_review = before
+            .as_ref()
+            .filter(|s| s.messages.is_empty())
+            .and_then(|_| self.automatic_review(id))
+            .map(|review| review.key.clone());
+        let naming_snippet = (automatic_review.is_none()
+            && self.store.ui.auto_rename
             && matches!(intent, crate::commands::RequestIntent::Message)
             && self.store.ui.naming_mode == NamingMode::FirstMessage
             && first_turn)
@@ -679,14 +685,14 @@ impl ConduitApp {
         .then(|| (provider, executable.clone()));
         // Same ownership that chose `cwd` above; UI selection never decides it.
         let design_confined = self.store.design.conversation_owner(id).is_some();
-        let tool_policy =
-            if self.store.scheduler.runs.iter().any(|run| {
+        let tool_policy = if automatic_review.is_some()
+            || self.store.scheduler.runs.iter().any(|run| {
                 run.session == Some(id) && run.status == crate::automation::Status::Running
             }) {
-                crate::cli_adapter::ToolPolicy::Automation
-            } else {
-                crate::cli_adapter::ToolPolicy::Chat
-            };
+            crate::cli_adapter::ToolPolicy::Automation
+        } else {
+            crate::cli_adapter::ToolPolicy::Chat
+        };
         let launch_permission =
             if design_confined && tool_policy != crate::cli_adapter::ToolPolicy::Automation {
                 self.store.media.policy(id).permission()
@@ -705,7 +711,7 @@ impl ConduitApp {
             intent: intent.clone(),
             provider,
             executable,
-            cwd,
+            cwd: cwd.clone(),
             additional_directories: Vec::new(),
             design_confined,
             prompt,
@@ -737,6 +743,7 @@ impl ConduitApp {
             .filter(|_| provider.descriptor().commands.is_some())
             .map(|context| self.chat_commands.catalog.begin(context));
         if let Some(run) = self.session_control.runs.get_mut(&id) {
+            run.launch_directory = cwd;
             run.launch_permission = launch_permission;
             run.usage_service = usage_service;
             run.intent = intent;
@@ -745,6 +752,7 @@ impl ConduitApp {
             run.status = conduit::i18n::text_static("runtime.saving_message").into();
             run.activity = run.status.clone();
             run.pending_save = Some(PendingTurn {
+                automatic_review,
                 receipt,
                 saved: false,
                 git_error: None,

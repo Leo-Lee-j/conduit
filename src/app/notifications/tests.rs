@@ -116,6 +116,7 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
                     message: message.into(),
                     error: error.map(str::to_owned),
                     worktree_created: None,
+                    parallel: None,
                 }))
                 .unwrap();
         }
@@ -279,6 +280,7 @@ fn git_progress_stop_keeps_interlock_until_completion(cx: &mut TestAppContext) {
                 error: (!succeeded_before_stop)
                     .then(|| conduit::i18n::text("git.operation_interrupted")),
                 worktree_created: None,
+                parallel: None,
             }))
             .unwrap();
         cx.update(|window, cx| {

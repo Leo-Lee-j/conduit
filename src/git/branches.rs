@@ -150,6 +150,7 @@ impl BranchRequest {
             | BranchAction::CheckoutRebase
             | BranchAction::CheckoutUpdate { .. }
             | BranchAction::Merge
+            | BranchAction::MergeTrial { .. }
             | BranchAction::Rebase
             | BranchAction::Continue(_)
             | BranchAction::Abort(_)
@@ -188,6 +189,7 @@ impl BranchRequest {
                 ..
             } => selected == Some(branch) || (remote == "." && named(destination)),
             BranchAction::Merge
+            | BranchAction::MergeTrial { .. }
             | BranchAction::Rebase
             | BranchAction::Continue(_)
             | BranchAction::Abort(_)
@@ -222,6 +224,9 @@ pub enum BranchAction {
         parent: PathBuf,
     },
     Merge,
+    MergeTrial {
+        path: PathBuf,
+    },
     Rebase,
     CheckoutRebase,
     Update {
@@ -768,9 +773,21 @@ pub(super) fn operate_branch(
                 )?;
                 Ok(conduit::i18n::text("workflow.cleaned"))
             }
-            BranchAction::Merge | BranchAction::Rebase => {
+            BranchAction::Merge | BranchAction::MergeTrial { .. } | BranchAction::Rebase => {
                 let branch = selected()?;
-                let merging = matches!(request.action, BranchAction::Merge);
+                let merging = !matches!(request.action, BranchAction::Rebase);
+                if let BranchAction::MergeTrial { path } = &request.action {
+                    let checked = parallel::compare(
+                        workspace,
+                        &request.expected,
+                        path,
+                        &branch.name,
+                        cancel,
+                    )?;
+                    if !checked.mergeable || &checked.branch != branch {
+                        bail!(conduit::i18n::text("workflow.trial_changed"));
+                    }
+                }
                 let names = [
                     (
                         "source",
@@ -919,6 +936,7 @@ pub(super) fn operate_branch(
     })();
     match result {
         Ok(message) => OperationResult {
+            parallel: None,
             retry_completed: false,
             retry_tag: None,
             committed: false,
@@ -927,6 +945,7 @@ pub(super) fn operate_branch(
             worktree_created: created,
         },
         Err(error) => OperationResult {
+            parallel: None,
             retry_completed: false,
             retry_tag: None,
             committed: false,

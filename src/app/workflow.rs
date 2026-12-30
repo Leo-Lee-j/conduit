@@ -1,11 +1,14 @@
-//! Project task and preset sidebar. Every model invocation starts from a draft.
+//! Project tasks, explicit parallel runs, handoffs and session drafts.
 use super::plugin_ui::right::{RightBody, RightView};
 use super::*;
 use crate::workflow::{self, Criterion, Preset, TaskStatus, WorkItem};
 use conduit::plugins::{builtins, ids::ViewId, state::ViewInstanceKey};
 use gpui_kit::component::tag::Tag;
 mod branching;
+mod lessons;
 mod presets;
+mod recovery;
+mod trials;
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
@@ -46,6 +49,7 @@ enum Page {
     Tasks,
     Presets,
     Handoff,
+    Lessons,
 }
 
 pub(super) struct SessionDraft<'a> {
@@ -54,6 +58,20 @@ pub(super) struct SessionDraft<'a> {
     pub title: &'a str,
     pub prompt: &'a str,
     pub preset: Option<&'a Preset>,
+}
+
+#[derive(Default)]
+struct HandoffState {
+    generated: Option<(String, String)>, // actual message boundary and unedited text
+    alternate: Option<(String, String)>,
+}
+
+#[derive(Default)]
+struct HandoffDraft {
+    through: String,
+    notes: String,
+    context: String,
+    state: HandoffState,
 }
 
 pub(super) struct WorkflowPanel {
@@ -66,10 +84,13 @@ pub(super) struct WorkflowPanel {
     preset_name: Entity<InputState>,
     preset_prompt: Entity<TextareaState>,
     preset_extensions: presets::Fields,
+    lessons: lessons::Fields,
     through: Entity<InputState>,
+    notes: Entity<TextareaState>,
     context: Entity<TextareaState>,
     source_session: Option<u64>,
-    handoff_drafts: BTreeMap<Option<u64>, (String, String)>,
+    handoff: HandoffState,
+    handoff_drafts: BTreeMap<Option<u64>, HandoffDraft>,
     editing: Option<u64>,
     show_archived: bool,
     error: Option<String>,
@@ -88,7 +109,7 @@ impl ConduitApp {
                     .and_then(|id| self.session(id))
                     .map_or(0, |s| s.messages.len());
                 panel.update(cx, |panel, cx| {
-                    panel.select_source(source, through, window, cx)
+                    panel.select_source(source, through, self, window, cx)
                 });
             } else {
                 self.open_workflow_at(None, None, window, cx);
@@ -170,14 +191,6 @@ impl ConduitApp {
         let through = source_session
             .and_then(|id| self.session(id))
             .map_or(0, |s| message.map_or(s.messages.len(), |i| i + 1));
-        // The app entity is already being updated by the message click handler.
-        // Prepare the initial preview from `self` before the panel reads its host.
-        let handoff = message.map(|index| {
-            let session = source_session
-                .and_then(|id| self.session(id))
-                .ok_or_else(|| label("workflow.select_session").to_owned())?;
-            workflow::handoff(&workspace, session, index, &self.store.workflow.tasks)
-        });
         let host = cx.entity();
         let view = self
             .workflow_panels
@@ -200,12 +213,23 @@ impl ConduitApp {
                     });
                     let through =
                         cx.new(|cx| InputState::new(window, cx).default_value(through.to_string()));
+                    let notes = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .default_value(
+                                source_session
+                                    .and_then(|id| self.session(id))
+                                    .map(|s| s.handoff.notes.clone())
+                                    .unwrap_or_default(),
+                            )
+                            .placeholder(label("workflow.handoff_notes_hint"))
+                    });
                     let context = cx.new(|cx| {
                         TextareaState::new(window, cx).placeholder(label("workflow.context_hint"))
                     });
                     let subscriptions = vec![
                         cx.observe(&host, |_, _, cx| cx.notify()),
                         cx.observe(&through, |_, _, cx| cx.notify()),
+                        cx.observe(&notes, |_, _, cx| cx.notify()),
                     ];
                     WorkflowPanel {
                         host: host.downgrade(),
@@ -221,9 +245,12 @@ impl ConduitApp {
                         preset_name,
                         preset_prompt,
                         preset_extensions: presets::Fields::new(window, cx),
+                        lessons: lessons::Fields::new(window, cx),
                         through,
+                        notes,
                         context,
                         source_session,
+                        handoff: HandoffState::default(),
                         handoff_drafts: BTreeMap::new(),
                         editing: None,
                         show_archived: archived,
@@ -233,14 +260,17 @@ impl ConduitApp {
                     }
                 })
             });
-        if let Some(handoff) = handoff {
+        if let Some(index) = message {
             view.update(cx, |panel, cx| {
-                panel.select_source(source_session, through, window, cx);
+                panel.select_source(source_session, through, self, window, cx);
                 panel.page = Page::Handoff;
                 panel.through.update(cx, |input, cx| {
                     input.set_value(through.to_string(), window, cx)
                 });
-                panel.apply_handoff(handoff, window, cx);
+                // The host is already being updated. Read notes only after restoring
+                // the selected session's draft, without re-borrowing the host entity.
+                let result = panel.build_handoff(self, index, cx);
+                panel.apply_handoff(result, window, cx);
             });
         }
         if let Some(task) = selected_task {
@@ -332,6 +362,7 @@ impl WorkflowPanel {
         &mut self,
         source: Option<u64>,
         through: usize,
+        app: &ConduitApp,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -340,20 +371,33 @@ impl WorkflowPanel {
         }
         self.handoff_drafts.insert(
             self.source_session,
-            (
-                self.through.read(cx).value().to_string(),
-                self.context.read(cx).value().to_string(),
-            ),
+            HandoffDraft {
+                through: self.through.read(cx).value().to_string(),
+                notes: self.notes.read(cx).value().to_string(),
+                context: self.context.read(cx).value().to_string(),
+                state: std::mem::take(&mut self.handoff),
+            },
         );
         self.source_session = source;
-        let (through, context) = self
+        let draft = self
             .handoff_drafts
             .remove(&source)
-            .unwrap_or_else(|| (through.to_string(), String::new()));
+            .unwrap_or_else(|| HandoffDraft {
+                through: through.to_string(),
+                notes: source
+                    .and_then(|id| app.session(id))
+                    .map(|s| s.handoff.notes.clone())
+                    .unwrap_or_default(),
+                context: String::new(),
+                state: HandoffState::default(),
+            });
+        self.handoff = draft.state;
         self.through
-            .update(cx, |input, cx| input.set_value(through, window, cx));
+            .update(cx, |input, cx| input.set_value(draft.through, window, cx));
+        self.notes
+            .update(cx, |input, cx| input.set_value(draft.notes, window, cx));
         self.context
-            .update(cx, |input, cx| input.set_value(context, window, cx));
+            .update(cx, |input, cx| input.set_value(draft.context, window, cx));
         self.error = None;
         cx.notify();
     }
@@ -652,21 +696,58 @@ impl WorkflowPanel {
         self.result(result, cx);
     }
 
-    fn prepare_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.host().and_then(|host| {
-            let app = host.read(cx);
-            let session = self
-                .source_session
-                .and_then(|id| {
-                    app.store
-                        .workspaces
-                        .iter()
-                        .find(|w| w.path == self.workspace)?
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == id)
+    fn save_handoff_notes(&mut self, cx: &mut Context<Self>) {
+        let notes = self.notes.read(cx).value();
+        let result = self.write(cx, |app, _| {
+            if notes.len() > 16 * 1024 {
+                return Err(label("workflow.handoff_notes_limit").into());
+            }
+            let session = app
+                .store
+                .workspaces
+                .iter_mut()
+                .find(|w| w.path == self.workspace)
+                .and_then(|w| {
+                    w.sessions
+                        .iter_mut()
+                        .find(|s| Some(s.id) == self.source_session && !s.is_subagent)
                 })
                 .ok_or_else(|| label("workflow.select_session").to_owned())?;
+            session.handoff.notes = notes.to_string();
+            Ok(())
+        });
+        self.result(result, cx);
+    }
+
+    fn build_handoff(
+        &self,
+        app: &ConduitApp,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Result<String, String> {
+        let session = self
+            .source_session
+            .and_then(|id| {
+                app.store
+                    .workspaces
+                    .iter()
+                    .find(|w| w.path == self.workspace)?
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id)
+            })
+            .ok_or_else(|| label("workflow.select_session").to_owned())?;
+        workflow::handoff(
+            &self.workspace,
+            session,
+            index,
+            &app.store.workflow.tasks,
+            &self.notes.read(cx).value(),
+        )
+    }
+
+    fn prepare_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.host().and_then(|host| {
             let index = self
                 .through
                 .read(cx)
@@ -675,7 +756,7 @@ impl WorkflowPanel {
                 .ok()
                 .and_then(|i| i.checked_sub(1))
                 .ok_or_else(|| label("workflow.invalid_message").to_owned())?;
-            workflow::handoff(&self.workspace, session, index, &app.store.workflow.tasks)
+            self.build_handoff(host.read(cx), index, cx)
         });
         self.apply_handoff(result, window, cx);
     }
@@ -686,11 +767,98 @@ impl WorkflowPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(text) = &result {
-            self.context
-                .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        let through = self.through.read(cx).value().to_string();
+        let original = self.context.read(cx).value().to_string();
+        let previous = self
+            .handoff
+            .generated
+            .as_ref()
+            .map(|(n, _)| n.clone())
+            .unwrap_or_default();
+        let edited = !original.is_empty()
+            && self
+                .handoff
+                .generated
+                .as_ref()
+                .is_none_or(|(_, text)| *text != original);
+        if (result.is_err() || edited) && !previous.is_empty() {
+            self.through.update(cx, |input, cx| {
+                input.set_value(previous.clone(), window, cx)
+            });
         }
-        self.result(result, cx);
+        let text = match result {
+            Err(error) => return self.result::<()>(Err(error), cx),
+            Ok(text) => text,
+        };
+        if !edited || original == text {
+            self.set_handoff(through, text, window, cx);
+            return;
+        }
+        let source = self.source_session;
+        let panel = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (panel, original, previous, through, text) = (
+                panel.clone(),
+                original.clone(),
+                previous.clone(),
+                through.clone(),
+                text.clone(),
+            );
+            dialog
+                .confirm()
+                .title(label("workflow.handoff_edited"))
+                .description(conduit::i18n::format(
+                    "workflow.handoff_replace_hint",
+                    &[("index", through.clone())],
+                ))
+                .cancel_text(label("workflow.handoff_keep"))
+                .ok_text(label("workflow.handoff_new"))
+                .on_ok(move |_, window, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        if panel.source_session != source
+                            || panel.context.read(cx).value().as_ref() != original.as_str()
+                        {
+                            return;
+                        }
+                        panel.handoff.alternate = Some((previous.clone(), original.clone()));
+                        panel.set_handoff(through.clone(), text.clone(), window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn set_handoff(
+        &mut self,
+        through: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.through
+            .update(cx, |input, cx| input.set_value(through.clone(), window, cx));
+        self.context
+            .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        self.handoff.generated = Some((through, text));
+        self.result(Ok(()), cx);
+    }
+
+    fn swap_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((through, text)) = self.handoff.alternate.take() else {
+            return;
+        };
+        let previous = self
+            .handoff
+            .generated
+            .take()
+            .map(|(n, _)| n)
+            .unwrap_or_default();
+        self.handoff.alternate = Some((previous, self.context.read(cx).value().to_string()));
+        self.set_handoff(through, text, window, cx);
+        // A restored manual draft must still ask before being overwritten.
+        if let Some((_, baseline)) = &mut self.handoff.generated {
+            baseline.clear();
+        }
     }
 
     fn send_handoff(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
@@ -871,6 +1039,19 @@ impl WorkflowPanel {
                         })),
                 );
             }
+            if task.status == TaskStatus::Done && !task.archived {
+                card = card.child(
+                    Button::new(("lesson-suggest", id))
+                        .small()
+                        .label(label("workflow.lesson_suggest"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.page = Page::Lessons;
+                            this.lessons.select_task(id, window, cx);
+                            this.error = None;
+                            cx.notify();
+                        })),
+                );
+            }
             let workspace = self.workspace.clone();
             if let Ok(host) = self.host() {
                 for session in &task.sessions {
@@ -1017,7 +1198,7 @@ impl WorkflowPanel {
                             })),
                     ),
             );
-            page = page.child(card);
+            page = page.child(card.child(self.trial_controls(task, writable, cx)));
         }
         if tasks.len() > self.shown {
             page = page.child(
@@ -1235,6 +1416,14 @@ impl WorkflowPanel {
 
     fn handoff_page(&self, writable: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
+        let changed = self.host().ok().is_some_and(|host| {
+            self.source_session
+                .and_then(|id| host.read(cx).session(id))
+                .is_some_and(|s| {
+                    !s.is_subagent
+                        && s.handoff.notes.as_str() != self.notes.read(cx).value().as_ref()
+                })
+        });
         v_flex()
             .gap_2()
             .child(format!(
@@ -1255,11 +1444,48 @@ impl WorkflowPanel {
             .child(label("workflow.through"))
             .child(Input::new(&self.through))
             .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(label("workflow.handoff_notes"))
+                    .child(
+                        Button::new("handoff-save-notes")
+                            .small()
+                            .label(label("workflow.handoff_save_notes"))
+                            .disabled(!writable || !changed)
+                            .on_click(cx.listener(|panel, _, _, cx| panel.save_handoff_notes(cx))),
+                    ),
+            )
+            .child(Textarea::new(&self.notes).h(px(80.)))
+            .child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .text_color(rgb(palette().muted))
+                    .child(label("workflow.handoff_notes_scope")),
+            )
+            .child(
                 Button::new("handoff-prepare")
                     .small()
                     .label(label("workflow.prepare_context"))
                     .on_click(cx.listener(|this, _, window, cx| this.prepare_handoff(window, cx))),
             )
+            .when_some(self.handoff.generated.as_ref(), |body, (through, _)| {
+                body.when(!through.is_empty(), |body| {
+                    body.child(conduit::i18n::format(
+                        "workflow.handoff_range",
+                        &[("index", through.clone())],
+                    ))
+                })
+            })
+            .when(self.handoff.alternate.is_some(), |body| {
+                body.child(
+                    Button::new("handoff-swap")
+                        .small()
+                        .label(label("workflow.handoff_swap"))
+                        .on_click(cx.listener(|panel, _, w, cx| panel.swap_handoff(w, cx))),
+                )
+            })
             .child(Textarea::new(&self.context).h(px(220.)))
             .child(
                 h_flex()
@@ -1348,6 +1574,7 @@ impl Render for WorkflowPanel {
             ("tasks", Page::Tasks, "workflow.tasks"),
             ("presets", Page::Presets, "workflow.presets"),
             ("handoff", Page::Handoff, "workflow.handoff"),
+            ("lessons", Page::Lessons, "workflow.lesson_tab"),
         ] {
             tabs = tabs.child(
                 Button::new(id)
@@ -1410,6 +1637,7 @@ impl Render for WorkflowPanel {
                 Page::Tasks => self.task_page(writable, cx),
                 Page::Presets => self.preset_page(writable, cx),
                 Page::Handoff => self.handoff_page(writable, cx),
+                Page::Lessons => self.lessons_page(writable, cx),
             }))
     }
 }

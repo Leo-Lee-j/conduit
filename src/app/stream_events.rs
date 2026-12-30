@@ -84,6 +84,16 @@ impl ConduitApp {
             ) {
                 continue;
             }
+            let event = if matches!(event, Event::ContextCompacted) {
+                let run = self.session_control.runs.get_mut(&id).unwrap();
+                if run.context_compacted || run.runtime.is_cancelled() {
+                    continue;
+                }
+                run.context_compacted = true;
+                Event::Notice(conduit::i18n::text("commands.compacted"))
+            } else {
+                event
+            };
             // Transient previews have their own entity invalidation and never enter history.
             if let Event::FileProposal { key, update } = event {
                 if let Some(root) = self
@@ -401,6 +411,18 @@ impl ConduitApp {
                         );
                     }
                     let finished_run = self.session_control.runs.remove(&id);
+                    if let Some(run) = &finished_run
+                        && error.is_none()
+                        && !cancelled
+                        && !run.runtime.is_cancelled()
+                        && let Some(session) = self.session_mut(id)
+                    {
+                        if run.context_compacted {
+                            session.handoff.pending_compaction = Some(run.usage_key.clone());
+                        } else if matches!(run.intent, crate::commands::RequestIntent::Message) {
+                            session.handoff.pending_compaction = None;
+                        }
+                    }
                     #[cfg(feature = "remote")]
                     if let Some(run) = &finished_run
                         && matches!(run.intent, crate::commands::RequestIntent::Message)
@@ -658,6 +680,15 @@ impl ConduitApp {
                                     model: None,
                                 }));
                         }
+                    }
+                    if error.is_none()
+                        && !cancelled
+                        && finished_run.as_ref().is_some_and(|run| {
+                            !run.runtime.is_cancelled()
+                                && matches!(run.intent, crate::commands::RequestIntent::Message)
+                        })
+                    {
+                        self.schedule_turn_review(id, &prefix, cx);
                     }
                 }
                 Event::CleanupBlocked(error) => {

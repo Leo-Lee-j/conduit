@@ -10,7 +10,9 @@ pub const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 const MAX_ITEMS: usize = 500;
 
 mod handoff;
-pub use handoff::handoff;
+pub mod lessons;
+pub mod trials;
+pub use handoff::{HandoffState, handoff, recovery};
 
 fn error(key: &'static str) -> String {
     conduit::i18n::text(key)
@@ -303,6 +305,12 @@ impl Preset {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workflow {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trials: Vec<trials::Trial>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub review_rules: std::collections::BTreeMap<PathBuf, (Provider, u64)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lessons: Vec<lessons::Lesson>,
     pub tasks: Vec<WorkItem>,
     pub presets: Vec<Preset>,
     pub artifacts: Vec<crate::artifacts::Artifact>,
@@ -312,6 +320,21 @@ pub struct Workflow {
 }
 
 impl Workflow {
+    pub fn set_reviewer(
+        &mut self,
+        workspace: &Path,
+        provider: Option<Provider>,
+    ) -> Result<(), String> {
+        if let Some(provider) = provider {
+            let revision = self.allocate()?;
+            self.review_rules
+                .insert(workspace.to_owned(), (provider, revision));
+        } else {
+            self.review_rules.remove(workspace);
+        }
+        Ok(())
+    }
+
     fn allocate(&mut self) -> Result<u64, String> {
         let max = self
             .tasks
@@ -321,6 +344,9 @@ impl Workflow {
             .chain(self.artifacts.iter().map(|a| a.id))
             .chain(self.environments.iter().map(|e| e.id))
             .chain(self.run_configs.iter().map(|config| config.id))
+            .chain(self.lessons.iter().map(|lesson| lesson.id))
+            .chain(self.trials.iter().map(|trial| trial.id))
+            .chain(self.review_rules.values().map(|(_, revision)| *revision))
             .max()
             .unwrap_or(0)
             .max(self.next_id);
@@ -685,18 +711,18 @@ mod tests {
             .unwrap()
         })
         .collect();
-        let context = handoff(Path::new("C:/project"), &session, 2, &[]).unwrap();
+        let context = handoff(Path::new("C:/project"), &session, 2, &[], "").unwrap();
         assert!(context.contains("first") && context.contains("answer"));
         assert!(!context.contains("private tool payload") && !context.contains("later"));
         session.messages[2].text = "长".repeat(MAX_CONTEXT_BYTES);
-        let context = handoff(Path::new("C:/project"), &session, 2, &[]).unwrap();
+        let context = handoff(Path::new("C:/project"), &session, 2, &[], "").unwrap();
         assert!(context.len() <= MAX_CONTEXT_BYTES);
         assert!(context.contains(&conduit::i18n::format(
             "workflow.context_omitted",
             &[("count", "1".into())]
         )));
         session.transcript.loaded = false;
-        assert!(handoff(Path::new("C:/project"), &session, 2, &[]).is_err());
+        assert!(handoff(Path::new("C:/project"), &session, 2, &[], "").is_err());
     }
 
     #[test]

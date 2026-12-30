@@ -100,6 +100,7 @@ pub(super) struct TurnFileStats {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct FileStat {
+    pub(super) deleted: bool,
     pub(super) added: usize,
     pub(super) removed: usize,
 }
@@ -201,6 +202,7 @@ pub(super) fn turn_file_stats(session: &SessionRecord) -> TurnFileStats {
 
 pub(super) struct ActiveRun {
     pub(super) usage_key: String,
+    pub(super) context_compacted: bool,
     pub(super) usage_service: String,
     pub(super) usage_input_baseline: Option<u64>,
     pub(super) usage_cached_baseline: Option<u64>,
@@ -217,6 +219,8 @@ pub(super) struct ActiveRun {
     pub(super) cleanup_error: Option<String>,
     /// Git worktree shared by this turn's files and index.
     pub(super) worktree: PathBuf,
+    /// Exact CLI launch directory, which can be narrower than the Git worktree.
+    pub(super) launch_directory: PathBuf,
     /// Branch associated with this turn, retained if external Git changes HEAD.
     pub(super) branch: Option<String>,
     pub(super) approvals: ApprovalQueue,
@@ -295,6 +299,7 @@ impl ActiveRun {
                     .as_nanos()
             ),
             usage_service: "cli".into(),
+            context_compacted: false,
             usage_input_baseline: completed_usage
                 .input_tokens_known
                 .then_some(completed_usage.input_tokens),
@@ -309,6 +314,7 @@ impl ActiveRun {
             pending_save: None,
             cleanup_error: None,
             branch: git::worktree_branch(&worktree),
+            launch_directory: worktree.clone(),
             worktree,
             approvals: ApprovalQueue::default(),
             expanded_approvals: HashSet::new(),

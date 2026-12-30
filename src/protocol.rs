@@ -65,6 +65,7 @@ pub struct Approval {
 }
 #[derive(Clone, Debug)]
 pub enum Event {
+    ContextCompacted,
     Child {
         thread_id: String,
         turn_id: String,
@@ -1031,8 +1032,7 @@ impl Protocol {
                 if self.codex_compacting() && p["item"]["type"] == "contextCompaction" =>
             {
                 step.done = true;
-                step.events
-                    .push(Event::Notice(conduit::i18n::text("commands.compacted")));
+                self.presentation.compacted(&mut step);
             }
             "item/agentMessage/delta" => step.events.push(Event::Delta {
                 key: text(p, "itemId").into(),

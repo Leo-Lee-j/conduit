@@ -5,6 +5,138 @@ use super::{
 use gpui_kit::{AppContext as _, TestAppContext};
 
 #[gpui_kit::test]
+fn turn_verification_only_offers_successful_edits_of_the_idle_latest_turn(cx: &mut TestAppContext) {
+    use crate::run_configs::{RunConfig, Template};
+    let _locale = crate::test_support::scoped("en");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "turn-verification");
+    cx.update(|_,cx| app.update(cx, |app,cx| {
+        app.startup = None;
+        app.store.workflow.run_configs.push(RunConfig {
+            id: 1, workspace: root, cwd: "src".into(), name: "Check".into(), env: vec![], ready: None,
+            template: Template::Command { program: "cargo".into(), args: vec!["test".into()] },
+        });
+        app.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
+            {"key":"u","kind":"User","text":"change"},
+            {"key":"edit","kind":"Tool","text":"Write","input":serde_json::json!({"file_path":"src/lib.rs","content":"new"}).to_string(),"status":"已失败"}
+        ])).unwrap();
+        assert!(app.turn_stats_tags(1,cx).is_none());
+        app.session_mut(1).unwrap().messages[1].status = "已完成".into();
+        assert!(app.turn_stats_tags(1,cx).is_some());
+        let _sender = crate::app::queue::tests::running(app,1);
+        assert!(app.turn_stats_tags(1,cx).is_none());
+        app.session_control.runs.remove(&1);
+        let next = serde_json::from_value(serde_json::json!({"key":"u2","kind":"User","text":"next"})).unwrap();
+        app.session_mut(1).unwrap().messages.push(next);
+        assert!(app.turn_stats_tags(1,cx).is_none());
+    }));
+}
+
+#[gpui_kit::test]
+fn handoff_saves_pinned_notes_and_restores_the_source_after_reopening(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::scoped("en");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "pinned-handoff");
+    let panel = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.activate_workflow(window, cx);
+            app.workflow_panels[&root].clone()
+        })
+    });
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.notes.update(cx, |input, cx| {
+                input.set_value("keep public API", window, cx)
+            });
+            panel.save_handoff_notes(cx);
+            assert!(panel.error.is_none());
+            panel.notes.update(cx, |input, cx| {
+                input.set_value("过".repeat(6000), window, cx)
+            });
+            panel.save_handoff_notes(cx);
+            assert!(panel.error.is_some());
+        });
+        let reopened = app.update(cx, |app, cx| {
+            let data = serde_json::to_vec(app.session(1).unwrap()).unwrap();
+            *app.session_mut(1).unwrap() = serde_json::from_slice(&data).unwrap();
+            app.workflow_panels.remove(&root);
+            app.activate_workflow(window, cx);
+            app.workflow_panels[&root].clone()
+        });
+        reopened.update(cx, |panel, cx| {
+            assert_eq!(panel.notes.read(cx).value().as_ref(), "keep public API");
+            panel
+                .notes
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            panel.save_handoff_notes(cx);
+            assert!(panel.error.is_none());
+        });
+        assert!(app.read(cx).session(1).unwrap().handoff.is_empty());
+        assert!(app.read(cx).session(2).unwrap().handoff.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn handoff_compaction_is_success_bound_and_appends_once_without_dropping_files(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::{Event, queue::tests::running};
+    let _locale = crate::test_support::scoped("en");
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "recovery-handoff");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            app.session_mut(1).unwrap().handoff.notes = "Keep the API".into();
+            app.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
+                {"key":"u","kind":"User","text":"fix parser"}
+            ]))
+            .unwrap();
+            for (failed, cancelled) in
+                [(true, false), (false, true), (false, false), (false, false)]
+            {
+                let sender = running(app, 1);
+                let ticket = app.session_control.runs[&1].usage_key.clone();
+                sender.send(Event::ContextCompacted).unwrap();
+                sender.send(Event::ContextCompacted).unwrap();
+                sender
+                    .send(Event::Finished {
+                        error: failed.then(|| "failed".into()),
+                        cancelled,
+                    })
+                    .unwrap();
+                app.poll_streams(window, cx);
+                let state = &app.session(1).unwrap().handoff;
+                if failed || cancelled {
+                    assert!(state.pending_compaction.is_none());
+                    continue;
+                }
+                assert_eq!(state.pending_compaction.as_deref(), Some(ticket.as_str()));
+                let data = serde_json::to_vec(state).unwrap();
+                app.session_mut(1).unwrap().handoff = serde_json::from_slice(&data).unwrap();
+                let text = crate::workflow::recovery(&root, app.session(1).unwrap(), &[]).unwrap();
+                assert!(text.contains("Keep the API") && text.contains("fix parser"));
+                app.selected_session = Some(2);
+                assert!(!app.append_recovery(1, &ticket, &text, window, cx));
+                app.selected_session = Some(1);
+                app.input
+                    .update(cx, |input, cx| input.set_value("original", window, cx));
+                assert!(app.attach_paths(&[root.join("offline.cmd")], window, cx));
+                assert!(!app.append_recovery(1, "stale", &text, window, cx));
+                assert!(app.append_recovery(1, &ticket, &text, window, cx));
+                assert!(!app.append_recovery(1, &ticket, &text, window, cx));
+                assert_eq!(
+                    app.input.read(cx).value().as_ref(),
+                    format!("original\n\n{text}")
+                );
+                assert_eq!(app.current_files().unwrap().references.len(), 1);
+                assert!(app.session_control.runs.is_empty());
+            }
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn handoff_drafts_follow_the_selected_session_and_restore_on_return(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = crate::app::queue::tests::fixture(cx, "workflow-handoff-sources");
@@ -27,6 +159,9 @@ fn handoff_drafts_follow_the_selected_session_and_restore_on_return(cx: &mut Tes
                 panel.context.update(cx, |input, cx| {
                     input.set_value("edited handoff A", window, cx)
                 });
+                panel
+                    .notes
+                    .update(cx, |input, cx| input.set_value("decision A", window, cx));
             });
             let mut second = app.session(1).unwrap().clone();
             second.id = 3;
@@ -35,6 +170,7 @@ fn handoff_drafts_follow_the_selected_session_and_restore_on_return(cx: &mut Tes
             app.activate_workflow(window, cx);
             assert_eq!(panel.read(cx).source_session, Some(3));
             assert!(panel.read(cx).context.read(cx).value().is_empty());
+            assert!(panel.read(cx).notes.read(cx).value().is_empty());
             panel.read(cx).context.clone().update(cx, |input, cx| {
                 input.set_value("edited handoff B", window, cx)
             });
@@ -46,6 +182,7 @@ fn handoff_drafts_follow_the_selected_session_and_restore_on_return(cx: &mut Tes
                 "edited handoff A"
             );
             assert_eq!(panel.read(cx).through.read(cx).value().as_ref(), "1");
+            assert_eq!(panel.read(cx).notes.read(cx).value().as_ref(), "decision A");
             app.selected_session = Some(3);
             app.activate_workflow(window, cx);
             assert_eq!(
@@ -557,49 +694,6 @@ fn preset_editor_preserves_configuration_until_explicit_sync(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn message_handoff_preserves_task_and_preset_drafts(cx: &mut TestAppContext) {
-    let _locale = crate::test_support::chinese();
-    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "review-draft-loss");
-    let panel = cx.update(|window, cx| {
-        app.update(cx, |this, cx| {
-            this.persistence.flush();
-            this.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
-            this.startup = None;
-            this.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
-                {"key":"user","kind":"User","text":"question"},
-                {"key":"assistant","kind":"Assistant","text":"answer"}
-            ]))
-            .unwrap();
-            this.activate_workflow(window, cx);
-            this.workflow_panels[&root].clone()
-        })
-    });
-    cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel
-                .title
-                .update(cx, |input, cx| input.set_value("unsaved task", window, cx));
-            panel.preset_prompt.update(cx, |input, cx| {
-                input.set_value("unsaved template", window, cx)
-            });
-        })
-    });
-    cx.update(|window, cx| {
-        app.update(cx, |this, cx| {
-            this.open_handoff_at(1, 1, window, cx);
-            this.persistence.flush();
-            this.writable = false;
-            let panel = this.workflow_panels[&root].read(cx);
-            assert_eq!(panel.title.read(cx).value().as_ref(), "unsaved task");
-            assert_eq!(
-                panel.preset_prompt.read(cx).value().as_ref(),
-                "unsaved template"
-            );
-        })
-    });
-}
-
-#[gpui_kit::test]
 fn preset_discovery_refresh_replaces_pending_scan(cx: &mut TestAppContext) {
     use crate::extensions::{Catalog, Context, Entry, Kind, Probe};
     let _locale = crate::test_support::scoped("en");
@@ -688,6 +782,99 @@ fn preset_discovery_refresh_replaces_pending_scan(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn message_handoff_preserves_task_and_preset_drafts(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "review-draft-loss");
+    let panel = cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.persistence.flush();
+            this.persistence = crate::persistence::Persistence::with_writer(|_| Ok(()));
+            this.startup = None;
+            this.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
+                {"key":"user","kind":"User","text":"question"},
+                {"key":"assistant","kind":"Assistant","text":"answer"}
+            ]))
+            .unwrap();
+            this.activate_workflow(window, cx);
+            this.workflow_panels[&root].clone()
+        })
+    });
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel
+                .title
+                .update(cx, |input, cx| input.set_value("unsaved task", window, cx));
+            panel.preset_prompt.update(cx, |input, cx| {
+                input.set_value("unsaved template", window, cx)
+            });
+        })
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.open_handoff_at(1, 1, window, cx);
+            this.persistence.flush();
+            this.writable = false;
+            let panel = this.workflow_panels[&root].read(cx);
+            assert_eq!(panel.title.read(cx).value().as_ref(), "unsaved task");
+            assert_eq!(
+                panel.preset_prompt.read(cx).value().as_ref(),
+                "unsaved template"
+            );
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn handoff_reopening_an_edited_draft_requires_consent_and_retains_both_boundaries(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::WindowExt;
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "handoff-alternate");
+    let panel = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.startup = None;
+            app.writable = false;
+            app.session_mut(1).unwrap().messages = serde_json::from_value(serde_json::json!([
+                {"key":"request","kind":"User","text":"Build"},
+                {"key":"reply","kind":"Assistant","text":"Later reply"}
+            ]))
+            .unwrap();
+            app.open_handoff_at(1, 1, window, cx);
+            let panel = app.workflow_panels[&root].clone();
+            panel
+                .read(cx)
+                .context
+                .clone()
+                .update(cx, |input, cx| input.set_value("user edit", window, cx));
+            panel
+        })
+    });
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.open_handoff_at(1, 0, window, cx));
+            let _ = window.draw(cx);
+            assert!(window.has_active_dialog(cx));
+            assert_eq!(
+                panel.read(cx).context.read(cx).value().as_ref(),
+                "user edit"
+            );
+            assert_eq!(panel.read(cx).through.read(cx).value().as_ref(), "2");
+        });
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            assert_eq!(p.through.read(cx).value().as_ref(), "1");
+            assert!(!p.context.read(cx).value().contains("Later reply"));
+            p.swap_handoff(window, cx);
+            assert_eq!(p.through.read(cx).value().as_ref(), "2");
+            assert_eq!(p.context.read(cx).value().as_ref(), "user edit");
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn structured_handoff_uses_both_entry_points_and_creates_only_an_editable_draft(
     cx: &mut TestAppContext,
 ) {
@@ -723,6 +910,18 @@ fn structured_handoff_uses_both_entry_points_and_creates_only_an_editable_draft(
                 .update(cx, |input, cx| input.set_value("source draft", window, cx));
             app.open_handoff_at(1, 1, window, cx);
             let panel = app.workflow_panels[&root].clone();
+            panel.read(cx).notes.clone().update(cx, |input, cx| {
+                input.set_value("Keep the API stable", window, cx)
+            });
+            app.open_handoff_at(1, 1, window, cx);
+            assert!(
+                panel
+                    .read(cx)
+                    .context
+                    .read(cx)
+                    .value()
+                    .contains("> Keep the API stable")
+            );
             assert!(
                 panel
                     .read(cx)
@@ -743,12 +942,23 @@ fn structured_handoff_uses_both_entry_points_and_creates_only_an_editable_draft(
             let historical = panel.context.read(cx).value();
             assert!(historical.contains("historical message boundary"));
             assert!(!historical.contains("Preserve drafts"));
+            assert!(!historical.contains("Keep the API stable"));
             panel
                 .through
                 .update(cx, |input, cx| input.set_value("2", window, cx));
             panel.prepare_handoff(window, cx);
             assert!(panel.context.read(cx).value().contains("Preserve drafts"));
             let prepared = panel.context.read(cx).value().to_string();
+            assert_eq!(prepared.matches("Keep the API stable").count(), 1);
+            panel.notes.update(cx, |input, cx| {
+                input.set_value("x".repeat(crate::workflow::MAX_CONTEXT_BYTES), window, cx)
+            });
+            panel.prepare_handoff(window, cx);
+            assert!(panel.error.is_some());
+            assert_eq!(panel.context.read(cx).value().as_ref(), prepared);
+            panel.notes.update(cx, |input, cx| {
+                input.set_value("Keep the API stable", window, cx)
+            });
             let host = panel.host().unwrap();
             host.update(cx, |app, _| {
                 app.session_mut(1).unwrap().messages[0].text =
