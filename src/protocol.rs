@@ -225,6 +225,7 @@ pub struct Protocol {
     provider: Provider,
     initialized: bool,
     codex_ready: bool,
+    image_previews: crate::file_ref::ImagePreviews,
     acp: opencode::State,
     cwd: String,
     additional_directories: Vec<std::path::PathBuf>,
@@ -320,6 +321,7 @@ impl Protocol {
             provider,
             initialized: false,
             codex_ready: false,
+            image_previews: Default::default(),
             acp: Default::default(),
             cwd,
             additional_directories: Vec::new(),
@@ -756,6 +758,22 @@ impl Protocol {
                 || (!self.text_only && self.provider.descriptor().commands.is_some()),
             conduit::i18n::text("commands.unsupported")
         );
+        if self.provider == Provider::Codex
+            && self.model.as_deref() == Some("gpt-6.3-astra")
+            && !self.route.image_references.is_empty()
+        {
+            self.image_previews
+                .prepare(
+                    &mut self.prompt,
+                    &std::mem::take(&mut self.route.image_references),
+                )
+                .map_err(|error| {
+                    anyhow::anyhow!(conduit::i18n::format(
+                        "failure.image_preview_failed",
+                        &[("error", error.to_string())]
+                    ))
+                })?;
+        }
         if self.provider == Provider::OpenCode {
             self.prepare_opencode()?;
         }

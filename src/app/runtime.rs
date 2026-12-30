@@ -118,11 +118,120 @@ impl ConduitApp {
             })
     }
 
+    pub(super) fn repair_chat_images(
+        &mut self,
+        id: u64,
+        index: usize,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing
+            || !self.writable
+            || self.session_busy(id)
+            || id >= crate::app::REMOTE_MIRROR_BASE
+            || self.store.design.conversation_owner(id).is_some()
+        {
+            return;
+        }
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.provider != Provider::Codex
+            || session.archived
+            || session.is_subagent
+            || error_retry_prompt(session, index).is_none()
+        {
+            return;
+        }
+        let item = &session.messages[index];
+        if item.key != key || crate::failure::recovered(&session.messages, index) {
+            return;
+        }
+        let raw = if item.detail.trim().is_empty() {
+            &item.text
+        } else {
+            &item.detail
+        };
+        let Some((limit, _)) = crate::failure::image_limit(raw) else {
+            return;
+        };
+        let Some(native) = session.native_id.clone() else {
+            return;
+        };
+        let Some((workspace, _)) = self.session_control.locate(&self.store.workspaces, id) else {
+            return;
+        };
+        let cwd = self.store.workspaces[workspace].path.clone();
+        let route = match self.session_route(id) {
+            Ok(route) => route,
+            Err(error) => {
+                self.notify_composer_warning(error.to_string(), cx);
+                return;
+            }
+        };
+        self.repairing_images.insert(native.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let thread_id = native.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = crate::history::children::source(Provider::Codex, &route.env, &cwd)
+                        .ok_or_else(|| anyhow::anyhow!("CODEX_HOME"))?;
+                    let path = conduit::image_limit::find_rollout(&home, &thread_id)?;
+                    conduit::image_limit::repair(&path, &thread_id, limit, true)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.repairing_images.remove(&native);
+                let (level, message) = match result {
+                    Ok(report) => match report.backup {
+                        Some(path) => (
+                            NoticeLevel::Success,
+                            conduit::i18n::format(
+                                "failure.image_done",
+                                &[
+                                    ("count", report.changes.len().to_string()),
+                                    ("path", file_ref::display_path(&path)),
+                                ],
+                            ),
+                        ),
+                        None => (NoticeLevel::Info, conduit::i18n::text("failure.image_none")),
+                    },
+                    Err(error) => (
+                        NoticeLevel::Error,
+                        conduit::i18n::format(
+                            "failure.image_failed",
+                            &[("error", error.to_string())],
+                        ),
+                    ),
+                };
+                this.notify_feedback(
+                    NoticeSource::Session,
+                    level,
+                    message,
+                    this.session_notice_target(id),
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// One turn per conversation, including aliases of the same native context.
     /// Other sessions may run even when they share the same working directory.
     pub(super) fn session_busy(&self, id: u64) -> bool {
         self.session_control.runs.contains_key(&id)
             || self.session(id).is_some_and(|target| {
+                if target.provider == Provider::Codex
+                    && target
+                        .native_id
+                        .as_ref()
+                        .is_some_and(|native| self.repairing_images.contains(native))
+                {
+                    return true;
+                }
                 self.session_control.runs.keys().any(|running| {
                     self.session(*running).is_some_and(|session| {
                         session.provider == target.provider
@@ -277,7 +386,7 @@ impl ConduitApp {
                 return;
             }
         }
-        let prompt = file_ref::compose_prompt(&text, references);
+        let input = file_ref::turn_input(&text, references);
         if let Some(reason) = self.composer_send_blocked() {
             self.notify_composer_warning(reason, cx);
             return;
@@ -287,7 +396,7 @@ impl ConduitApp {
         {
             self.enqueue_message(id, text, references.to_vec(), cx)
         } else {
-            self.send_text(prompt, true, window, cx)
+            self.send_input(input, true, window, cx)
         };
         let _ = accepted; // The durable barrier owns draft clearing on success.
     }
@@ -415,6 +524,7 @@ impl ConduitApp {
     ) -> Result<u64, String> {
         let crate::commands::TurnInput {
             text: prompt,
+            images,
             intent,
         } = input.into();
         if let crate::commands::RequestIntent::Command(call) = &intent
@@ -699,6 +809,12 @@ impl ConduitApp {
             } else {
                 tool_policy.permission(permission)
             };
+        if provider == Provider::Codex
+            && !design_confined
+            && tool_policy == crate::cli_adapter::ToolPolicy::Chat
+        {
+            route.image_references = images;
+        }
         let mut prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
         if design_confined
             && launch_permission == PermissionLevel::WorkspaceWrite

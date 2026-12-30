@@ -210,6 +210,7 @@ impl ConduitApp {
             Some(id),
             Provider::Codex,
             TurnInput {
+                images: Vec::new(),
                 text: label("branching.creating").into(),
                 intent: RequestIntent::Fork(request),
             },
@@ -248,6 +249,7 @@ impl ConduitApp {
             Some(id),
             Provider::Codex,
             TurnInput {
+                images: Vec::new(),
                 text: label("branching.creating").into(),
                 intent: RequestIntent::Fork(request),
             },

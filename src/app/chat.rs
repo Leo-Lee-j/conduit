@@ -2299,6 +2299,15 @@ impl ConduitApp {
                     && !self.closing
                     && !self.session_busy(session_id)
                     && super::runtime::error_retry_prompt(session, index).is_some();
+                let repair_images = can_retry
+                    && !recovered
+                    && session.provider == Provider::Codex
+                    && session.native_id.is_some()
+                    && !session.archived
+                    && !session.is_subagent
+                    && session_id < crate::app::REMOTE_MIRROR_BASE
+                    && self.store.design.conversation_owner(session_id).is_none()
+                    && crate::failure::image_limit(&raw_error).is_some();
                 let recovery = gemini.filter(|action| {
                     can_retry
                         && !recovered
@@ -2418,6 +2427,24 @@ impl ConduitApp {
                             .text_color(rgb(palette().faint))
                             .child(guidance),
                     )
+                    .when(repair_images, |card| {
+                        let key = item.key.clone();
+                        card.child(
+                            h_flex().child(
+                                Button::new(SharedString::from(format!(
+                                    "repair-images-{session_id}-{index}"
+                                )))
+                                .small()
+                                .cursor_pointer()
+                                .label(conduit::i18n::text_static("failure.image_repair"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.repair_chat_images(session_id, index, &key, cx)
+                                    },
+                                )),
+                            ),
+                        )
+                    })
                     .when_some(recovery, |card, action| {
                         let binding = composer_binding.clone();
                         card.child(

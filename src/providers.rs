@@ -248,6 +248,8 @@ impl ModelProvider {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct RuntimeRoute {
     #[serde(skip)]
+    pub image_references: Vec<std::path::PathBuf>,
+    #[serde(skip)]
     pub design_server: Option<Value>,
     pub config: serde_json::Map<String, Value>,
     pub default_model: Option<String>,

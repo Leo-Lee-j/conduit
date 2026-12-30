@@ -71,6 +71,16 @@ fn missing_conversation_provider(error: &str) -> bool {
             == Some("conduit")
 }
 
+/// Match the provider's numeric diagnostic even inside a JSON-encoded message.
+pub(crate) fn image_limit(error: &str) -> Option<(usize, usize)> {
+    let (_, sizes) = error.split_once("rejects images larger than ")?;
+    let (limit, rest) = sizes.split_once(" bytes (got ")?;
+    let (actual, _) = rest.split_once(" bytes)")?;
+    let limit = limit.parse().ok()?;
+    let actual = actual.parse().ok()?;
+    (limit > 0 && actual > limit).then_some((limit, actual))
+}
+
 /// Extract the original cause from native JSON diagnostics.
 pub(crate) fn friendly_failure(error: &str) -> String {
     if missing_conversation_provider(error) {
@@ -112,6 +122,12 @@ pub(crate) fn failure_summary(error: &str) -> String {
         .trim()
         .strip_prefix("执行失败：")
         .unwrap_or(error.trim());
+    if let Some((limit, actual)) = image_limit(error) {
+        return conduit::i18n::format(
+            "failure.image_summary",
+            &[("limit", limit.to_string()), ("actual", actual.to_string())],
+        );
+    }
     let friendly = if missing_conversation_provider(error) || codex_client_restricted(error) {
         friendly_failure(error)
     } else {
@@ -154,6 +170,9 @@ fn failure_category(error: &str) -> &'static str {
 }
 
 pub(crate) fn failure_title(error: &str) -> &'static str {
+    if image_limit(error).is_some() {
+        return conduit::i18n::text_static("failure.image_title");
+    }
     use diagnostics::Cause;
     if missing_conversation_provider(error) {
         return conduit::i18n::text_static("failure.conversation_provider_unavailable");
@@ -170,6 +189,9 @@ pub(crate) fn failure_title(error: &str) -> &'static str {
 }
 
 pub(crate) fn failure_guidance(error: &str) -> &'static str {
+    if image_limit(error).is_some() {
+        return conduit::i18n::text_static("failure.image_guidance");
+    }
     if missing_conversation_provider(error) {
         return conduit::i18n::text_static("failure.restore_conversation_provider_guidance");
     }
@@ -337,6 +359,23 @@ mod tests {
         serde_json::from_str(r#"{"id":1,"provider":"Codex","created_at":0,"exit_code":null}"#)
             .unwrap()
     }
+    #[test]
+    fn image_limit_nested_provider_diagnostic() {
+        let _locale = crate::test_support::chinese();
+        let message = serde_json::json!({"error":{"message":"model gpt-6.3-astra rejects images larger than 1048576 bytes (got 1077296 bytes)","type":"invalid_request_error"}});
+        let error =
+            serde_json::json!({"message":message.to_string(),"codexErrorInfo":"other"}).to_string();
+        assert_eq!(image_limit(&error), Some((1048576, 1077296)));
+        assert_eq!(
+            failure_title(&error),
+            conduit::i18n::text_static("failure.image_title")
+        );
+        assert!(failure_summary(&error).contains("1077296"));
+        assert!(failure_summary(&error).contains("1048576"));
+        assert!(image_limit("rejects images larger than 9 bytes (got 9 bytes)").is_none());
+        assert!(image_limit("context length exceeded").is_none());
+    }
+
     #[test]
     fn missing_internal_provider_explains_service_reselection_and_preserves_native_details() {
         let raw = serde_json::json!({

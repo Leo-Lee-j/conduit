@@ -253,7 +253,7 @@ impl ConduitApp {
             cx.notify();
             return;
         }
-        let prompt = file_ref::compose_prompt(&message.text, &message.references);
+        let prompt = file_ref::turn_input(&message.text, &message.references);
         let provider = self.session(id).unwrap().provider;
         let message = self.queued_messages.remove(&id).unwrap();
         match self.start_turn(index, Some(id), provider, prompt, true, cx) {

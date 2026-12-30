@@ -334,6 +334,7 @@ pub struct ConduitApp {
     reasoning_expansion: HashMap<(u64, String), bool>,
     /// Explicit question record visibility, independent of the automatic default.
     question_expansion: HashMap<(u64, String), bool>,
+    repairing_images: HashSet<String>,
     expanded_errors: HashSet<(u64, String)>,
     /// Last elapsed-label repaint: every second for turns/recent ages, otherwise every minute.
     last_live_tick: Instant,
@@ -1086,6 +1087,7 @@ impl ConduitApp {
             tool_group_motion_generation: HashMap::new(),
             reasoning_expansion: HashMap::new(),
             question_expansion: HashMap::new(),
+            repairing_images: HashSet::new(),
             expanded_errors: HashSet::new(),
             last_live_tick: Instant::now(),
             last_empty_session_cleanup: None,

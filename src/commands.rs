@@ -446,7 +446,10 @@ pub enum RequestIntent {
     Fork(crate::branching::ForkRequest),
 }
 
+#[derive(Default)]
 pub struct TurnInput {
+    /// Only paths explicitly attached locally, never parsed from prompt text.
+    pub images: Vec<PathBuf>,
     pub text: String,
     pub intent: RequestIntent,
 }
@@ -455,7 +458,7 @@ impl From<String> for TurnInput {
     fn from(text: String) -> Self {
         Self {
             text,
-            intent: RequestIntent::Message,
+            ..Default::default()
         }
     }
 }

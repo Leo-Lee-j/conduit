@@ -399,6 +399,7 @@ fn commands_discovery_binds_new_session_after_save_without_consuming_the_draft(
             let (release, snapshot) = hold_save(this);
             assert!(this.send_input(
                 crate::commands::TurnInput {
+                    images: Vec::new(),
                     text: "Connect".into(),
                     intent: crate::commands::RequestIntent::Discover
                 },
