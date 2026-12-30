@@ -2923,10 +2923,7 @@ mod tests {
             fs::read_to_string(repo.path.join("tracked.txt")).unwrap(),
             "local content\n"
         );
-        assert!(
-            repo.run(&["ls-files", "--error-unmatch", "tracked.txt"])
-                .is_empty()
-        );
+        assert!(repo.run(&["ls-files", "--", "tracked.txt"]).is_empty());
     }
 
     #[test]

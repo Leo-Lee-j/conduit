@@ -1460,8 +1460,9 @@ impl Render for BranchForm {
                                 .aria_label(label.clone())
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(if compact { 28. } else { 32. }))
-                                .when(compact, |input| input.small()),
+                                // Input::h only sizes multiline editors.
+                                .when(compact, |input| input.small().h_7())
+                                .when(!compact, |input| input.h_8()),
                         )
                         .when(directory, |row| {
                             row.child(
