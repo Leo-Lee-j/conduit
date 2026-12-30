@@ -62,6 +62,7 @@ impl Persistence {
             })),
         )
     }
+    #[cfg(test)]
     pub(crate) fn with_writer(
         write: impl Fn(Store) -> Result<(), String> + Send + 'static,
     ) -> Self {

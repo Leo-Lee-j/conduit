@@ -26,8 +26,7 @@ fn long_diff() -> ChatItem {
         "path": "src/file-0.rs", "kind": "update",
         "diff": format!("@@ -241,0 +242,40 @@\n{changes}")
     }])
-    .to_string()
-    .into();
+    .to_string();
     item
 }
 

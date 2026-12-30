@@ -1,6 +1,7 @@
 //! Restore exactly the reviewed file, including its index entry and rename source.
 use super::*;
 
+#[cfg(test)]
 pub(super) fn discard_file(
     git: &Path,
     workspace: &Path,

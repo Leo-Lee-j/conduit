@@ -355,6 +355,7 @@ pub enum Operation {
         entry: StashEntry,
         target: CommitTarget,
     },
+    #[cfg(test)]
     Discard {
         file: ChangedFile,
         target: CommitTarget,
@@ -516,6 +517,7 @@ impl OperationProbe {
             Operation::Unstage { .. } => "git.progress.unstage",
             Operation::Stash { .. } => "git.stash.saving",
             Operation::StashPop { .. } => "git.stash.popping",
+            #[cfg(test)]
             Operation::Discard { .. } => "git.progress.discard",
             Operation::DiscardFiles { .. } => "git.progress.discard",
             Operation::DeleteFiles { .. } => "git_ui.deleting_files",
@@ -1433,6 +1435,7 @@ fn operate(workspace: &Path, operation: Operation, cancel: &AtomicBool) -> Opera
                 conflicts::resolve(&git, workspace, *resolution, cancel)?;
                 Ok(conduit::i18n::text("git_conflicts.saved"))
             }
+            #[cfg(test)]
             Operation::Discard { file, target } => {
                 discard::discard_file(&git, workspace, &file, &target, cancel)?;
                 Ok(conduit::i18n::format(
