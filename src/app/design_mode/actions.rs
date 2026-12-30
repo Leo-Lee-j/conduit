@@ -7,7 +7,178 @@ pub(super) struct NewProject {
     pub project_type: crate::design::ProjectType,
 }
 
+pub(super) struct DesignForm {
+    host: Entity<ConduitApp>,
+    pub(super) workspace: PathBuf,
+    pub(super) title: Entity<InputState>,
+    pub(super) goal: Entity<TextareaState>,
+    criteria: Entity<TextareaState>,
+    pub(super) project_type: Entity<type_picker::TypePicker>,
+    error: Option<String>,
+    _title_subscription: Subscription,
+}
+
+impl DesignForm {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(super) fn new(
+        host: Entity<ConduitApp>,
+        workspace: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let title =
+            cx.new(|cx| InputState::new(window, cx).placeholder(label("design.task_title")));
+        let title_subscription = cx.observe(&title, |_, _, cx| cx.notify());
+        Self {
+            host,
+            workspace,
+            title,
+            goal: cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.goal"))),
+            criteria: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder(label("design.criteria"))),
+            project_type: cx.new(|_| type_picker::TypePicker::default()),
+            error: None,
+            _title_subscription: title_subscription,
+        }
+    }
+
+    pub(super) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.title.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let project = NewProject {
+            title,
+            goal: self.goal.read(cx).value().trim().to_owned(),
+            criteria: self
+                .criteria
+                .read(cx)
+                .value()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| crate::workflow::Criterion {
+                    text: line.into(),
+                    done: false,
+                    ..Default::default()
+                })
+                .collect(),
+            project_type: self.project_type.read(cx).selected.clone(),
+        };
+        let result = self.host.update(cx, |app, cx| {
+            if !app.can_create_design_project() {
+                return Err(label("workflow.unavailable").to_owned());
+            }
+            app.create_design_project(&self.workspace, project, window, cx)
+        });
+        match result {
+            Ok(()) => window.close_dialog(cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for DesignForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = crate::workspace_files::display_path(&self.workspace);
+        let name = self
+            .workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&path);
+        let missing_title = self.title.read(cx).value().trim().is_empty();
+        v_flex()
+            .min_w_0()
+            .gap_3()
+            .child(
+                v_flex()
+                    .id("design-new-content")
+                    .max_h((window.viewport_size().height - px(235.)).clamp(px(100.), px(580.)))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("design-new-workspace")
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(palette().muted))
+                            .child(conduit::i18n::format(
+                                "design.handoff_workspace",
+                                &[("path", name.to_owned())],
+                            ))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                    .build(window, cx)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "design-new-title".into())
+                            .child(Input::new(&self.title).h(px(32.))),
+                    )
+                    .child(self.project_type.clone())
+                    .child(
+                        div()
+                            .debug_selector(|| "design-new-goal".into())
+                            .child(Textarea::new(&self.goal).h(px(100.))),
+                    )
+                    .child(Textarea::new(&self.criteria).h(px(80.))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .justify_end()
+                    .border_t_1()
+                    .border_color(rgb(palette().border))
+                    .pt_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(rgb(palette().muted))
+                            .child(self.error.clone().unwrap_or_else(|| {
+                                if missing_title {
+                                    label("design.title_required").into()
+                                } else {
+                                    String::new()
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("design-create")
+                            .debug_selector(|| "design-create".into())
+                            .label(label("design.create"))
+                            .primary()
+                            .small()
+                            .focus_ring(true)
+                            .disabled(
+                                missing_title || !self.host.read(cx).can_create_design_project(),
+                            )
+                            .on_click(cx.listener(|form, _, window, cx| form.create(window, cx))),
+                    ),
+            )
+    }
+}
+
 impl ConduitApp {
+    pub(super) fn can_create_design_project(&self) -> bool {
+        self.writable
+            && !self.closing
+            && !self.design_ui.busy
+            && !self.design_save_pending()
+            && self.project_picker_ready()
+    }
+
     pub(super) fn new_design_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.writable || self.closing || self.design_ui.busy || self.design_save_pending() {
             return;
@@ -20,121 +191,14 @@ impl ConduitApp {
         if let Some(preview) = &self.design_ui.preview {
             preview.visible(false);
         }
-        let title =
-            cx.new(|cx| InputState::new(window, cx).placeholder(label("design.task_title")));
-        let goal = cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.goal")));
-        let criteria =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.criteria")));
-        let project_type = cx.new(|_| type_picker::TypePicker::default());
         let host = cx.entity();
+        let form = cx.new(|cx| DesignForm::new(host, workspace, window, cx));
         window.open_dialog(cx, move |dialog, window, _| {
-            let (host, title, goal, criteria, workspace, project_type) = (
-                host.clone(),
-                title.clone(),
-                goal.clone(),
-                criteria.clone(),
-                workspace.clone(),
-                project_type.clone(),
-            );
+            let form = form.clone();
             dialog
                 .title(label("design.new"))
                 .w((window.viewport_size().width - px(48.)).clamp(px(0.), px(520.)))
-                .content(move |content, window, cx| {
-                    let (
-                        host,
-                        title_input,
-                        goal_input,
-                        criteria_input,
-                        workspace,
-                        project_type_input,
-                    ) = (
-                        host.clone(),
-                        title.clone(),
-                        goal.clone(),
-                        criteria.clone(),
-                        workspace.clone(),
-                        project_type.clone(),
-                    );
-                    content.child(
-                        v_flex()
-                            .id("design-new-content")
-                            .max_h(
-                                (window.viewport_size().height - px(190.)).clamp(px(90.), px(600.)),
-                            )
-                            .overflow_y_scroll()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .child(crate::workspace_files::display_path(&workspace)),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "design-new-title".into())
-                                    .child(Input::new(&title).h(px(32.))),
-                            )
-                            .child(project_type.clone())
-                            .child(
-                                div()
-                                    .debug_selector(|| "design-new-goal".into())
-                                    .child(Textarea::new(&goal).h(px(100.))),
-                            )
-                            .child(Textarea::new(&criteria).h(px(80.)))
-                            .children(
-                                host.read(cx)
-                                    .design_ui
-                                    .error
-                                    .clone()
-                                    .map(|error| div().text_xs().child(error)),
-                            )
-                            .child(
-                                Button::new("design-create")
-                                    .debug_selector(|| "design-create".into())
-                                    .label(label("design.create"))
-                                    .primary()
-                                    .small()
-                                    .on_click(move |_, window, cx| {
-                                        let title = title_input.read(cx).value().trim().to_owned();
-                                        let goal = goal_input.read(cx).value().trim().to_owned();
-                                        let criteria = criteria_input
-                                            .read(cx)
-                                            .value()
-                                            .lines()
-                                            .filter(|line| !line.trim().is_empty())
-                                            .map(|line| crate::workflow::Criterion {
-                                                text: line.trim().into(),
-                                                done: false,
-                                                ..Default::default()
-                                            })
-                                            .collect();
-                                        let result = host.update(cx, |app, cx| {
-                                            app.create_design_project(
-                                                &workspace,
-                                                NewProject {
-                                                    title,
-                                                    goal,
-                                                    criteria,
-                                                    project_type: project_type_input
-                                                        .read(cx)
-                                                        .selected
-                                                        .clone(),
-                                                },
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                        if result.is_ok() {
-                                            window.close_dialog(cx);
-                                        } else if let Err(error) = result {
-                                            host.update(cx, |app, cx| {
-                                                app.design_ui.error = Some(error);
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            ),
-                    )
-                })
+                .content(move |content, _, _| content.child(form.clone()))
         });
     }
 

@@ -12,8 +12,8 @@ use conduit::plugins::{
     registry::{HostCatalog, Registry, RendererSpec},
 };
 use gpui_kit::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString, TestAppContext,
-    TestSupportExt, VisualTestContext, assets::IconName, div, point, px,
+    Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    TestAppContext, TestSupportExt, VisualTestContext, assets::IconName, div, point, px,
 };
 
 fn tool_store() -> Store {
@@ -67,6 +67,50 @@ fn choose_tool(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, session: u6
 fn copied(cx: &mut VisualTestContext) -> String {
     click(cx, "copy-details");
     cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
+}
+
+#[gpui_kit::test]
+fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, store(), PluginUi::new());
+    cx.simulate_resize(gpui_kit::size(px(850.), px(500.)));
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    let composer_width = cx.debug_bounds("composer").unwrap().size.width;
+    cx.update(|window, cx| {
+        let input = app.read(cx).input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    let button = format!("right-choice-{}", builtins::SESSION_DATA);
+    click(cx, &button);
+    draw(cx);
+    let panel = cx.element_bounds("detail-panel").unwrap();
+    for selector in ["composer", "composer-model-control", "attach-file", "send"] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(
+            bounds.size.width > px(0.) && bounds.right() <= panel.left(),
+            "{selector} exceeds the chat column: {bounds:?}"
+        );
+        assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(500.));
+    }
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    assert_eq!(
+        cx.debug_bounds("composer").unwrap().size.width,
+        composer_width
+    );
+    cx.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        )
+    });
 }
 
 #[gpui_kit::test]

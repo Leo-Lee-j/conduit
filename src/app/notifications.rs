@@ -673,6 +673,7 @@ impl ConduitApp {
                             .small()
                             .ghost()
                             .label(conduit::i18n::text_static("notifications.clear_read"))
+                            .disabled(!self.notifications.center.has_clearable_read())
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.notifications.center.clear_read();
                                 app.dismiss_read_toasts(window, cx);

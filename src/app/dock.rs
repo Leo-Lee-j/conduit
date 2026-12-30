@@ -39,10 +39,9 @@ impl ConduitApp {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, Option<AnyElement>) {
-        self.sync_plugin_context();
-        if !self.right_view_visible() {
-            return (None, None);
+    ) -> Option<AnyElement> {
+        if !self.right_view_visible(window) {
+            return None;
         }
         let adapter = self.plugins.right_adapter();
         // Workspace changes reconcile the dock key without a click. Initialize
@@ -158,7 +157,7 @@ impl ConduitApp {
             body,
             ["dock_body_layout", "dock_body_prepaint", "dock_body_paint"],
         );
-        self.wrap_detail_panel(header, body, window)
+        Some(self.wrap_detail_panel(header, body, cx))
     }
 
     fn render_detail_header(
@@ -219,13 +218,18 @@ impl ConduitApp {
     }
 
     pub(super) fn wrap_detail_panel(
-        &self,
+        &mut self,
         header: AnyElement,
         body: AnyElement,
-        window: &Window,
-    ) -> (Option<AnyElement>, Option<AnyElement>) {
-        let narrow = window.viewport_size().width < px(1100.);
-        let panel = v_flex()
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self
+            .plugins
+            .dock
+            .focus
+            .get_or_insert_with(|| cx.focus_handle());
+        v_flex()
+            .track_focus(focus)
             .id("detail-panel")
             .test_support()
             .debug_selector(|| "detail-panel".into())
@@ -236,33 +240,14 @@ impl ConduitApp {
             .overflow_hidden()
             .flex_shrink_0()
             .bg(rgb(palette().sidebar_bg))
-            .when(!narrow && theme::background_visible(), |panel| {
+            .when(theme::background_visible(), |panel| {
                 panel.bg(chrome_background(palette().sidebar_bg))
             })
             .text_color(rgb(palette().text))
             .border_color(rgb(palette().border))
-            .when(narrow, |panel| {
-                panel
-                    .border_l_1()
-                    .w(px(self
-                        .plugins
-                        .dock
-                        .width
-                        .min(f32::from(window.viewport_size().width) - 76.)))
-                    .absolute()
-                    .top_0()
-                    .right(px(38.))
-                    .h_auto()
-                    .bottom(px(34.))
-                    .shadow_lg()
-            })
+            .border_l_1()
             .child(header)
             .child(body)
-            .into_any_element();
-        if narrow {
-            (None, Some(panel))
-        } else {
-            (Some(panel), None)
-        }
+            .into_any_element()
     }
 }

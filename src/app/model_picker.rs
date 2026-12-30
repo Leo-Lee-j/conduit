@@ -207,6 +207,13 @@ impl Render for SessionModelPicker {
         let count = models.len();
         let show_default = native_provider.is_none();
         let picker = cx.entity();
+        let default_label = conduit::i18n::text_static(match &channel {
+            ModelChannel::Cli => "chat.cli_default_model",
+            ModelChannel::Provider(_) | ModelChannel::Ccs(_) => {
+                "settings.defaults.use_service_default_model"
+            }
+        })
+        .to_owned();
         let channel_picker = ChoicePicker::new("session-channel-picker")
             .debug_selector(|| "session-channel-control".into())
             .w_full()
@@ -271,16 +278,13 @@ impl Render for SessionModelPicker {
             .overflow_y_scroll()
             .p_1()
             .gap(px(2.));
-        let options = std::iter::once((
-            None,
-            conduit::i18n::text_static("model_picker.default_model").to_string(),
-        ))
-        .filter(|_| show_default)
-        .chain(
-            models
-                .into_iter()
-                .map(|m| (Some(m.id.clone()), m.label.clone())),
-        );
+        let options = std::iter::once((None, default_label))
+            .filter(|_| show_default)
+            .chain(
+                models
+                    .into_iter()
+                    .map(|m| (Some(m.id.clone()), m.label.clone())),
+            );
         for (index, (model, label)) in options.enumerate() {
             let active = selected == model;
             let mark = model_mark(engine, model.as_deref());
@@ -442,9 +446,13 @@ impl Render for SessionModelPicker {
                                 .py_2()
                                 .text_size(ui_text_size(12.))
                                 .text_color(rgb(palette().faint))
-                                .child(conduit::i18n::text_static(
-                                    "model_picker.no_matching_models",
-                                )),
+                                .child(conduit::i18n::text_static(if refreshing {
+                                    "catalog.loading"
+                                } else if query.is_empty() {
+                                    "model_picker.empty_catalog"
+                                } else {
+                                    "model_picker.no_matching_models"
+                                })),
                         )
                     }),
             )

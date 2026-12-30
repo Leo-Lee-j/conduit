@@ -22,7 +22,10 @@ impl ConduitApp {
         if coding {
             source.refresh_outline(self);
         }
-        timeline.update(cx, |timeline, cx| timeline.sync(self, layout, cx));
+        let new_content = timeline.update(cx, |timeline, cx| {
+            timeline.sync(self, layout, cx);
+            timeline.latest.observe(self, &source)
+        });
         let selected = source
             .id(self)
             .and_then(|id| self.session(id))
@@ -212,7 +215,11 @@ impl ConduitApp {
                                 .absolute()
                                 .bottom(px(12.))
                                 .right(px(layout.gutter()))
-                                .child(self.timeline_latest_button(source.clone(), cx)),
+                                .child(self.timeline_latest_button(
+                                    source.clone(),
+                                    new_content,
+                                    cx,
+                                )),
                         )
                     });
             }
@@ -293,19 +300,23 @@ impl ConduitApp {
     fn timeline_latest_button(
         &self,
         source: TimelineSource,
+        new_content: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let label = conduit::i18n::text_static(if new_content {
+            "composer.new_content_jump_to_latest"
+        } else {
+            "composer.jump_to_latest_message"
+        });
         Button::new("scroll-to-latest")
             .debug_selector(|| "scroll-to-latest".into())
             .ghost()
-            .tooltip(conduit::i18n::text_static(
-                "composer.jump_to_latest_message",
-            ))
-            .accessibility_label(conduit::i18n::text_static(
-                "composer.jump_to_latest_message",
-            ))
-            .size(px(28.))
-            .p_0()
+            .focus_ring(true)
+            .tooltip(label)
+            .accessibility_label(label)
+            .h(px(28.))
+            .when(new_content, |button| button.px_2())
+            .when(!new_content, |button| button.w(px(28.)).p_0())
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(palette().border))
@@ -313,9 +324,13 @@ impl ConduitApp {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| source.jump_to_end(this, cx)))
             .child(
-                Icon::new(IconName::ArrowDown)
-                    .size(px(14.))
-                    .text_color(rgb(palette().muted)),
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(IconName::ArrowDown).size(px(14.)))
+                    .when(new_content, |row| {
+                        row.child(div().text_size(ui_text_size(12.)).child(label))
+                    }),
             )
     }
 }

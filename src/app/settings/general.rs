@@ -113,6 +113,9 @@ impl ConduitApp {
                     conduit::i18n::text_static("settings.general.full_width_content"),
                     full_width,
                 )
+                .description(settings_description(conduit::i18n::text_static(
+                    "settings.general.fill_the_available_area_with_chat_content",
+                )))
                 .disabled(disabled),
                 system_notifications,
                 SettingItem::new(

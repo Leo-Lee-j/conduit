@@ -2928,6 +2928,15 @@ impl ConduitApp {
         cx.notify();
     }
 
+    fn preview_git_file(&mut self, file: git::ChangedFile, window: &mut Window, cx: &mut Context<Self>) {
+        let conflicted = file.conflicted();
+        self.open_git_diff(file, window, cx);
+        if !conflicted {
+            self.set_active_diff_scope(git::FileDiffScope::All, window, cx);
+            self.git_files_focus.focus(window, cx);
+        }
+    }
+
     /// Open the read-only diff window for one file of the selected workspace.
     pub(super) fn open_git_diff(
         &mut self,
@@ -3333,7 +3342,6 @@ impl ConduitApp {
             let mut rows = v_flex().w_full().flex_shrink_0().pl(px(16.));
             for file in files {
                 let file_kind = kind.change_kind(file);
-                let app = view.clone();
                 let target = file.clone();
                 let workspace = self.selected_workspace_path().unwrap_or_default();
                 let checked = self
@@ -3359,7 +3367,6 @@ impl ConduitApp {
                 let menu_app = view.clone();
                 let menu_file = file.clone();
                 let menu_workspace = workspace.clone();
-                let diff_workspace = workspace.clone();
                 let file_path = Path::new(&file.path);
                 let filename = file_path
                     .file_name()
@@ -3374,16 +3381,21 @@ impl ConduitApp {
                     .then(|| crate::review::risk::Assessment::from_change(file).change_details())
                     .flatten();
                 let mut accessibility = conduit::i18n::format(
-                    "git_ui.double_click_to_open_a_diff_tab",
+                    "git_ui.open_file_diff",
                     &[("arg0", file.path.to_string())],
                 );
-                let mut tooltip = format!(
-                    "{}\n{} · index: {} / worktree: {}",
-                    file.path,
-                    file_kind.label(),
-                    file.index,
-                    file.worktree
-                );
+                let state = if file.conflicted() {
+                    "git_ui.file_conflict"
+                } else if file.untracked() {
+                    "git_ui.file_untracked"
+                } else if file.staged() && file.unstaged() {
+                    "git_ui.file_staged_and_unstaged"
+                } else if file.staged() {
+                    "git_ui.staged"
+                } else {
+                    "git_ui.file_unstaged"
+                };
+                let mut tooltip = format!("{}\n{} · {}", file.path, file_kind.label(), conduit::i18n::text_static(state));
                 if let Some(details) = &attention {
                     accessibility.push_str(&format!("\n{details}"));
                     tooltip.push_str(&format!("\n{details}"));
@@ -3429,6 +3441,9 @@ impl ConduitApp {
                                 return;
                             }
                             row_app.update(cx, |this, cx| {
+                                if this.selected_workspace_path().as_ref() != Some(&row_workspace) {
+                                    return;
+                                }
                                 this.git_files_focus.focus(window, cx);
                                 if event.modifiers().shift {
                                     this.highlight_git_file_range(
@@ -3444,21 +3459,8 @@ impl ConduitApp {
                                         event.modifiers().control,
                                         cx,
                                     );
-                                }
-                            });
-                        })
-                        .on_double_click(move |_, window, cx| {
-                            let target = target.clone();
-                            let workspace = diff_workspace.clone();
-                            app.update(cx, |this, cx| {
-                                if this.selected_workspace_path().as_ref() == Some(&workspace) {
-                                    this.open_git_diff(target, window, cx);
-                                    if kind != GitChangeGroup::Conflicts {
-                                        this.set_active_diff_scope(
-                                            git::FileDiffScope::All,
-                                            window,
-                                            cx,
-                                        );
+                                    if !event.modifiers().control && !event.modifiers().platform && !event.modifiers().alt {
+                                        this.preview_git_file(target.clone(), window, cx);
                                     }
                                 }
                             });
@@ -3581,6 +3583,25 @@ impl ConduitApp {
             .debug_selector(|| "git-panel-body".into())
             .track_focus(&self.git_files_focus)
             .key_context("GitFileList")
+            .on_key_down({
+                let app = view.clone();
+                move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key != "enter" || !app.read(cx).git_files_focus.is_focused(window) {
+                        return;
+                    }
+                    app.update(cx, |this, cx| {
+                        let Some(workspace) = this.selected_workspace_path() else { return; };
+                        let file = {
+                            let mut files = this.highlighted_git_files(&workspace);
+                            files.next().cloned().filter(|_| files.next().is_none())
+                        };
+                        if let Some(file) = file {
+                            this.preview_git_file(file, window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            })
             .on_action({
                 let app = view.clone();
                 move |_: &CopyGitFileNames, _, cx| {

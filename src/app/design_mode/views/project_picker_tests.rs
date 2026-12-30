@@ -133,8 +133,8 @@ fn design_new_project_is_reachable_from_the_chat_header_and_preserves_existing_d
             original
         })
     });
-    for width in [866., 1400.] {
-        cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(900.)));
+    for (width, height) in [(866., 500.), (1400., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -144,7 +144,16 @@ fn design_new_project_is_reachable_from_the_chat_header_and_preserves_existing_d
         assert!(panel.contains(&button.origin));
         assert!(panel.contains(&button.bottom_right()));
         click(cx, "design-new-project");
+        cx.run_until_parked();
         cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let create = cx.debug_bounds("design-create").unwrap();
+        assert!(create.top() >= px(0.) && create.bottom() <= px(height));
+        cx.update(|window, cx| {
+            let create =
+                gpui_kit::base::test_support::find(window, &[], &"design-create".into()).unwrap();
+            assert_eq!(create.disabled(), Some(true));
             assert!(window.has_active_dialog(cx));
             assert_eq!(app.read(cx).selected_session, Some(original.1));
             window.close_dialog(cx);
@@ -237,14 +246,17 @@ fn picker_creates_only_on_confirm_in_the_pinned_workspace(cx: &mut TestAppContex
         picker.update(cx, |picker, cx| {
             // Both an occupied workspace and an empty one offer creation without navigation.
             picker.new_in(&root, window, cx);
-            assert_eq!(picker.form.as_ref().unwrap().workspace, root);
+            assert_eq!(picker.form.as_ref().unwrap().read(cx).workspace, root);
             picker.new_in(&empty, window, cx);
-            let form = picker.form.as_ref().unwrap();
-            form.title
-                .update(cx, |input, cx| input.set_value("New task", window, cx));
-            form.goal
-                .update(cx, |input, cx| input.set_value("New goal", window, cx));
-            form.project_type.update(cx, |picker, _| {
+            let form = picker.form.as_ref().unwrap().read(cx);
+            let (title, goal, project_type) = (
+                form.title.clone(),
+                form.goal.clone(),
+                form.project_type.clone(),
+            );
+            title.update(cx, |input, cx| input.set_value("New task", window, cx));
+            goal.update(cx, |input, cx| input.set_value("New goal", window, cx));
+            project_type.update(cx, |picker, _| {
                 picker.selected =
                     crate::design::ProjectType::GameAssets(crate::design::GameAssets {
                         sprites: false,
@@ -260,13 +272,23 @@ fn picker_creates_only_on_confirm_in_the_pinned_workspace(cx: &mut TestAppContex
             app.store.workspaces.swap(1, 2);
             app.design_ui.busy = true;
         });
-        picker.update(cx, |picker, cx| picker.create(window, cx));
+        picker
+            .read(cx)
+            .form
+            .clone()
+            .unwrap()
+            .update(cx, |form, cx| form.create(window, cx));
         app.update(cx, |app, cx| {
             assert_eq!(session_count(app), count);
             assert_eq!(app.input.read(cx).value().as_ref(), "keep me");
             app.design_ui.busy = false;
         });
-        picker.update(cx, |picker, cx| picker.create(window, cx));
+        picker
+            .read(cx)
+            .form
+            .clone()
+            .unwrap()
+            .update(cx, |form, cx| form.create(window, cx));
         app.update(cx, |app, cx| {
             assert_eq!(session_count(app), count + 1);
             assert_eq!(app.design_project().unwrap().workspace, empty);
@@ -321,9 +343,14 @@ fn stale_picker_targets_keep_the_current_editor(cx: &mut TestAppContext) {
             app.store.workspaces[1].path = root.join("replacement")
         });
         picker.update(cx, |picker, cx| {
-            picker.create(window, cx);
+            let form = picker.form.clone().unwrap();
+            form.read(cx)
+                .title
+                .clone()
+                .update(cx, |input, cx| input.set_value("New task", window, cx));
+            form.update(cx, |form, cx| form.create(window, cx));
             assert_eq!(
-                picker.error.as_deref(),
+                form.read(cx).error(),
                 Some(label("design.workspace_missing"))
             );
             picker.open_project(missing, window, cx);

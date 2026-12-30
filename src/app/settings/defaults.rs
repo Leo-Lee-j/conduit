@@ -151,10 +151,15 @@ impl ConduitApp {
         };
         let mut models = vec![(
             None,
-            conduit::i18n::text_static("settings.defaults.use_service_default_model").to_string(),
+            conduit::i18n::text_static(match &selection.channel {
+                ModelChannel::Cli => "chat.cli_default_model",
+                _ => "settings.defaults.use_service_default_model",
+            })
+            .to_owned(),
         )];
         // Catalog absence is presentation state, never a reason to rewrite a saved ID.
         let catalog = self.channel_models(engine, &selection.channel).1;
+        let catalog_empty = catalog.is_empty();
         models.extend(
             catalog
                 .into_iter()
@@ -201,6 +206,14 @@ impl ConduitApp {
                     "settings.sessions.model_needs_service_description"
                 } else {
                     "settings.sessions.model_pending_confirmation_description"
+                },
+            )))
+        } else if catalog_empty {
+            model.description(settings_description(conduit::i18n::text_static(
+                if self.connection_settings.syncing {
+                    "catalog.loading"
+                } else {
+                    "model_picker.empty_catalog"
                 },
             )))
         } else {

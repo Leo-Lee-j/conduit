@@ -1,6 +1,5 @@
 use super::*;
 use chrono::{Datelike, NaiveDate};
-use gpui_kit::component::stepper::{Stepper, StepperItem};
 
 const WEEKS: usize = 13;
 const CELL: f32 = 20.;
@@ -213,6 +212,24 @@ fn activity_chart(calendar: &ActivityCalendar, today: NaiveDate) -> AnyElement {
 
 impl ConduitApp {
     pub(in crate::app) fn workspace_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let engine = self.onboarding_engine();
+        let no_workspaces = self.store.workspaces.is_empty();
+        let (title, description) = if engine.is_none() {
+            (
+                "sessions.onboarding_install_assistant",
+                "sessions.onboarding_assistant_description",
+            )
+        } else if no_workspaces {
+            (
+                "sessions.connect_a_local_workspace",
+                "sessions.welcome_description",
+            )
+        } else {
+            (
+                "sessions.choose_workspace",
+                "sessions.welcome_existing_workspaces",
+            )
+        };
         let (today, counts) = self.session_activity(WEEKS);
         let total: u32 = counts.iter().sum();
         let active_days = counts.iter().filter(|&&count| count > 0).count();
@@ -304,69 +321,21 @@ impl ConduitApp {
                                             .line_height(ui_text_size(32.))
                                             .font_semibold()
                                             .text_color(rgb(palette().text))
-                                            .child(conduit::i18n::text_static(
-                                                "sessions.connect_a_local_workspace",
-                                            )),
+                                            .child(conduit::i18n::text_static(title)),
                                     )
                                     .child(
-                                        caption(conduit::i18n::text_static(
-                                            if self.store.workspaces.is_empty() {
-                                                "sessions.welcome_description"
-                                            } else {
-                                                "sessions.welcome_existing_workspaces"
-                                            },
-                                        ))
-                                        .text_size(ui_text_size(14.))
-                                        .line_height(ui_text_size(22.)),
+                                        caption(conduit::i18n::text_static(description))
+                                            .text_size(ui_text_size(14.))
+                                            .line_height(ui_text_size(22.)),
                                     ),
                             )
-                            .children(self.onboarding_steps(cx))
-                            .when(self.onboarding_progress().is_none(), |this| {
-                                this.child(
-                                h_flex()
-                                    .gap_3()
-                                    .flex_wrap()
-                                    .child(
-                                        Button::new("welcome-add-workspace")
-                                            .debug_selector(|| "welcome-add-workspace".into())
-                                            .label(conduit::i18n::text_static(
-                                                "sessions.add_workspace",
-                                            ))
-                                            .tooltip(conduit::i18n::text_static(
-                                                "sessions.the_selected_directory_is_used_as_the",
-                                            ))
-                                            .icon(FullIconName::FolderOpen)
-                                            .primary()
-                                            .h(px(36.))
-                                            .px_4()
-                                            .disabled(!self.writable || self.closing)
-                                            .on_click(cx.listener(Self::add_workspace)),
-                                    )
-                                    .child(
-                                        Button::new("welcome-engine-settings")
-                                            .label(conduit::i18n::text_static(
-                                                "sessions.check_ai_engines",
-                                            ))
-                                            .ghost()
-                                            .h(px(36.))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_engine_settings(window, cx)
-                                            })),
-                                    ),
-                            )
-                            }),
+                            .child(self.onboarding_actions(engine, cx)),
                     )
                     .child(activity),
             )
             .into_any_element()
     }
 }
-
-const ONBOARDING_STEPS: [&str; 3] = [
-    "sessions.onboarding_install_assistant",
-    "sessions.onboarding_add_service",
-    "sessions.onboarding_add_workspace",
-];
 
 impl ConduitApp {
     fn onboarding_engine(&self) -> Option<Provider> {
@@ -376,67 +345,57 @@ impl ConduitApp {
         })
     }
 
-    /// First unfinished setup step; `None` once an assistant is installed, an
-    /// API service exists and a workspace has been added.
-    pub(in crate::app) fn onboarding_progress(&self) -> Option<usize> {
-        [
-            self.onboarding_engine().is_some(),
-            !self.store.providers.is_empty(),
-            !self.store.workspaces.is_empty(),
-        ]
-        .iter()
-        .position(|done| !done)
-    }
-
-    fn onboarding_steps(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let step = self.onboarding_progress()?;
-        let stepper = Stepper::new("welcome-onboarding")
-            .selected_index(step)
-            .items(
-                ONBOARDING_STEPS
-                    .iter()
-                    .map(|key| StepperItem::new().child(conduit::i18n::text_static(key))),
-            );
-        let action = match step {
-            0 => Button::new("welcome-onboarding-assistant")
-                .label(conduit::i18n::text_static(
-                    "sessions.onboarding_view_assistants",
-                ))
-                .icon(FullIconName::SquareTerminal)
-                .on_click(cx.listener(|this, _, window, cx| this.open_engine_settings(window, cx))),
-            1 => Button::new("welcome-onboarding-service")
-                .label(conduit::i18n::text_static(
-                    "sessions.onboarding_add_service",
-                ))
-                .icon(FullIconName::Plus)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(engine) = this.onboarding_engine() {
-                        this.connection_settings.engine = engine;
-                    }
-                    this.open_provider_editor(None, window, cx)
-                })),
-            _ => Button::new("welcome-onboarding-workspace")
-                .label(conduit::i18n::text_static("sessions.add_workspace"))
-                .icon(FullIconName::FolderOpen)
-                .on_click(cx.listener(Self::add_workspace)),
-        };
-        Some(
-            v_flex()
-                .debug_selector(|| "welcome-onboarding".into())
-                .w_full()
-                .gap_5()
-                .child(stepper)
-                .child(
-                    h_flex().child(
-                        action
-                            .primary()
-                            .h(px(36.))
-                            .px_4()
-                            .disabled(!self.writable || self.closing),
+    fn onboarding_actions(&self, engine: Option<Provider>, cx: &mut Context<Self>) -> Div {
+        let needs_assistant = engine.is_none();
+        let disabled = !self.writable || self.closing;
+        let mut actions = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("welcome-add-workspace")
+                    .debug_selector(|| "welcome-add-workspace".into())
+                    .label(conduit::i18n::text_static("sessions.add_workspace"))
+                    .icon(FullIconName::FolderOpen)
+                    .when(!needs_assistant, |button| button.primary())
+                    .when(needs_assistant, |button| button.outline())
+                    .h(px(36.))
+                    .px_4()
+                    .disabled(disabled)
+                    .on_click(cx.listener(Self::add_workspace)),
+            )
+            .child(
+                Button::new("welcome-engine-settings")
+                    .label(conduit::i18n::text_static(
+                        "sessions.onboarding_view_assistants",
+                    ))
+                    .icon(FullIconName::SquareTerminal)
+                    .when(needs_assistant, |button| button.primary())
+                    .when(!needs_assistant, |button| button.ghost())
+                    .h(px(36.))
+                    .px_4()
+                    .on_click(
+                        cx.listener(|app, _, window, cx| app.open_engine_settings(window, cx)),
                     ),
-                )
-                .into_any_element(),
-        )
+            );
+        if let Some(engine) = engine.filter(|_| self.store.providers.is_empty()) {
+            actions = actions.child(
+                Button::new("welcome-onboarding-service")
+                    .label(conduit::i18n::text_static(
+                        "sessions.onboarding_add_service",
+                    ))
+                    .tooltip(conduit::i18n::text_static(
+                        "sessions.onboarding_service_optional",
+                    ))
+                    .ghost()
+                    .h(px(36.))
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.connection_settings.engine = engine;
+                        app.open_provider_editor(None, window, cx);
+                    })),
+            );
+        }
+        actions
     }
 }
 

@@ -414,7 +414,6 @@
   "已选择 {selected_count} / {} 个文件；已跟踪修改自动暂存，未跟踪文件需手动暂存；仅提交勾选文件": "git_ui.selected_files_tracked_changes_are_staged_automatically",
   "{}，{} 个文件，点击{}": "git_ui.files_click_to",
   "{} files · 已选 {selected_count}": "git_ui.files_selected",
-  "{}，双击查看差异标签，右键操作": "git_ui.double_click_to_open_a_diff_tab",
   "加入暂存区": "git_ui.stage",
   "移出暂存区": "git_ui.unstage",
   "移出暂存区选中 ({})": "git_ui.unstage_selected",

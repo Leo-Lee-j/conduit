@@ -946,6 +946,7 @@ impl ConduitApp {
                                     "composer.attach_files_or_type_drag_files_or",
                                 ),
                             )
+                            .debug_selector(move || if main { "attach-file" } else { "reference-attach-file" }.into())
                             .on_click(self.composer_listener(cx, Self::pick_files)),
                         )
                     })

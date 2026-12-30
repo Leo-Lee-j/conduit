@@ -7,6 +7,7 @@ use timeline_source::TimelineRows;
 mod cache;
 mod chat_approval;
 mod conversation;
+mod latest;
 mod scroll;
 mod sticky;
 mod timeline_source;
@@ -19,7 +20,27 @@ mod tests;
 // All navigation modes share one range and one retained resize state.
 pub(super) const NAVIGATION_MIN_WIDTH: f32 = 200.;
 pub(super) const NAVIGATION_MAX_WIDTH: f32 = 420.;
-pub(super) const NAVIGATION_DEFAULT_WIDTH: f32 = NAVIGATION_MAX_WIDTH;
+pub(super) const NAVIGATION_DEFAULT_WIDTH: f32 = 280.;
+pub(super) const COMPACT_DOCK_BREAKPOINT: f32 = 1100.;
+const RAIL_WIDTH: f32 = 38.;
+const DETAIL_MIN_WIDTH: f32 = 260.;
+const CONTENT_MIN_WITH_DETAIL: f32 = 350.;
+
+fn navigation_max_width(viewport: f32, detail_visible: bool) -> f32 {
+    if detail_visible {
+        (viewport - RAIL_WIDTH - DETAIL_MIN_WIDTH - CONTENT_MIN_WITH_DETAIL)
+            .clamp(NAVIGATION_MIN_WIDTH, NAVIGATION_MAX_WIDTH)
+    } else {
+        (viewport - RAIL_WIDTH - CONTENT_MIN_WITH_DETAIL)
+            .clamp(NAVIGATION_MIN_WIDTH, NAVIGATION_MAX_WIDTH)
+    }
+}
+
+fn detail_max_width(body: f32) -> f32 {
+    (body * 0.5)
+        .min(body - CONTENT_MIN_WITH_DETAIL)
+        .max(DETAIL_MIN_WIDTH)
+}
 
 #[derive(Default)]
 struct ContentMotionState {
@@ -36,6 +57,7 @@ pub(super) struct ChatTimeline {
     wheel: std::rc::Rc<std::cell::RefCell<scroll::Wheel>>,
     render_state: Option<cache::State>,
     rows: TimelineRows,
+    latest: latest::Latest,
 }
 
 impl ChatTimeline {
@@ -69,6 +91,7 @@ impl ChatTimeline {
             scroll,
             wheel: Default::default(),
             render_state: None,
+            latest: Default::default(),
         }
     }
 
@@ -308,6 +331,7 @@ impl Render for ConduitApp {
         let content_motion = window.use_keyed_state("main-content-motion", cx, |_, _| {
             ContentMotionState::default()
         });
+        let reduce_motion = cx.reduce_motion();
         let content_motion_generation = content_motion.update(cx, |state, _| {
             let route_without_transition = |route: &str| {
                 route.starts_with("file:")
@@ -315,13 +339,18 @@ impl Render for ConduitApp {
                     || route.starts_with("chat:")
             };
             if state.route.as_deref() != Some(content_route.as_str()) {
-                state.animate = state.route.as_ref().is_some_and(|previous| {
-                    !route_without_transition(previous) && !route_without_transition(&content_route)
-                });
+                state.animate = !reduce_motion
+                    && state.route.as_ref().is_some_and(|previous| {
+                        !route_without_transition(previous)
+                            && !route_without_transition(&content_route)
+                    });
                 if state.animate {
                     state.generation = state.generation.wrapping_add(1);
                 }
                 state.route = Some(content_route);
+            }
+            if reduce_motion {
+                state.animate = false;
             }
             state.animate.then_some(state.generation)
         });
@@ -353,6 +382,8 @@ impl Render for ConduitApp {
             ["sidebar_layout", "sidebar_prepaint", "sidebar_paint"],
         );
         let viewport_width = f32::from(window.viewport_size().width);
+        let detail_visible = self.right_view_visible(window);
+        let sidebar_max_width = navigation_max_width(viewport_width, detail_visible);
         let sidebar_state =
             window.use_keyed_state("body-resizable", cx, |_, _| ResizableState::default());
         let measured_sidebar = sidebar_state
@@ -363,15 +394,15 @@ impl Render for ConduitApp {
             .filter(|width| *width > 0.)
             .unwrap_or(NAVIGATION_DEFAULT_WIDTH);
         let measured_sidebar = if self.plugins.collapsed() {
-            38.
+            RAIL_WIDTH
         } else {
-            measured_sidebar
+            measured_sidebar.clamp(NAVIGATION_MIN_WIDTH, sidebar_max_width)
         };
         self.sidebar_width = measured_sidebar;
         let detail_state =
             window.use_keyed_state("detail-resizable", cx, |_, _| ResizableState::default());
-        let content_width = (viewport_width - measured_sidebar - 38.).max(320.);
-        let max_detail_width = (content_width * 0.5).max(260.);
+        let body_width = viewport_width - measured_sidebar - RAIL_WIDTH;
+        let max_detail_width = detail_max_width(body_width);
         let measured_detail = detail_state
             .read(cx)
             .sizes()
@@ -379,19 +410,11 @@ impl Render for ConduitApp {
             .map(|width| f32::from(*width))
             .filter(|width| *width > 0.)
             .unwrap_or(self.plugins.dock.width);
-        if !self.settings_ui.open {
-            self.plugins.dock.width = measured_detail.clamp(260., max_detail_width);
+        let detail_width = measured_detail.clamp(DETAIL_MIN_WIDTH, max_detail_width);
+        if detail_visible && !self.settings_ui.open {
+            self.plugins.dock.width = detail_width;
         }
-        let detail_width = self.plugins.dock.width;
-        let pane_width = (viewport_width
-            - measured_sidebar
-            - 38.
-            - if viewport_width >= 1100. && self.right_view_visible() {
-                detail_width
-            } else {
-                0.
-            })
-        .max(0.);
+        let pane_width = (body_width - if detail_visible { detail_width } else { 0. }).max(0.);
         self.update_content_pane_layout(pane_width, window, cx);
         let mut conversation = if let Some(panel) = self
             .github_ui
@@ -542,7 +565,7 @@ impl Render for ConduitApp {
             .when(!self.content_overlay_open(), |layout| layout.child(toolbar));
         // Both sidebars use the same resizable panels and overlay handles.
         // A nested group keeps the right sidebar independent of left navigation.
-        let (detail_panel, overlay) = self.render_detail_dock(window, cx);
+        let detail_panel = self.render_detail_dock(window, cx);
         #[cfg(all(test, feature = "ui-tests", conduit_shell_desktop))]
         let detail_panel = detail_panel.map(|panel| {
             chat::profiling::host_element(panel, ["dock_layout", "dock_prepaint", "dock_paint"])
@@ -551,7 +574,7 @@ impl Render for ConduitApp {
         let body = h_resizable("body").with_state(&sidebar_state).child(
             resizable_panel()
                 .size(px(NAVIGATION_DEFAULT_WIDTH))
-                .size_range(px(NAVIGATION_MIN_WIDTH)..px(NAVIGATION_MAX_WIDTH))
+                .size_range(px(NAVIGATION_MIN_WIDTH)..px(sidebar_max_width))
                 .fixed()
                 .child(sidebar),
         );
@@ -562,7 +585,7 @@ impl Render for ConduitApp {
                 .child(
                     resizable_panel()
                         .size(px(detail_width))
-                        .size_range(px(260.)..px(max_detail_width))
+                        .size_range(px(DETAIL_MIN_WIDTH)..px(max_detail_width))
                         .fixed()
                         .child(panel),
                 )
@@ -586,15 +609,12 @@ impl Render for ConduitApp {
                 .into_any_element()
         };
 
-        let mut main_area = div().relative().flex_1().min_h_0().child(
+        let main_area = div().relative().flex_1().min_h_0().child(
             h_flex()
                 .size_full()
                 .child(div().flex_1().min_w_0().h_full().child(body))
-                .child(self.render_right_navigation(cx)),
+                .child(self.render_right_navigation(window, cx)),
         );
-        if let Some(panel) = overlay {
-            main_area = main_area.child(panel);
-        }
         let view = v_flex()
             .relative()
             .size_full()
@@ -621,6 +641,23 @@ impl Render for ConduitApp {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
                 if event.keystroke.key != "shift" {
                     this.double_shift.cancel();
+                }
+            }))
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && window.viewport_size().width < px(COMPACT_DOCK_BREAKPOINT)
+                    && !app.settings_ui.open
+                    && !window.has_active_dialog(cx)
+                    && app.right_view_visible(window)
+                    && app
+                        .plugins
+                        .dock
+                        .focus
+                        .as_ref()
+                        .is_some_and(|focus| focus.contains_focused(window, cx))
+                {
+                    app.close_right_view(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {

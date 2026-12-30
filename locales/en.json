@@ -1027,7 +1027,6 @@
   "git_ui.selected_files_tracked_changes_are_staged_automatically": "Files checked: %{selected_count} / %{arg0}; checked files are committed as they are on disk",
   "git_ui.files_click_to": "%{arg0}, files: %{arg1}, click to %{arg2}",
   "git_ui.files_selected": "Files: %{arg0} · Selected: %{selected_count}",
-  "git_ui.double_click_to_open_a_diff_tab": "%{arg0}; double-click to open a diff tab, right-click for actions",
   "git_ui.stage": "Stage",
   "git_ui.unstage": "Unstage",
   "git_ui.unstage_selected": "Unstage selected (%{arg0})",
@@ -1360,6 +1359,7 @@
   "sessions.onboarding_view_assistants": "View AI assistants",
   "sessions.sessions_in_the_last_weeks": "Sessions: %{total} · Weeks: %{weeks}",
   "sessions.welcome_description": "Choose a project folder to start working with AI.",
+  "sessions.choose_workspace": "Choose a workspace",
   "sessions.welcome_existing_workspaces": "Select a workspace in the sidebar or add a project folder.",
   "sessions.recent_activity": "Recent activity",
   "sessions.activity_weeks": "Last %{weeks} weeks",
@@ -4645,5 +4645,15 @@
   "workflow.preset_editing": "Editing template #%{id} (keeps saved engine and permissions unless synced below)",
   "workflow.preset_sync_route": "Use current session engine & permissions",
   "workflow.preset_new": "Clear and create template",
-  "automation.mcp_omitted": "Unattended schedules run read-only with MCP disabled; template MCP servers are omitted."
+  "automation.mcp_omitted": "Unattended schedules run read-only with MCP disabled; template MCP servers are omitted.",
+  "git_ui.open_file_diff": "Open diff for %{arg0}. Right-click for more actions.",
+  "git_ui.file_conflict": "Merge conflict",
+  "git_ui.file_untracked": "Untracked",
+  "git_ui.file_unstaged": "Unstaged",
+  "git_ui.file_staged_and_unstaged": "Has staged and unstaged changes",
+  "design.title_required": "Enter a task name to continue.",
+  "model_picker.empty_catalog": "No models listed for this connection yet. Try refreshing the list.",
+  "sessions.onboarding_assistant_description": "Install or enable a CLI assistant to start a conversation. You can add a workspace now.",
+  "sessions.onboarding_service_optional": "You can use the CLI’s own settings or add an API service.",
+  "composer.new_content_jump_to_latest": "New content · Jump to latest"
 }

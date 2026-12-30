@@ -259,8 +259,8 @@ impl PluginUi {
         if session_changed && self.snapshot.input().session.is_some() {
             let (view, open) = self
                 .right_preference
-                .get_or_insert_with(|| (ViewId::new(builtins::SESSION_DATA).unwrap(), true))
-                .clone();
+                .clone()
+                .unwrap_or_else(|| (ViewId::new(builtins::SESSION_DATA).unwrap(), true));
             if let Ok(request) = self.registry.prepare_view(&view, &self.snapshot) {
                 let _ = self.state.open(&self.registry, &request, &self.snapshot);
                 if !open {

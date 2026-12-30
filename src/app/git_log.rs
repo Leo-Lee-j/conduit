@@ -692,14 +692,7 @@ impl Render for GitLogView {
             window.use_keyed_state("git-branch-columns", cx, |_, _| ResizableState::default());
         let width = self.app.upgrade().map_or(800., |app| {
             let app = app.read(cx);
-            let dock_width =
-                if window.viewport_size().width >= px(1100.) && app.right_view_visible() {
-                    app.plugins.dock.width
-                } else {
-                    0.
-                };
-            (f32::from(window.viewport_size().width) - app.sidebar_width - dock_width - 18.)
-                .max(240.)
+            (f32::from(window.viewport_size().width) - app.sidebar_width - if app.right_view_visible(window) { app.plugins.dock.width } else { 0. } - 38.).max(240.)
         });
         let close_label = conduit::i18n::format(
             "dock.close",

@@ -498,18 +498,26 @@ impl Center {
             }
         }
     }
+    fn can_remove_read(record: &Record) -> bool {
+        record.read_at.is_some() && record.lifecycle != Lifecycle::Active
+    }
+
+    pub(crate) fn has_clearable_read(&self) -> bool {
+        self.snapshot.records.iter().any(Self::can_remove_read)
+    }
+
     pub(crate) fn clear_read(&mut self) {
         let before = self.snapshot.records.len();
         self.snapshot
             .records
-            .retain(|record| record.read_at.is_none() || record.lifecycle == Lifecycle::Active);
+            .retain(|record| !Self::can_remove_read(record));
         if self.snapshot.records.len() != before {
             self.revision += 1;
         }
     }
     pub(crate) fn remove_read(&mut self, id: u64) {
         if let Some(index) = self.snapshot.records.iter().position(|record| {
-            record.id == id && record.read_at.is_some() && record.lifecycle != Lifecycle::Active
+            record.id == id && Self::can_remove_read(record)
         }) {
             self.snapshot.records.remove(index);
             self.revision += 1;
@@ -618,9 +626,11 @@ mod tests {
         let mut center = Center::default();
         let first = center.publish(notice("failed").active(), 100);
         center.mark_all_read(101);
+        assert!(!center.has_clearable_read());
         center.clear_read();
         assert_eq!(center.get(first.id).unwrap().lifecycle, Lifecycle::Active);
         center.resolve("operation-1", 102);
+        assert!(center.has_clearable_read());
         center.clear_read();
         assert!(center.records().is_empty());
         assert!(center.publish(notice("failed").active(), 103).changed);
