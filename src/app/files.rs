@@ -4696,13 +4696,20 @@ mod git_navigation_tests {
             cx.debug_bounds("git-change-file-Unstaged-src/main.rs")
                 .is_none()
         );
-        let checkbox = cx.debug_bounds("git-select-Changes-src/main.rs").unwrap().center();
-        let checked_before = cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].contains("src/main.rs"));
+        let checkbox = cx
+            .debug_bounds("git-select-Changes-src/main.rs")
+            .unwrap()
+            .center();
+        let checked_before =
+            cx.update(|_, cx| app.read(cx).git.selected_files[&repo.0].contains("src/main.rs"));
         cx.simulate_click(checkbox, Modifiers::default());
         draw(cx);
         let active = cx.update(|_, cx| {
             let a = app.read(cx);
-            assert_ne!(a.git.selected_files[&repo.0].contains("src/main.rs"), checked_before);
+            assert_ne!(
+                a.git.selected_files[&repo.0].contains("src/main.rs"),
+                checked_before
+            );
             a.active_diff
         });
         let point = cx
@@ -4714,7 +4721,10 @@ mod git_navigation_tests {
         cx.update(|window, cx| {
             let a = app.read(cx);
             assert_ne!(a.active_diff, active, "clicking the row should open a diff");
-            assert_ne!(a.git.selected_files[&repo.0].contains("src/main.rs"), checked_before);
+            assert_ne!(
+                a.git.selected_files[&repo.0].contains("src/main.rs"),
+                checked_before
+            );
             assert!(a.git_files_focus.is_focused(window));
             assert_eq!(
                 a.files.diffs[&a.active_diff.unwrap()].view.read(cx).scope,

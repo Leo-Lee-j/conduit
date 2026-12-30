@@ -2928,7 +2928,12 @@ impl ConduitApp {
         cx.notify();
     }
 
-    fn preview_git_file(&mut self, file: git::ChangedFile, window: &mut Window, cx: &mut Context<Self>) {
+    fn preview_git_file(
+        &mut self,
+        file: git::ChangedFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let conflicted = file.conflicted();
         self.open_git_diff(file, window, cx);
         if !conflicted {
@@ -3395,7 +3400,12 @@ impl ConduitApp {
                 } else {
                     "git_ui.file_unstaged"
                 };
-                let mut tooltip = format!("{}\n{} · {}", file.path, file_kind.label(), conduit::i18n::text_static(state));
+                let mut tooltip = format!(
+                    "{}\n{} · {}",
+                    file.path,
+                    file_kind.label(),
+                    conduit::i18n::text_static(state)
+                );
                 if let Some(details) = &attention {
                     accessibility.push_str(&format!("\n{details}"));
                     tooltip.push_str(&format!("\n{details}"));
@@ -3459,7 +3469,10 @@ impl ConduitApp {
                                         event.modifiers().control,
                                         cx,
                                     );
-                                    if !event.modifiers().control && !event.modifiers().platform && !event.modifiers().alt {
+                                    if !event.modifiers().control
+                                        && !event.modifiers().platform
+                                        && !event.modifiers().alt
+                                    {
                                         this.preview_git_file(target.clone(), window, cx);
                                     }
                                 }
@@ -3586,11 +3599,15 @@ impl ConduitApp {
             .on_key_down({
                 let app = view.clone();
                 move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key != "enter" || !app.read(cx).git_files_focus.is_focused(window) {
+                    if event.keystroke.key != "enter"
+                        || !app.read(cx).git_files_focus.is_focused(window)
+                    {
                         return;
                     }
                     app.update(cx, |this, cx| {
-                        let Some(workspace) = this.selected_workspace_path() else { return; };
+                        let Some(workspace) = this.selected_workspace_path() else {
+                            return;
+                        };
                         let file = {
                             let mut files = this.highlighted_git_files(&workspace);
                             files.next().cloned().filter(|_| files.next().is_none())

@@ -516,9 +516,12 @@ impl Center {
         }
     }
     pub(crate) fn remove_read(&mut self, id: u64) {
-        if let Some(index) = self.snapshot.records.iter().position(|record| {
-            record.id == id && Self::can_remove_read(record)
-        }) {
+        if let Some(index) = self
+            .snapshot
+            .records
+            .iter()
+            .position(|record| record.id == id && Self::can_remove_read(record))
+        {
             self.snapshot.records.remove(index);
             self.revision += 1;
         }
