@@ -529,7 +529,7 @@ impl Compare {
                             Button::new(("trial-commit", i))
                                 .small()
                                 .primary()
-                                .debug_selector(move || format!("trial-commit-{i}").into())
+                                .debug_selector(move || format!("trial-commit-{i}"))
                                 .label(label("workflow.trial_commit"))
                                 .on_click(
                                     cx.listener(move |this, _, w, cx| this.open(i, true, w, cx)),
