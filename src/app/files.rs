@@ -2370,7 +2370,12 @@ impl ConduitApp {
             .copied()
             .filter(|tab| {
                 self.document_pane(*tab) == pane
-                    && tab.chat().is_none_or(|id| self.session_in_mode_history(id))
+                    && tab.chat().is_none_or(|id| {
+                        self.session_in_mode_history(id)
+                            && self
+                                .session(id)
+                                .is_some_and(|session| !session.archived && !session.is_subagent)
+                    })
             })
             .collect();
         if !self.store.ui.group_tabs {
