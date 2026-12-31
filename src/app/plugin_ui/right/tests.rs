@@ -89,7 +89,8 @@ fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut T
     let composer_width = cx.debug_bounds("composer").unwrap().size.width;
     assert!(
         composer_width > px(350.),
-        "composer should retain the compact layout's minimum content width, got {composer_width:?}"
+        "composer should retain the compact layout's minimum content width, got {:?}",
+        composer_width
     );
     assert!(cx.debug_bounds("sidebar").is_none());
     for selector in ["composer", "composer-model-control", "attach-file", "send"] {
