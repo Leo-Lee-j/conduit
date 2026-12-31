@@ -98,6 +98,11 @@ fn parallel_trial_launches_both_isolated_sessions_and_compares_only_clean_commit
         });
         let _ = window.draw(cx);
     });
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        assert!(host.read(cx).git.operation.is_none());
+        let _ = window.draw(cx);
+    });
     let point = cx.update(|window, _| {
         assert!(gpui_kit::base::test_support::find(window, &[], &"cancel".into()).is_some());
         gpui_kit::base::test_support::find(window, &[], &"ok".into())
@@ -156,6 +161,7 @@ fn parallel_trial_launches_both_isolated_sessions_and_compares_only_clean_commit
         || git::parallel::compare(&repo, &trial.base, &a.path, &a.branch, &cancel).unwrap();
     fs::write(a.path.join("a.rs"), "solution A\n").unwrap();
     let dirty = compare();
+    assert_eq!(dirty.blocked, Some(git::parallel::MergeBlock::Pending));
     assert!(dirty.pending.contains("a.rs"));
     let files = |kind| {
         git::load_comparison(&a.path, dirty.request(&trial.base, kind), &cancel)
@@ -187,14 +193,56 @@ fn parallel_trial_launches_both_isolated_sessions_and_compares_only_clean_commit
         assert_eq!(controls.len(), 2, "both worktrees have a diff for a.rs");
         assert!(controls[0].bounds().center().x < controls[1].bounds().center().x);
         window.close_dialog(cx);
+        host.update(cx, |app, cx| {
+            app.writable = true;
+            app.session_control.runs.clear();
+            cx.notify();
+        });
+    });
+    for selector in ["trial-commit-0", "trial-return"] {
+        cx.run_until_parked();
+        let point = cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            let _ = window.draw(cx);
+            if selector == "trial-return" {
+                assert_eq!(
+                    host.read(cx).selected_workspace_path().as_ref(),
+                    Some(&a.path)
+                );
+                assert!(host.read(cx).git_navigation_open());
+            }
+            let element = if selector == "trial-return" {
+                "trial-return".into()
+            } else {
+                ("trial-commit", 0usize).into()
+            };
+            gpui_kit::base::test_support::find(window, &[], &element)
+                .unwrap_or_else(|| panic!("missing {selector}"))
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(point, gpui_kit::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(point, gpui_kit::MouseButton::Left, Default::default());
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(
+            host.read(cx).selected_workspace_path().as_ref(),
+            Some(&repo)
+        );
+        assert!(window.has_active_dialog(cx));
         window.close_dialog(cx);
+        host.update(cx, |app, _| app.writable = false);
     });
     fs::write(trial.sides[1].path.join("a.rs"), "baseline\n").unwrap();
     git_at(&a.path, &["commit", "-qam", "solution A"]);
-    assert!(!compare().mergeable, "source has local changes");
+    assert_eq!(
+        compare().blocked,
+        Some(git::parallel::MergeBlock::SourceDirty)
+    );
     fs::write(repo.join("a.rs"), "baseline\n").unwrap();
     let ready = compare();
-    assert!(ready.mergeable && ready.committed.contains("a.rs"));
+    assert!(ready.blocked.is_none() && ready.committed.contains("a.rs"));
     let merge = || {
         let probe = git::OperationProbe::start(
             repo.clone(),
@@ -213,7 +261,7 @@ fn parallel_trial_launches_both_isolated_sessions_and_compares_only_clean_commit
             .unwrap()
     };
     fs::write(a.path.join("untracked.txt"), "untracked").unwrap();
-    assert!(!compare().mergeable);
+    assert_eq!(compare().blocked, Some(git::parallel::MergeBlock::Pending));
     let repository = git::load_repository(&repo, &cancel).unwrap();
     let main = repository
         .branch_info
@@ -264,5 +312,8 @@ fn parallel_trial_launches_both_isolated_sessions_and_compares_only_clean_commit
             .trim(),
         "baseline"
     );
-    assert!(!compare().mergeable);
+    assert_eq!(
+        compare().blocked,
+        Some(git::parallel::MergeBlock::BaseChanged)
+    );
 }

@@ -94,12 +94,22 @@ impl OperationProbe {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeBlock {
+    BaseChanged,
+    Integration,
+    Pending,
+    NoCommit,
+    SourceDirty,
+    Diverged,
+}
+
 #[derive(Clone, Debug)]
 pub struct Comparison {
     pub branch: BranchInfo,
     pub committed: String,
     pub pending: String,
-    pub mergeable: bool,
+    pub blocked: Option<MergeBlock>,
 }
 
 impl Comparison {
@@ -190,19 +200,28 @@ pub fn compare(
             pending.push_str(&stat);
         }
     }
-    let mergeable = current == *base
-        && state.is_none()
-        && branches::integration_state(&git, path, cancel)?.is_none()
-        && branch.oid != oid
-        && pending.trim().is_empty()
-        && status(&git, source, cancel)?.trim().is_empty()
-        && run_git(
-            &git,
-            source,
-            &["merge-base", "--is-ancestor", oid, &branch.oid],
-            cancel,
-        )
-        .is_ok();
+    let blocked = if current != *base {
+        Some(MergeBlock::BaseChanged)
+    } else if state.is_some() || branches::integration_state(&git, path, cancel)?.is_some() {
+        Some(MergeBlock::Integration)
+    } else if !pending.trim().is_empty() {
+        Some(MergeBlock::Pending)
+    } else if branch.oid == oid {
+        Some(MergeBlock::NoCommit)
+    } else if !status(&git, source, cancel)?.trim().is_empty() {
+        Some(MergeBlock::SourceDirty)
+    } else if run_git(
+        &git,
+        source,
+        &["merge-base", "--is-ancestor", oid, &branch.oid],
+        cancel,
+    )
+    .is_err()
+    {
+        Some(MergeBlock::Diverged)
+    } else {
+        None
+    };
     if branches::context(&git, path, cancel)? != expected {
         return Err(changed());
     }
@@ -210,6 +229,6 @@ pub fn compare(
         branch,
         committed,
         pending,
-        mergeable,
+        blocked,
     })
 }

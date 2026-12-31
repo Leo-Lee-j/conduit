@@ -77,6 +77,7 @@ fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut T
     draw(cx);
     assert!(cx.element_bounds("detail-panel").is_none());
     let composer_width = cx.debug_bounds("composer").unwrap().size.width;
+    let sidebar_width = cx.debug_bounds("sidebar").unwrap().size.width;
     cx.update(|window, cx| {
         let input = app.read(cx).input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -85,6 +86,8 @@ fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut T
     click(cx, &button);
     draw(cx);
     let panel = cx.element_bounds("detail-panel").unwrap();
+    assert!(cx.debug_bounds("composer").unwrap().size.width > px(390.));
+    assert!(cx.debug_bounds("sidebar").is_none());
     for selector in ["composer", "composer-model-control", "attach-file", "send"] {
         let bounds = cx
             .debug_bounds(selector)
@@ -99,6 +102,10 @@ fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut T
     draw(cx);
     assert!(cx.element_bounds("detail-panel").is_none());
     assert_eq!(
+        cx.debug_bounds("sidebar").unwrap().size.width,
+        sidebar_width
+    );
+    assert_eq!(
         cx.debug_bounds("composer").unwrap().size.width,
         composer_width
     );
@@ -111,6 +118,28 @@ fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut T
                 .is_focused(window)
         )
     });
+}
+
+#[gpui_kit::test]
+fn compact_notifications_yield_to_workspace_navigation_without_losing_drafts(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, store(), PluginUi::new());
+    cx.simulate_resize(gpui_kit::size(px(866.), px(500.)));
+    cx.update(|window, cx| {
+        let input = app.read(cx).input.clone();
+        input.update(cx, |input, cx| input.set_value("draft", window, cx));
+    });
+    open(&app, cx, builtins::NOTIFICATIONS);
+    assert!(cx.debug_bounds("sidebar").is_none());
+    let panel = cx.element_bounds("detail-panel").unwrap();
+    assert!(cx.debug_bounds("send").unwrap().right() <= panel.left());
+    click(cx, "nav-collapse");
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    assert!(cx.debug_bounds("sidebar").is_some());
+    cx.update(|_, cx| assert_eq!(app.read(cx).input.read(cx).value().as_ref(), "draft"));
 }
 
 #[gpui_kit::test]

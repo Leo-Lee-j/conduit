@@ -3184,6 +3184,12 @@ impl ConduitApp {
                 }
             }
             pane = pane.child(context);
+            if !requests_active
+                && !stash_active
+                && let Some(back) = self.trial_return_button(cx)
+            {
+                pane = pane.child(back);
+            }
         } else {
             pane = pane.child(
                 sidebar::navigation_header()

@@ -11,6 +11,7 @@ pub(super) struct Fields {
     drafts: BTreeMap<u64, (Suggestion, String)>,
     selected: HashSet<u64>,
     removed: Option<Lesson>,
+    reviewer: Option<Provider>,
 }
 impl Fields {
     pub(super) fn select_task(
@@ -47,6 +48,7 @@ impl Fields {
             drafts: BTreeMap::new(),
             selected: HashSet::new(),
             removed: None,
+            reviewer: None,
         }
     }
 }
@@ -61,8 +63,24 @@ fn origin_label(origin: &Origin) -> String {
     text
 }
 impl WorkflowPanel {
-    fn set_review_rule(&mut self, provider: Option<Provider>, cx: &mut Context<Self>) {
+    fn set_review_rule(
+        &mut self,
+        provider: Option<Provider>,
+        expected: Option<(Provider, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         let result = self.write(cx, |app, _| {
+            if app.selected_workspace_path().as_ref() != Some(&self.workspace)
+                || app
+                    .store
+                    .workflow
+                    .review_rules
+                    .get(&self.workspace)
+                    .copied()
+                    != expected
+            {
+                return Err(label("workflow.unavailable").into());
+            }
             if provider.is_some_and(|p| !app.store.cli.enabled(p)) {
                 return Err(label("automation.engine_disabled").into());
             }
@@ -154,70 +172,114 @@ impl WorkflowPanel {
         };
         let app = host.read(cx);
         let workflow = &app.store.workflow;
-        let rule = workflow.review_rules.get(&self.workspace).map(|(p, _)| *p);
+        let rule = workflow.review_rules.get(&self.workspace).copied();
         let enabled: Vec<_> = Provider::ALL
             .into_iter()
             .filter(|p| app.store.cli.enabled(*p))
             .collect();
-        let engines = enabled.clone();
         let owner = cx.weak_entity();
+        let mut controls = h_flex().flex_wrap().items_center().gap_2();
+        if let Some((engine, _)) = rule {
+            let status = if enabled.contains(&engine) {
+                "workflow.auto_active"
+            } else {
+                "workflow.auto_paused"
+            };
+            controls = controls
+                .child(conduit::i18n::format(
+                    status,
+                    &[("engine", engine.label().to_string())],
+                ))
+                .child(
+                    Button::new("auto-review-disable")
+                        .small()
+                        .disabled(!writable)
+                        .label(label("workflow.auto_disable"))
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.set_review_rule(None, rule, cx)
+                        })),
+                );
+        } else {
+            let selected = self.lessons.reviewer.filter(|p| enabled.contains(p));
+            let engines = enabled.clone();
+            controls = controls
+                .child(
+                    ChoicePicker::new("auto-review-engine")
+                        .small()
+                        .disabled(!writable || engines.is_empty())
+                        .label(selected.map_or(label("workflow.auto_select"), |p| p.label()))
+                        .choices(move |mut menu, _, _| {
+                            for &engine in &engines {
+                                let owner = owner.clone();
+                                menu = menu.item(
+                                    ChoiceItem::new(engine.label())
+                                        .checked(selected == Some(engine))
+                                        .on_select(move |_, cx| {
+                                            let _ = owner.update(cx, |panel, cx| {
+                                                panel.lessons.reviewer = Some(engine);
+                                                cx.notify();
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                )
+                .child(
+                    Button::new("auto-review-enable")
+                        .small()
+                        .disabled(!writable || selected.is_none())
+                        .label(label("workflow.auto_enable"))
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            let Some(engine) = selected else { return };
+                            let owner = cx.weak_entity();
+                            let workspace = display_path(&panel.workspace);
+                            window.open_alert_dialog(cx, move |dialog, window, _| {
+                                let owner = owner.clone();
+                                dialog
+                                    .confirm()
+                                    .title(format!(
+                                        "{} · {}",
+                                        label("workflow.auto_review"),
+                                        engine.label()
+                                    ))
+                                    .description(
+                                        v_flex()
+                                            .id("auto-review-preview")
+                                            .gap_2()
+                                            .max_h(
+                                                (window.viewport_size().height - px(210.))
+                                                    .max(px(120.)),
+                                            )
+                                            .overflow_y_scroll()
+                                            .child(div().font_semibold().child(workspace.clone()))
+                                            .child(label("workflow.auto_hint")),
+                                    )
+                                    .ok_text(label("workflow.auto_confirm"))
+                                    .cancel_text(label("catalog.cancel"))
+                                    .on_ok(move |_, _, cx| {
+                                        let _ = owner.update(cx, |panel, cx| {
+                                            panel.set_review_rule(Some(engine), rule, cx)
+                                        });
+                                        true
+                                    })
+                            });
+                        })),
+                );
+        }
         let mut body = v_flex()
             .gap_2()
             .w_full()
             .min_w_0()
             .child(div().font_semibold().child(label("workflow.auto_review")))
-            .child(label("workflow.auto_hint"))
-            .child(
-                ChoicePicker::new("auto-review-engine")
-                    .small()
-                    .disabled(!writable)
-                    .label(rule.map_or(label("workflow.auto_off"), |p| p.label()))
-                    .choices(move |mut menu, _, _| {
-                        for provider in
-                            std::iter::once(None).chain(engines.iter().copied().map(Some))
-                        {
-                            let owner = owner.clone();
-                            menu = menu.item(
-                                ChoiceItem::new(
-                                    provider.map_or(label("workflow.auto_off"), |p| p.label()),
-                                )
-                                .checked(rule == provider)
-                                .on_select(move |window, cx| {
-                                    if rule == provider {
-                                        return;
-                                    }
-                                    let Some(engine) = provider else {
-                                        let _ = owner.update(cx, |panel, cx| {
-                                            panel.set_review_rule(None, cx)
-                                        });
-                                        return;
-                                    };
-                                    let owner = owner.clone();
-                                    window.open_alert_dialog(cx, move |dialog, _, _| {
-                                        let owner = owner.clone();
-                                        dialog
-                                            .confirm()
-                                            .title(format!(
-                                                "{} · {}",
-                                                label("workflow.auto_review"),
-                                                engine.label()
-                                            ))
-                                            .description(label("workflow.auto_hint"))
-                                            .ok_text(label("workflow.auto_confirm"))
-                                            .cancel_text(label("catalog.cancel"))
-                                            .on_ok(move |_, _, cx| {
-                                                let _ = owner.update(cx, |panel, cx| {
-                                                    panel.set_review_rule(Some(engine), cx)
-                                                });
-                                                true
-                                            })
-                                    });
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            )
+            .child(label(if rule.is_some() {
+                "workflow.auto_running_hint"
+            } else if enabled.is_empty() {
+                "workflow.auto_no_engine"
+            } else {
+                "workflow.auto_off_hint"
+            }))
+            .child(controls)
             .child(
                 div()
                     .pt_2()

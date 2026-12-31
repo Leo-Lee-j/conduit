@@ -117,14 +117,20 @@ fn handoff_compaction_is_success_bound_and_appends_once_without_dropping_files(
                 let text = crate::workflow::recovery(&root, app.session(1).unwrap(), &[]).unwrap();
                 assert!(text.contains("Keep the API") && text.contains("fix parser"));
                 app.selected_session = Some(2);
-                assert!(!app.append_recovery(1, &ticket, &text, window, cx));
+                assert!(app.append_recovery(1, &ticket, &text, window, cx).is_err());
                 app.selected_session = Some(1);
                 app.input
                     .update(cx, |input, cx| input.set_value("original", window, cx));
                 assert!(app.attach_paths(&[root.join("offline.cmd")], window, cx));
-                assert!(!app.append_recovery(1, "stale", &text, window, cx));
-                assert!(app.append_recovery(1, &ticket, &text, window, cx));
-                assert!(!app.append_recovery(1, &ticket, &text, window, cx));
+                let too_long = "x".repeat(crate::commands::MAX_INPUT_BYTES);
+                let error = app
+                    .append_recovery(1, &ticket, &too_long, window, cx)
+                    .unwrap_err();
+                assert!(error.contains("10")); // original + two line breaks
+                assert_eq!(app.input.read(cx).value().as_ref(), "original");
+                assert!(app.append_recovery(1, "stale", &text, window, cx).is_err());
+                assert!(app.append_recovery(1, &ticket, &text, window, cx).is_ok());
+                assert!(app.append_recovery(1, &ticket, &text, window, cx).is_err());
                 assert_eq!(
                     app.input.read(cx).value().as_ref(),
                     format!("original\n\n{text}")

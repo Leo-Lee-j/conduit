@@ -784,7 +784,7 @@ pub(super) fn operate_branch(
                         &branch.name,
                         cancel,
                     )?;
-                    if !checked.mergeable || &checked.branch != branch {
+                    if checked.blocked.is_some() || &checked.branch != branch {
                         bail!(conduit::i18n::text("workflow.trial_changed"));
                     }
                 }

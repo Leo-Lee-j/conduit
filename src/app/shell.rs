@@ -36,6 +36,16 @@ fn navigation_max_width(viewport: f32, detail_visible: bool) -> f32 {
     }
 }
 
+impl ConduitApp {
+    // Keep the user's saved collapse and splitter state intact while both panes compete for space.
+    pub(super) fn compact_workspace_rail(&self, window: &Window) -> bool {
+        self.workspace_navigation_active()
+            && self.right_view_visible(window)
+            && navigation_max_width(f32::from(window.viewport_size().width), true)
+                < NAVIGATION_DEFAULT_WIDTH
+    }
+}
+
 fn detail_max_width(body: f32) -> f32 {
     (body * 0.5)
         .min(body - CONTENT_MIN_WITH_DETAIL)
@@ -393,7 +403,8 @@ impl Render for ConduitApp {
             .map(|width| f32::from(*width))
             .filter(|width| *width > 0.)
             .unwrap_or(NAVIGATION_DEFAULT_WIDTH);
-        let measured_sidebar = if self.plugins.collapsed() {
+        let rail_only = self.plugins.collapsed() || self.compact_workspace_rail(window);
+        let measured_sidebar = if rail_only {
             RAIL_WIDTH
         } else {
             measured_sidebar.clamp(NAVIGATION_MIN_WIDTH, sidebar_max_width)
@@ -592,7 +603,7 @@ impl Render for ConduitApp {
                 .into_any_element(),
             None => conversation.into_any_element(),
         };
-        let body = if self.plugins.collapsed() {
+        let body = if rail_only {
             h_flex()
                 .size_full()
                 .child(

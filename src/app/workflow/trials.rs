@@ -108,7 +108,14 @@ fn heading(trial: &Trial) -> String {
             .as_deref()
             .unwrap_or_default()
             .trim_start_matches("refs/heads/"),
-        trial.base.head.as_deref().unwrap_or_default()
+        trial
+            .base
+            .head
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .take(12)
+            .collect::<String>()
     )
 }
 
@@ -169,8 +176,37 @@ impl ConduitApp {
                 .confirm()
                 .title(label("workflow.trial_start"))
                 .width((window.viewport_size().width - px(48.)).clamp(px(0.), px(740.)))
-                .ok_text(label("workflow.trial_launch"))
-                .cancel_text(label("catalog.cancel"))
+                // A bare Enter in the preview must not dispatch two paid runs.
+                .on_ok(|_, _, _| false)
+                .footer(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("cancel")
+                                .label(label("catalog.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .primary()
+                                .label(label("workflow.trial_launch"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = host.update(cx, |app, cx| {
+                                        if let Err(error) = app.begin_trial(plan.clone(), cx) {
+                                            app.git_feedback(
+                                                plan.workspace.clone(),
+                                                error,
+                                                true,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                }),
+                        ),
+                )
                 .description({
                     let mut preview = v_flex()
                         .id("trial-preview")
@@ -192,14 +228,6 @@ impl ConduitApp {
                         .child(trial.sides[0].fork_task(&task, 0).prompt())
                         .child(label("workflow.trial_prompt"));
                     preview
-                })
-                .on_ok(move |_, _, cx| {
-                    let _ = host.update(cx, |app, cx| {
-                        if let Err(error) = app.begin_trial(plan.clone(), cx) {
-                            app.git_feedback(plan.workspace.clone(), error, true, cx);
-                        }
-                    });
-                    true
                 })
         });
     }

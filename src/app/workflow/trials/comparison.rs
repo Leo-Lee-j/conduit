@@ -1,5 +1,5 @@
 use super::*;
-use git::parallel::Comparison;
+use git::parallel::{Comparison, MergeBlock};
 mod files;
 
 struct Compare {
@@ -19,6 +19,51 @@ impl Drop for Compare {
 }
 
 impl ConduitApp {
+    pub(in crate::app) fn trial_return_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let workspace = self.selected_workspace_path()?;
+        let trial = self.store.workflow.trials.iter().rev().find(|trial| {
+            trial.sides.iter().any(|side| side.path == workspace)
+                && self
+                    .store
+                    .workspaces
+                    .iter()
+                    .any(|w| w.path == trial.workspace)
+        })?;
+        let id = trial.id;
+        Some(
+            Button::new("trial-return")
+                .small()
+                .ghost()
+                .debug_selector(|| "trial-return".into())
+                .label(format!("{} #{}", label("workflow.trial_return"), id))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    let Some(plan) = app.store.workflow.trials.iter().find(|trial| {
+                        trial.id == id && trial.sides.iter().any(|side| side.path == workspace)
+                    }) else {
+                        return;
+                    };
+                    let Some(index) = app
+                        .store
+                        .workspaces
+                        .iter()
+                        .position(|w| w.path == plan.workspace)
+                    else {
+                        return;
+                    };
+                    let sessions = &app.store.workspaces[index].sessions;
+                    let recent = app.store.ui.recent_sessions.iter().copied().find(|id| {
+                        sessions
+                            .iter()
+                            .any(|s| s.id == *id && !s.archived && !s.is_subagent)
+                    });
+                    app.switch(index, recent, window, cx);
+                    if app.selected_workspace == Some(index) {
+                        app.open_trial(id, window, cx);
+                    }
+                })),
+        )
+    }
+
     pub(super) fn open_trial(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let host = cx.weak_entity();
         let app = cx.entity();
@@ -160,7 +205,7 @@ impl Compare {
         cx.notify();
     }
 
-    fn open(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&self, i: usize, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(host) = self.host.upgrade() {
             host.update(cx, |app, cx| {
                 let Some(side) = app
@@ -181,6 +226,14 @@ impl Compare {
                 {
                     window.close_dialog(cx);
                     app.switch(index, Some(id), window, cx);
+                    if commit
+                        && app.selected_workspace == Some(index)
+                        && app.selected_session == Some(id)
+                    {
+                        app.github_ui.sidebar_active = false;
+                        app.git.stash_active = false;
+                        app.show_git_navigation(cx);
+                    }
                 }
             });
         }
@@ -190,7 +243,7 @@ impl Compare {
         let Some(Ok(diff)) = &self.data[i] else {
             return;
         };
-        if !diff.mergeable {
+        if diff.blocked.is_some() {
             return;
         }
         if self.chosen != Some(i) {
@@ -401,12 +454,7 @@ impl Compare {
             .border_color(rgb(palette().border))
             .rounded_md()
             .p_3()
-            .child(div().font_semibold().child(format!(
-                "{} · {}",
-                side.engine.label(),
-                side.branch
-            )))
-            .child(display_path(&side.path));
+            .child(div().font_semibold().child(side.engine.label()));
         if let Some(session) = session {
             let state = if app.session_busy(session.id) {
                 "workflow.trial_busy"
@@ -421,7 +469,9 @@ impl Compare {
                         Button::new(("trial-session", i))
                             .small()
                             .label(label("workflow.trial_open"))
-                            .on_click(cx.listener(move |this, _, w, cx| this.open(i, w, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.open(i, false, w, cx)),
+                            ),
                     ),
                 )
                 .child(summary_text(&history_for(app, side, session), session))
@@ -445,31 +495,79 @@ impl Compare {
             ),
             Some(Ok(diff)) => {
                 let chosen = self.chosen == Some(i);
-                let ready = session.is_some()
-                    && diff.mergeable
-                    && plan.source(&app.store.workflow).is_some()
-                    && app.branch_operation_blocked(&plan.workspace).is_none();
-                col.child(diff.branch.oid.clone())
-                    .child(div().font_medium().child(label("workflow.trial_pending")))
+                let current = plan.source(&app.store.workflow).is_some();
+                let can_prepare = current
+                    && diff.blocked == Some(MergeBlock::Pending)
+                    && session.is_some_and(|s| !app.session_busy(s.id))
+                    && app.git_write_blocked().is_none();
+                let blocked = if !current {
+                    Some(label("workflow.trial_stale"))
+                } else if let Some(session) = session {
+                    if app.session_busy(session.id) {
+                        Some(label("workflow.trial_wait"))
+                    } else if let Some(reason) = app.git_write_blocked() {
+                        Some(reason)
+                    } else if let Some(reason) = diff.blocked {
+                        Some(label(match reason {
+                            MergeBlock::Pending => "workflow.trial_commit_hint",
+                            MergeBlock::BaseChanged => "workflow.trial_base_changed",
+                            MergeBlock::Integration => "workflow.trial_integration",
+                            MergeBlock::NoCommit => "workflow.trial_no_commit",
+                            MergeBlock::SourceDirty => "workflow.trial_source_dirty",
+                            MergeBlock::Diverged => "workflow.trial_diverged",
+                        }))
+                    } else {
+                        app.branch_operation_blocked(&plan.workspace)
+                    }
+                } else {
+                    Some(label("workflow.trial_not_started"))
+                };
+                if let Some(reason) = blocked {
+                    col = col.child(div().text_color(rgb(palette().muted)).child(reason));
+                    if can_prepare {
+                        col = col.child(
+                            Button::new(("trial-commit", i))
+                                .small()
+                                .primary()
+                                .debug_selector(move || format!("trial-commit-{i}").into())
+                                .label(label("workflow.trial_commit"))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.open(i, true, w, cx)),
+                                ),
+                        );
+                    }
+                } else {
+                    col = col
+                        .when(chosen, |c| c.child(label("workflow.trial_merge_hint")))
+                        .child(
+                            Button::new(("trial-merge", i))
+                                .small()
+                                .label(label(if chosen {
+                                    "workflow.trial_confirm"
+                                } else {
+                                    "workflow.trial_merge"
+                                }))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.merge(i, window, cx)
+                                })),
+                        );
+                }
+                col.child(div().font_medium().child(label("workflow.trial_pending")))
                     .child(summary(&diff.pending))
                     .child(div().font_medium().child(label("workflow.trial_committed")))
                     .child(summary(&diff.committed))
-                    .when(chosen, |c| c.child(label("workflow.trial_merge_hint")))
-                    .child(
-                        Button::new(("trial-merge", i))
-                            .small()
-                            .disabled(!ready)
-                            .label(label(if chosen {
-                                "workflow.trial_confirm"
-                            } else {
-                                "workflow.trial_merge"
-                            }))
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.merge(i, window, cx)),
-                            ),
-                    )
+                    .child(div().text_color(rgb(palette().muted)).child(format!(
+                        "{} · {}",
+                        side.branch,
+                        diff.branch.oid.chars().take(12).collect::<String>()
+                    )))
             }
         }
+        .child(
+            div()
+                .text_color(rgb(palette().muted))
+                .child(display_path(&side.path)),
+        )
         .into_any_element()
     }
 }
@@ -549,7 +647,6 @@ impl Render for Compare {
                 ),
             )
             .child(columns)
-            .child(label("workflow.trial_blocked"))
             .into_any_element()
     }
 }

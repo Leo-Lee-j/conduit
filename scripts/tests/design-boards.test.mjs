@@ -222,6 +222,16 @@ test('about:blank canvas with isolated live boards', {skip: !chromium && 'Chromi
         assert.ok(Math.abs((await js(`rect('.surface').width`)) - oldWidth) < 1);
         assert.equal(await js(`events.filter(e=>e.observed==='loaded').length`), 4);
     });
+    await t.test('zooming out keeps board labels clear of the row above', async () => {
+        await resize(790);
+        await click('#fitAll');
+        const gap = "rect('.name',2).top - rect('.surface',0).bottom";
+        assert.ok(await js(gap) >= 7);
+        for (const action of ['minus','minus','minus','minus','minus','plus','plus']) {
+            await click('#' + action);
+            assert.ok(await js(gap) >= 7, 'leave a gap above the next label');
+        }
+    });
     await t.test('focus and zoom preserve responsive layout; manual resize preserves the camera center', async () => {
         await resize(1180);
         await wait('innerWidth === 1180');

@@ -53,6 +53,29 @@ fn lesson_panel_keeps_workspace_scope_and_undoes_removal(cx: &mut TestAppContext
     cx.update(|window, cx| {
         let panel = host.read(cx).workflow_panels[&root].clone();
         panel.update(cx, |panel, cx| {
+            panel.lessons.reviewer = Some(Provider::Claude);
+            assert!(
+                !host
+                    .read(cx)
+                    .store
+                    .workflow
+                    .review_rules
+                    .contains_key(&root)
+            );
+            panel.set_review_rule(Some(Provider::Claude), None, cx);
+            let rule = host.read(cx).store.workflow.review_rules[&root];
+            assert_eq!(rule.0, Provider::Claude);
+            panel.set_review_rule(Some(Provider::Codex), None, cx);
+            assert_eq!(host.read(cx).store.workflow.review_rules[&root], rule);
+            panel.set_review_rule(None, Some(rule), cx);
+            assert!(
+                !host
+                    .read(cx)
+                    .store
+                    .workflow
+                    .review_rules
+                    .contains_key(&root)
+            );
             let app = host.read(cx);
             let option = lessons::suggest(
                 &app.store.workflow.tasks[0],

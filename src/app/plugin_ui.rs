@@ -904,6 +904,8 @@ impl ConduitApp {
                     .debug_selector(|| "navigation-usage".into()),
             ),
         );
+        let compact = self.compact_workspace_rail(window);
+        let rail_only = compact || self.plugins.collapsed();
         let rail = rail.child(
             Button::new("nav-collapse")
                 .debug_selector(|| "nav-collapse".into())
@@ -913,7 +915,7 @@ impl ConduitApp {
                 .w(px(RAIL_BUTTON_SIZE))
                 .h(px(RAIL_BUTTON_SIZE))
                 .flex_shrink_0()
-                .icon(if self.plugins.collapsed() {
+                .icon(if rail_only {
                     IconName::ChevronRight
                 } else {
                     IconName::ChevronLeft
@@ -922,14 +924,19 @@ impl ConduitApp {
                     "plugin_ui.expand_collapse_sidebar",
                 ))
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.plugins.set_collapsed(!this.plugins.collapsed());
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.compact_workspace_rail(window) {
+                        this.close_right_view(window, cx);
+                        this.plugins.set_collapsed(false);
+                    } else {
+                        this.plugins.set_collapsed(!this.plugins.collapsed());
+                    }
                     this.activate_git_navigation(cx);
                     cx.notify();
                 })),
         );
 
-        if self.plugins.collapsed() {
+        if rail_only {
             return rail.into_any_element();
         }
         let renderer = self
