@@ -237,7 +237,10 @@ mod tests {
                 assert!(cx.debug_bounds("right-sidebar-title").is_some());
                 let panel = cx.debug_bounds("detail-panel").unwrap();
                 let content = cx.debug_bounds(content).unwrap();
-                assert!(panel.left() >= px(0.) && panel.right() <= rail.left());
+                assert!(
+                    panel.left() >= px(0.) && panel.right() <= rail.left(),
+                    "panel={panel:?}, rail={rail:?}, width={width}"
+                );
                 assert!(content.left() >= panel.left() && content.right() <= panel.right());
                 assert!(content.top() >= panel.top() && content.bottom() <= panel.bottom());
                 cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));

@@ -930,9 +930,11 @@ impl ConduitApp {
                     .when(coding && main && self.selected_workspace.is_some(), |row| {
                         row.child(
                             Button::new("chat-brainstorm")
+                                .debug_selector(|| "chat-brainstorm".into())
                                 .ghost()
                                 .small()
                                 .compact()
+                                .h(px(28.))
                                 .label(conduit::i18n::text_static("brainstorm.title"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_brainstorm(window, cx);

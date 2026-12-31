@@ -613,7 +613,7 @@ impl Render for ConduitApp {
                             .cached(StyleRefinement::default().size_full()),
                     ),
                 )
-                .child(conversation_area)
+                .child(div().flex_1().min_w_0().h_full().child(conversation_area))
                 .into_any_element()
         } else {
             body.child(resizable_panel().child(conversation_area))

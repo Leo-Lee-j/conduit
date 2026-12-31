@@ -900,21 +900,17 @@ fn workspace_highlights_cover_guides_in_normal_and_sticky_headers(cx: &mut TestA
                         let tint =
                             super::workspace_tint(Some(color), if hovered { 0.36 } else { 0.28 })
                                 .unwrap();
-                        let expected = super::opaque_fading_background(
-                            tint,
-                            gpui_kit::rgb(super::palette().sidebar_bg),
-                        );
+                        let expected_color =
+                            tint.blend(gpui_kit::rgb(super::palette().sidebar_bg));
+                        let expected: gpui_kit::Background = expected_color.into();
                         let row_quad = quads
                             .iter()
                             .position(|quad| {
                                 same_bounds(quad.bounds, row) && quad.background == expected
                             })
                             .unwrap_or_else(|| panic!("workspace gradient is painted: mode={mode:?}, color={color:#x}, sticky={sticky}, hovered={hovered}"));
-                        let value = serde_json::to_value(quads[row_quad].background).unwrap();
-                        let stops: [gpui_kit::LinearColorStop; 2] =
-                            serde_json::from_value(value["colors"].clone()).unwrap();
                         assert!(
-                            stops.iter().all(|stop| stop.color.a == 1.),
+                            expected_color.a == 1.,
                             "header must mask underlying guides"
                         );
                         for guide in guides {
