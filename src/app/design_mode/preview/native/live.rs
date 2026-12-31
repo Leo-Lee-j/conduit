@@ -23,13 +23,33 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn extend(slot: &mut Option<Self>, boards: &[Board], start: usize) {
+        if let Some(live) = slot
+            && live.starting.is_none()
+        {
+            for (index, board) in boards.iter().enumerate().skip(start) {
+                let Some(group) = live
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.source == board.source.root)
+                else {
+                    *slot = Self::open(boards);
+                    return;
+                };
+                group.indices.push(index);
+            }
+        } else {
+            *slot = Self::open(boards);
+        }
+    }
+
     pub(super) fn open(boards: &[Board]) -> Option<Self> {
         let mut roots = BTreeMap::<PathBuf, (PathBuf, Vec<usize>)>::new();
         for (index, board) in boards.iter().enumerate() {
             if let Some(root) = &board.root {
                 roots
                     .entry(root.clone())
-                    .or_insert_with(|| (board.source.clone(), vec![]))
+                    .or_insert_with(|| (board.source.root.clone(), vec![]))
                     .1
                     .push(index);
             }

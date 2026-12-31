@@ -238,11 +238,6 @@ impl ConduitApp {
             let overlay = gpui_kit::base::GlobalState::is_in_deferred_context(cx);
             div()
                 .size_full()
-                // Snapshot mode shows the page directly without canvas tools.
-                // TODO: Wrap snapshots in boards.html for consistent F/1/zoom/pan UX.
-                .when(viewed.is_some() && self.design_ui.mobile, |v| {
-                    v.max_w(px(390.))
-                })
                 .child(
                     canvas(
                         |_, _, _| (),

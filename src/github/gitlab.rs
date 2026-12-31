@@ -147,6 +147,7 @@ fn parse_mr(value: &Value, project_url: &str, branch: &str, source: u64) -> Resu
         },
         decision: String::new(),
         checks: vec![],
+        ci_target: None,
         checks_error: None,
         comments: vec![],
         limited: false,
@@ -182,6 +183,12 @@ fn checks(
     }
     let id = positive(pipeline, "id")?;
     let project = positive(pipeline, "project_id")?;
+    ensure!(
+        ["source_project_id", "target_project_id"]
+            .iter()
+            .any(|key| value[key].as_u64() == Some(project)),
+        "Pipeline project does not match the MR"
+    );
     let sha = text(pipeline, "sha");
     ensure!(threads::oid(&sha), "Invalid pipeline commit");
     let url = same_site(&text(pipeline, "web_url"), &pr.url).context("Invalid pipeline URL")?;
@@ -190,6 +197,7 @@ fn checks(
         name: format!("Pipeline #{id} · {}", &sha[..12]),
         state: check_state(&text(pipeline, "status")),
         url: Some(url),
+        job: None,
     });
     let (jobs, limited) = pages(
         &format!("projects/{project}/pipelines/{id}/jobs?include_retried=false"),
@@ -199,7 +207,11 @@ fn checks(
     pr.limited |= limited || jobs.len() >= 200;
     for job in jobs.into_iter().take(199) {
         ensure!(
-            positive(&job["pipeline"], "id")? == id && text(&job["pipeline"], "sha") == sha,
+            positive(&job["pipeline"], "id")? == id
+                && text(&job["pipeline"], "sha") == sha
+                && job["pipeline"]["project_id"]
+                    .as_u64()
+                    .is_none_or(|p| p == project),
             "Job does not match MR pipeline"
         );
         pr.checks.push(Check {
@@ -211,6 +223,12 @@ fn checks(
             ),
             state: check_state(&text(&job, "status")),
             url: same_site(&text(&job, "web_url"), &pr.url),
+            job: Some(ci::Job::Gitlab {
+                project,
+                pipeline: id,
+                sha: sha.clone(),
+                id: positive(&job, "id")?,
+            }),
         });
     }
     Ok(())
@@ -510,6 +528,7 @@ fn snapshot_request(
             && latest["state"] == value["state"]
             && latest["web_url"] == value["web_url"]
             && latest["head_pipeline"]["id"] == value["head_pipeline"]["id"]
+            && latest["head_pipeline"]["project_id"] == value["head_pipeline"]["project_id"]
             && latest["head_pipeline"]["sha"] == value["head_pipeline"]["sha"]
             && latest["source_project_id"] == value["source_project_id"]
             && latest["target_project_id"] == value["target_project_id"],
@@ -518,6 +537,7 @@ fn snapshot_request(
     );
     pr.local_head = local_head.into();
     pr.api_host = Some(target.host.clone());
+    pr.ci_target = Some(target.clone());
     pr.fetched_at = timestamp();
     Ok(pr)
 }

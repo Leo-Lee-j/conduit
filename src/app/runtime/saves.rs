@@ -250,6 +250,7 @@ impl ConduitApp {
                 .take()
                 .unwrap();
             let result = result.and_then(|()| {
+                self.check_brainstorm_handoff(id)?;
                 if let Some((provider, path)) = self
                     .session_control
                     .runs

@@ -2,6 +2,7 @@
 use super::*;
 use crate::github::{forge::Forge, list::Entry};
 use gpui_kit::component::skeleton::Skeleton;
+mod create;
 
 pub(in crate::app) struct RequestSidebar {
     host: WeakEntity<ConduitApp>,
@@ -437,6 +438,7 @@ impl Render for RequestSidebar {
                                 ),
                             )
                             .child(state_filter)
+                            .child(self.create_button(cx))
                             .child(
                                 Button::new("request-filters")
                                     .debug_selector(|| "request-filters".into())

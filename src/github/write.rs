@@ -189,6 +189,36 @@ pub fn prepare(
 }
 
 pub fn perform(prepared: Prepared, cancel: &AtomicBool) -> std::result::Result<(), WriteError> {
+    send(
+        &prepared.workspace,
+        prepared.forge,
+        &prepared.request,
+        cancel,
+        |json| match (&prepared.action, prepared.forge) {
+            (_, forge::Forge::Gitlab) => gitlab::write_result(json, &prepared.action),
+            (Action::Comment(body), forge::Forge::Github) => rest_comment_result(json, body),
+            (_, forge::Forge::Github) => graphql_result(json, &prepared.action),
+        },
+    )
+}
+
+pub(super) fn send<T>(
+    workspace: &Path,
+    forge: forge::Forge,
+    request: &Request,
+    cancel: &AtomicBool,
+    verify: impl FnOnce(&str) -> Result<T>,
+) -> std::result::Result<T, WriteError> {
+    send_with_status(workspace, forge, request, cancel, |_, body| verify(body))
+}
+
+pub(super) fn send_with_status<T>(
+    workspace: &Path,
+    forge: forge::Forge,
+    request: &Request,
+    cancel: &AtomicBool,
+    verify: impl FnOnce(u16, &str) -> Result<T>,
+) -> std::result::Result<T, WriteError> {
     let certain = |e: anyhow::Error| WriteError {
         message: format!("{e:#}"),
         uncertain: false,
@@ -203,19 +233,15 @@ pub fn perform(prepared: Prepared, cancel: &AtomicBool) -> std::result::Result<(
         method,
         url,
         body,
-    } = &prepared.request;
-    let mut client = api::Client::new(prepared.forge, host, &prepared.workspace, cancel);
+    } = request;
+    let mut client = api::Client::new(forge, host, workspace, cancel);
     // Resolve credentials before sending so a missing sign-in is not reported as uncertain.
     client.authenticate().map_err(certain)?;
     // Only a 401 is retried, with the next credential: the server rejected it before acting.
     // Nothing else is resent: timeout/cancellation can happen after the server accepted a write.
     client
-        .send(*method, url, Some(body))
-        .and_then(|json| match (&prepared.action, prepared.forge) {
-            (_, forge::Forge::Gitlab) => gitlab::write_result(&json, &prepared.action),
-            (Action::Comment(body), forge::Forge::Github) => rest_comment_result(&json, body),
-            (_, forge::Forge::Github) => graphql_result(&json, &prepared.action),
-        })
+        .send_with_status(*method, url, Some(body))
+        .and_then(|(status, json)| verify(status, &json))
         .map_err(|e| WriteError {
             message: format!("{e:#}"),
             // A 4xx or rejected credential means the server did not apply the write.

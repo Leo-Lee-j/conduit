@@ -111,7 +111,7 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
     world.style.setProperty('--height', `${height}px`);
     const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
     const host = message => window.chrome?.webview?.postMessage(message);
-    const boards = (config.boards ?? []).map((spec, index) => {
+    function createBoard(spec, index) {
         const board = document.createElement('section');
         board.className = 'board';
         const label = document.createElement('button');
@@ -150,7 +150,8 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         world.append(board);
         return { board, label, frame, origin: url?.origin, baseline: null, ready: false, pending: undefined,
             width: spec.width, x: 0, row: 0, w: 0 };
-    });
+    }
+    const boards = (config.boards ?? []).map(createBoard);
     const valid = index => Number.isInteger(index) && index >= 0 && index < boards.length;
 
     // Board sizes are layout CSS pixels. Camera transforms never resize or remount an iframe.
@@ -382,6 +383,7 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
             if (entry === boards[selected] && picking?.id === data.id) picking = null;
             break;
         case 'conduit-before-reload':
+            if (config.snapshot) break;
             if (entry === boards[picking?.index]) cancelAnnotation();
             entry.ready = false;
             entry.baseline = boundedBaseline(data.baseline);
@@ -403,6 +405,28 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         }
     });
     window.conduitBoards = Object.freeze({
+        append(start, specs) {
+            if (config.snapshot || !Array.isArray(specs) || start !== boards.length || start === 0 || specs.length <= start) return false;
+            const anchor = boards[selected];
+            const view = autoFit ? null : {scale, x: offsetX + anchor.x * scale, y: offsetY + rowTop(anchor)};
+            // New siblings can disambiguate existing names. Never reassign an existing iframe's src.
+            boards.forEach(({label, frame}, i) => {
+                label.textContent = label.title = specs[i].name;
+                if (frame) frame.title = label.textContent;
+            });
+            for (let i = start; i < specs.length; i++) boards.push(createBoard(specs[i], i));
+            syncInteraction();
+            // The first board starts in focus mode. Show newly discovered alternatives in the overview.
+            setView(focused && (start > 1 || !!view));
+            if (view) {
+                scale = view.scale;
+                offsetX = view.x - anchor.x * scale;
+                offsetY = view.y - rowTop(anchor);
+                autoFit = false;
+                paint();
+            }
+            return true;
+        },
         select: index => select(index),
         viewport(value) {
             if (mobile !== !!value) { cancelAnnotation(); mobile = !!value; layout(); }
@@ -421,7 +445,7 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
             cancelAnnotation();
         },
         refresh(indices, paths = null) {
-            if (!Array.isArray(indices) || (paths !== null && !Array.isArray(paths))) return;
+            if (config.snapshot || !Array.isArray(indices) || (paths !== null && !Array.isArray(paths))) return;
             for (const index of new Set(indices)) {
                 if (valid(index)) refreshBoard(boards[index], paths);
             }

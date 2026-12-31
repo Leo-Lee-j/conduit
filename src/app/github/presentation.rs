@@ -201,6 +201,7 @@ mod tests {
             name: value.into(),
             state: value.into(),
             url: None,
+            job: None,
         }
     }
 

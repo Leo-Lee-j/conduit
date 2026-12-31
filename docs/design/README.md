@@ -9,6 +9,7 @@
 | [设置界面](settings-ui.md) | 已实现 | 当前弹窗、统一控件、保存与焦点边界 |
 | [聊天正文与子代理 UI](chat-content-and-subagents.md) | 已实现，原生窗口验收单独执行 | 渲染扩展、事件字段与交互约束 |
 | [子代理会话](subagent-conversations.md) | 按引擎提供不同能力 | 历史来源、父子身份、独立草稿与定向控制 |
+| [头脑风暴模式](brainstorm-mode.md) | 设计草案，未实现 | 多会话独立提案、材料共享、两级子代理并发、执行交接与版本化验收。另见[实施计划](brainstorm-implementation-plan.md) |
 | [内容分栏与实时预览](content-panes-and-live-preview.md) | 已实现，来源能力不同 | 布局、文件变化、可信修改与降级边界 |
 | [桌面像素宠物](desktop-pet.md) | 已实现，部分实机场景待验收 | 像素规格、动画、窗口及隐私；适配说明见[实施记录](../pet-notes.md) |
 | [运行配置](run-configurations.md) | 首批实现已交付 | 实现入口与后续候选；操作见[运行配置指南](../run-configurations.md) |

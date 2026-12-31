@@ -91,7 +91,12 @@ impl ConduitApp {
                     Ok(project) => {
                         let previous = app.store.design.clone();
                         *app.store.design.project_mut(project_id).unwrap() = project;
-                        app.design_ui.close_preview();
+                        if !append
+                            || original.viewed_revision.is_some()
+                            || app.design_ui.preview.is_none()
+                        {
+                            app.design_ui.close_preview();
+                        }
                         app.save_design(previous, None, None, window, cx);
                     }
                     Err(error) => app.design_ui.error = Some(error),

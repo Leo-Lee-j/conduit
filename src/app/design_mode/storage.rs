@@ -130,10 +130,12 @@ impl ConduitApp {
                     .unwrap()
                     .append_artboards(&files)
                 {
-                    let manually_closed =
-                        app.design_ui.preview_auto_open_blocked && app.design_ui.error.is_none();
-                    app.design_ui.close_preview();
-                    app.design_ui.preview_auto_open_blocked = manually_closed;
+                    if app.design_ui.preview.is_none() {
+                        let manually_closed = app.design_ui.preview_auto_open_blocked
+                            && app.design_ui.error.is_none();
+                        app.design_ui.close_preview();
+                        app.design_ui.preview_auto_open_blocked = manually_closed;
+                    }
                     app.save_design(previous, None, None, window, cx);
                 }
             });

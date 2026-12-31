@@ -8,7 +8,10 @@ const FIELDS: &str = r#"number title url headRefName baseRefName headRefOid stat
     totalCount
     nodes {
       __typename
-      ... on CheckRun { name status conclusion detailsUrl }
+      ... on CheckRun {
+        id name status conclusion detailsUrl
+        checkSuite { commit { oid } workflowRun { url } }
+      }
       ... on StatusContext { context state targetUrl }
     }
   } } } } }
@@ -98,9 +101,11 @@ pub(super) fn select(candidates: &[Value], head_repo: &str, branch: &str) -> Opt
         .map(|pr| (*pr).clone())
 }
 
-fn finish(node: &Value) -> Result<PullRequest> {
+fn finish(node: &Value, target: &forge::Target, base_repo: &str) -> Result<PullRequest> {
     let (value, limited) = reshape(node);
     let mut pr = parse(&value.to_string())?;
+    pr.ci_target = Some(target.clone());
+    ci::bind_github_jobs(&mut pr, base_repo, &value["statusCheckRollup"]);
     pr.limited |= limited;
     Ok(pr)
 }
@@ -120,7 +125,7 @@ pub(super) fn load(
         )?;
         let node = &data["repository"]["pullRequest"];
         ensure!(node.is_object(), "{}", conduit::i18n::text("github.no_pr"));
-        return finish(node);
+        return finish(node, target, &target.project);
     }
     let query = by_branch();
     let data = client.graphql_data(
@@ -134,7 +139,7 @@ pub(super) fn load(
         conduit::i18n::text("github.no_pr")
     );
     if let Some(pr) = select(&nodes(&repository["pullRequests"]), &target.project, branch) {
-        return finish(&pr);
+        return finish(&pr, target, &target.project);
     }
     // A branch pushed to a fork usually has its PR in the parent repository.
     if let Some(parent) = repository["parent"]["nameWithOwner"].as_str() {
@@ -148,7 +153,7 @@ pub(super) fn load(
             &target.project,
             branch,
         ) {
-            return finish(&pr);
+            return finish(&pr, target, parent);
         }
     }
     bail!(conduit::i18n::text("github.no_pr"))
@@ -199,7 +204,8 @@ mod tests {
 
     #[test]
     fn graphql_nodes_parse_like_gh_json_and_report_truncation() {
-        let pr = finish(&node(7, "OPEN", "me/repo")).unwrap();
+        let target = forge::parse_remote("https://github.com/me/repo").unwrap();
+        let pr = finish(&node(7, "OPEN", "me/repo"), &target, "up/repo").unwrap();
         assert_eq!(pr.number, 7);
         assert_eq!(pr.checks.len(), 2);
         assert_eq!(pr.checks[0].state, "SUCCESS");
@@ -208,7 +214,12 @@ mod tests {
         assert!(pr.limited, "3 contexts reported, 2 returned");
         let mut no_rollup = node(8, "OPEN", "me/repo");
         no_rollup["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
-        assert!(finish(&no_rollup).unwrap().checks.is_empty());
+        assert!(
+            finish(&no_rollup, &target, "up/repo")
+                .unwrap()
+                .checks
+                .is_empty()
+        );
     }
 
     #[test]

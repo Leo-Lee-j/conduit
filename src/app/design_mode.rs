@@ -456,13 +456,12 @@ impl ConduitApp {
                     .design_project()
                     .filter(|p| p.viewed_revision.is_none())
                     .map(|p| p.id)
-                && let Some(project) = self.store.design.project_mut(id)
             {
+                let previous = self.store.design.clone();
+                let project = self.store.design.project_mut(id).unwrap();
                 match project.append_artboards(&files) {
                     Ok(true) => {
-                        self.persist();
-                        // TODO: Incremental board updates instead of full preview rebuild.
-                        self.open_design_preview(window, cx);
+                        self.save_design(previous, None, None, window, cx);
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -470,6 +469,17 @@ impl ConduitApp {
                         cx.notify();
                     }
                 }
+            }
+            // Import and directory discovery use confirmed saves. Do not show a new
+            // board before the save succeeds, since failure restores the old list.
+            if !self.closing
+                && !self.design_ui.busy
+                && !self.design_save_pending()
+                && let Some(project) = self.design_project()
+                && project.viewed_revision.is_none()
+                && !preview.sync_boards(project)
+            {
+                self.open_design_preview(window, cx);
             }
         }
     }
