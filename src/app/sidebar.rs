@@ -738,11 +738,21 @@ impl ConduitApp {
                             } else {
                                 theme::sidebar_session_text_color()
                             }))
-                            .when(active, |row| row.bg(rgb(row_palette.highlight_bg)))
+                            .when(active, |row| {
+                                if let Some(color) = workspace_tint(workspace_color, 0.34) {
+                                    row.bg(fading_background(color))
+                                } else {
+                                    row.bg(rgb(row_palette.highlight_bg))
+                                }
+                            })
                             .cursor_pointer()
                             .hover(move |style| {
                                 if active {
-                                    style.bg(rgb(row_palette.highlight_bg))
+                                    if let Some(color) = workspace_tint(workspace_color, 0.34) {
+                                        style.bg(fading_background(color))
+                                    } else {
+                                        style.bg(rgb(row_palette.highlight_bg))
+                                    }
                                 } else {
                                     style
                                         .bg(fading_background(rgb(row_palette.surface_hover)))
@@ -1481,10 +1491,12 @@ impl ConduitApp {
             .text_color(rgb(palette().text))
             .cursor_pointer()
             .hover(move |style| match workspace_hover_color {
-                Some(color) => style.bg(opaque_fading_background(color, row_background)),
-                None => style.bg(opaque_fading_background(rgb(palette().surface_hover), row_background)),
+                Some(color) => style.bg(color.blend(rgb(palette().sidebar_bg))),
+                None => style.bg(rgb(palette().surface_hover)),
             })
-            .when_some(workspace_tint(workspace_color, 0.28), |row, color| row.bg(opaque_fading_background(color, row_background)))
+            .when_some(workspace_tint(workspace_color, 0.28), |row, color| {
+                row.bg(color.blend(rgb(palette().sidebar_bg)))
+            })
             .when(restrained_projects && workspace_selected && workspace_color.is_none(), |row| row.bg(opaque_fading_background(rgb(palette().highlight_bg), row_background)))
             .when(can_reorder, |row| {
                 row.on_drag(
