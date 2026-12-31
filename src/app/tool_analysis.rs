@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Analysis {
     pub files: Vec<EditFileDiff>,
     pub plan: Option<Vec<PlanStep>>,
+    pub writes: Option<super::command_writes::Evidence>,
 }
 
 impl Analysis {
@@ -16,6 +17,7 @@ impl Analysis {
         Self {
             files: edit_tool_diffs(item).unwrap_or_default(),
             plan: super::state::plan_from_tool(item),
+            writes: super::command_writes::evidence(item, ""),
         }
     }
     fn bytes(&self) -> usize {
@@ -23,6 +25,12 @@ impl Analysis {
             .iter()
             .map(|f| f.path.len() + f.note.len() + f.patch.len())
             .sum::<usize>()
+            + self
+                .writes
+                .iter()
+                .flat_map(|e| &e.paths)
+                .map(String::len)
+                .sum::<usize>()
             + self
                 .plan
                 .iter()
@@ -95,6 +103,7 @@ impl Turn {
         let stats = Arc::make_mut(&mut self.stats);
         for diff in &value.files {
             let file = contribution.files.entry(diff.path.clone()).or_default();
+            file.deleted |= diff.status == EditFileStatus::Deleted;
             file.added += diff.added;
             file.removed += diff.removed;
             contribution.added += diff.added;
@@ -129,6 +138,36 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// Reuse parsed edits without considering proposals, failed writes or the
+    /// previous version of an item while its replacement is being parsed.
+    pub(super) fn completed_edits<'a>(
+        &'a self,
+        session: u64,
+        items: &'a [ChatItem],
+    ) -> impl Iterator<Item = (&'a str, bool, usize)> {
+        items
+            .iter()
+            .filter_map(move |item| {
+                if item.kind != ItemKind::Tool
+                    || self.turn.session != Some(session)
+                    || !tool_succeeded(item)
+                    || item
+                        .approval
+                        .as_ref()
+                        .is_some_and(|a| a.status != crate::message_status::ApprovalStatus::Allowed)
+                {
+                    return None;
+                }
+                let entry = self.turn.entries.get(&item.key)?;
+                if !entry.ready || !entry.identity.ptr_eq(&item.identity()) {
+                    return None;
+                }
+                Some(&entry.value.as_ref()?.0.files)
+            })
+            .flatten()
+            .map(|(path, stat)| (path.as_str(), stat.deleted, stat.removed))
+    }
+
     pub fn turn(
         &mut self,
         session: u64,

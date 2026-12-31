@@ -11,9 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod actions;
 mod api;
 pub mod auth;
 pub mod checks;
+pub mod ci;
+pub mod create;
 pub mod details;
 pub mod forge;
 pub(crate) mod gitlab;
@@ -27,6 +30,7 @@ pub struct Check {
     pub name: String,
     pub state: String,
     pub url: Option<String>,
+    pub(super) job: Option<ci::Job>,
 }
 #[derive(Clone, Debug)]
 pub struct Comment {
@@ -47,6 +51,7 @@ pub struct PullRequest {
     pub state: String,
     pub decision: String,
     pub checks: Vec<Check>,
+    pub(crate) ci_target: Option<forge::Target>,
     pub checks_error: Option<String>,
     pub comments: Vec<Comment>,
     pub limited: bool,
@@ -105,6 +110,7 @@ pub fn parse(json: &str) -> Result<PullRequest> {
                     .as_str()
                     .or(check["targetUrl"].as_str())
                     .and_then(web_url),
+                job: None,
             }
         })
         .collect();
@@ -138,6 +144,7 @@ pub fn parse(json: &str) -> Result<PullRequest> {
                 .as_array()
                 .is_some_and(|a| a.len() > comments.len()),
         checks,
+        ci_target: None,
         checks_error: None,
         comments,
         local_head: String::new(),

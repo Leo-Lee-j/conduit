@@ -90,13 +90,13 @@ Sessions can run concurrently. Sessions in the same folder share its files; use 
 
 The [plugin catalog](docs/plugins/github-catalog.md) supports GitHub discovery and local installation of **file icon themes**, including the bundled Outline Icons. The desktop pet is a built-in native feature. External Shell plugins remain experimental and are not available for production installation.
 
-**Current source builds include the Mobile Web control preview by default.** The connection service stays off until you enable it. Older installers may not include this feature. To run the current version from a configured development environment:
+**Default builds include remote connections for desktop and mobile.** Only the host needs to enable access. To run the current version from a configured development environment:
 
 ```powershell
 cargo run --locked --bin conduit
 ```
 
-Click the **phone icon in the right-side function bar** or open **Settings → General → Web control**. Pair once to access all current and newly added workspaces in that Conduit instance. The preview supports text conversations, live run status, model selection between turns, stopping a turn, session management, and supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Tailscale pairing is restored automatically when Conduit restarts and lapses after 30 days without use; LAN mode requires pairing again after a restart; see the [Web control preview guide (中文)](docs/remote.md) for setup and limitations.
+Click the **network icon in the right-side function bar** or open **Settings → Network & remote → Manage remote connections**. Select **Allow access to this computer** on the host. On another computer, paste the pairing link under **Connect to other hosts → Add host**. On a phone, scan the QR code. Each device has its own permissions and workspace access. You can chat, follow live status, change models between turns, stop a turn, manage sessions and respond to supported approvals or questions. Use a trusted LAN (unencrypted HTTP) or Tailscale Serve with HTTPS. Tailscale pairing is restored automatically after a restart and expires after 30 days of inactivity. LAN mode requires pairing again after a restart. See the [remote connections guide (中文)](docs/remote.md).
 
 ## Documentation
 
@@ -114,7 +114,7 @@ The English and [Chinese](README.zh-CN.md) project pages cover the same essentia
 | [Content panes and live previews](docs/design/content-panes-and-live-preview.md) | File layout, refresh, change markers, and implementation boundaries |
 | [Git workflows](docs/git.md) | Staging, commits, branches, and recovery |
 | [Integrated terminal](docs/terminal.md) | Workspace shells and terminal behavior |
-| [Web control preview](docs/remote.md) | Default build, browser pairing, and mobile access |
+| [Remote connections](docs/remote.md) | Remote hosts, browser pairing, and mobile access |
 | [Run configurations](docs/run-configurations.md) | Project detection, commands, launch, stop, and terminal output |
 | [All documentation](docs/README.md) | User guides, architecture, development, and releases |
 

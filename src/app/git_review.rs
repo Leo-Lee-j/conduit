@@ -7,6 +7,7 @@ use gpui_kit::component::diff::{DiffAnnotation, DiffLinePosition, DiffLineRange,
 pub(super) struct ReviewUi {
     pub host: Option<WeakEntity<ConduitApp>>,
     pub fingerprint: String,
+    pub risk: review::risk::Assessment,
     pub open: bool,
     pub editor: Option<Entity<TextareaState>>,
     pub anchor: Option<Anchor>,
@@ -20,6 +21,29 @@ pub(super) struct ReviewUi {
 fn label(key: &'static str) -> &'static str {
     conduit::i18n::text_static(key)
 }
+
+pub(super) fn patch_prompt(capture: &review::ai::Review, notes: String, lessons: String) -> String {
+    conduit::i18n::format(
+        "review.ai_prompt",
+        &[
+            ("path", capture.target.path.clone()),
+            ("source", capture.target.source.clone()),
+            ("fingerprint", capture.fingerprint.clone()),
+            ("notes", notes),
+            ("lessons", lessons),
+            (
+                "patch",
+                capture
+                    .patch
+                    .lines()
+                    .map(|line| format!("    {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        ],
+    )
+}
+
 fn diff_side(side: Side) -> DiffSide {
     match side {
         Side::Original => DiffSide::Original,
@@ -232,6 +256,33 @@ impl GitDiffDialog {
         cx.notify();
     }
 
+    fn toggle_review_experience(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.review_writable(cx) {
+            return;
+        }
+        let target = self.review_target();
+        let Some(host) = self.review_host() else {
+            return;
+        };
+        let result = host.update(cx, |app, cx| {
+            if let Some(experience) = app.store.reviews.experience_id(&target.workspace, id) {
+                app.store
+                    .reviews
+                    .remove_experience(&target.workspace, experience);
+            } else {
+                app.store.reviews.save_experience(&target.workspace, id)?;
+            }
+            app.persist();
+            cx.notify();
+            Ok::<_, String>(())
+        });
+        match result {
+            Ok(()) => self.review.error = None,
+            Err(error) => self.review.error = Some(error),
+        }
+        cx.notify();
+    }
+
     fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
         if !self.review_writable(cx) || self.loading || self.error.is_some() {
             return;
@@ -291,6 +342,16 @@ impl GitDiffDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_review(provider, false, window, cx);
+    }
+
+    fn prepare_review(
+        &mut self,
+        provider: Provider,
+        verify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.review_writable(cx) || self.loading || self.error.is_some() {
             return;
         }
@@ -306,7 +367,7 @@ impl GitDiffDialog {
         let Some(host) = self.review_host() else {
             return;
         };
-        let capture = match review::ai::Review::capture(self.review_target(), patch) {
+        let mut capture = match review::ai::Review::capture(self.review_target(), patch) {
             Ok(capture) => capture,
             Err(error) => {
                 self.review.error = Some(error);
@@ -314,32 +375,57 @@ impl GitDiffDialog {
                 return;
             }
         };
-        let mut prompt = conduit::i18n::format(
-            "review.ai_prompt",
-            &[
-                ("path", self.file.path.clone()),
-                ("source", self.review_target().source),
-                ("fingerprint", self.review.fingerprint.clone()),
-                ("notes", self.notes.join("\n")),
-                (
-                    "patch",
-                    patch
-                        .lines()
-                        .map(|line| format!("    {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-            ],
-        );
-        prompt.push_str("\n\n");
-        prompt.push_str(&capture.instructions());
+        if verify {
+            let ids: Vec<_> = self.review.selected.iter().copied().collect();
+            match host
+                .read(cx)
+                .store
+                .reviews
+                .verification_targets(&capture.target, &ids)
+            {
+                Ok(follow_up) => capture.follow_up = Some(follow_up),
+                Err(error) => {
+                    self.review.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let lessons = if verify {
+            String::new()
+        } else {
+            host.read(cx)
+                .store
+                .reviews
+                .experience_context_for_patch(&capture.target.workspace, patch)
+        };
+        let mut prompt = patch_prompt(&capture, self.notes.join("\n"), lessons);
+        if let Some(attention) = self.review_attention() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&attention);
+        }
         if prompt.len() > review::MAX_FEEDBACK_BYTES {
             self.review.error = Some(label("review.patch_limit").into());
             cx.notify();
             return;
         }
+        let query = if self.remote.is_some() {
+            None
+        } else if let Some(request) = &self.commit {
+            Some(review::evidence::CodeQuery::Commit {
+                request: request.clone(),
+                file: self.file.clone(),
+            })
+        } else if let Some(request) = &self.comparison {
+            Some(review::evidence::CodeQuery::Comparison {
+                request: request.clone(),
+                file: self.file.clone(),
+            })
+        } else {
+            Some(review::evidence::CodeQuery::WorkingTree { scope: self.scope })
+        };
         let result = host.update(cx, |app, cx| {
-            app.prepare_structured_review(capture, provider, &prompt, window, cx)
+            app.prepare_structured_review(capture, provider, &prompt, query, window, cx)
         });
         match result {
             Ok(()) => {
@@ -373,6 +459,9 @@ impl GitDiffDialog {
             .into_iter()
             .filter(|p| host.read(cx).store.cli.enabled(*p))
             .collect();
+        let verification_engines = engines.clone();
+        let verification_owner = owner.clone();
+        let configurations = self.review_configuration_picker(cx);
         h_flex()
             .w_full()
             .flex_wrap()
@@ -431,6 +520,61 @@ impl GitDiffDialog {
                         menu
                     }),
             )
+            .child(
+                Button::new("review-verify")
+                    .label(label("review.verify_selected"))
+                    .tooltip(label("review.verify_hint"))
+                    .small()
+                    .ghost()
+                    .disabled(
+                        !ready
+                            || self.review.selected.is_empty()
+                            || verification_engines.is_empty(),
+                    )
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for provider in &verification_engines {
+                            let provider = *provider;
+                            let owner = verification_owner.clone();
+                            menu = menu.item(PopupMenuItem::new(provider.label()).on_click(
+                                move |_, window, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.prepare_review(provider, true, window, cx)
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .child(configurations)
+            .into_any_element()
+    }
+
+    fn review_attention(&self) -> Option<String> {
+        if self.loading || self.error.is_some() {
+            return None;
+        }
+        self.review.risk.details()
+    }
+
+    pub(super) fn review_risk_banner(&self) -> AnyElement {
+        if self.review_host().is_none() {
+            return div().into_any_element();
+        }
+        let Some(details) = self.review_attention() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("review-risk-hint")
+            .debug_selector(|| "review-risk-hint".into())
+            .w_full()
+            .px_3()
+            .py_2()
+            .text_size(ui_text_size(11.))
+            .text_color(rgb(palette().muted))
+            .border_b_1()
+            .border_color(rgb(palette().border))
+            .child(details)
             .into_any_element()
     }
 
@@ -640,6 +784,13 @@ impl GitDiffDialog {
         for comment in comments.iter().take(self.review.shown.max(30)) {
             let id = comment.id;
             let current = comment.anchor.fingerprint == self.review.fingerprint;
+            let has_experience = host.as_ref().is_some_and(|host| {
+                host.read(cx)
+                    .store
+                    .reviews
+                    .experience_id(&comment.target.workspace, id)
+                    .is_some()
+            });
             let owner = cx.weak_entity();
             let card = v_flex()
                 .id(("review-comment", id))
@@ -668,17 +819,17 @@ impl GitDiffDialog {
                                 })),
                         )
                         .child(
-                            Button::new(("review-status", id))
+                            ChoicePicker::new(("review-status", id))
                                 .label(comment.status.label())
                                 .small()
                                 .ghost()
                                 .disabled(!writable)
-                                .dropdown_menu(move |mut menu, _, _| {
+                                .choices(move |mut menu, _, _| {
                                     for status in Status::ALL {
                                         let owner = owner.clone();
                                         menu =
-                                            menu.item(PopupMenuItem::new(status.label()).on_click(
-                                                move |_, _, cx| {
+                                            menu.item(ChoiceItem::new(status.label()).on_select(
+                                                move |_, cx| {
                                                     let _ = owner.update(cx, |this, cx| {
                                                         this.set_review_status(id, status, cx)
                                                     });
@@ -687,6 +838,28 @@ impl GitDiffDialog {
                                     }
                                     menu
                                 }),
+                        )
+                        .child(
+                            Button::new(("review-experience", id))
+                                .small()
+                                .ghost()
+                                .label(label(if has_experience {
+                                    "review.experience_remove"
+                                } else {
+                                    "review.experience_save"
+                                }))
+                                .tooltip(label(if has_experience {
+                                    "review.experience_remove_hint"
+                                } else {
+                                    "review.experience_save_hint"
+                                }))
+                                .disabled(
+                                    !writable
+                                        || (!has_experience && comment.status != Status::Resolved),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_review_experience(id, cx)
+                                })),
                         )
                         .child(
                             div()
@@ -708,6 +881,19 @@ impl GitDiffDialog {
                         .text_size(ui_text_size(12.))
                         .child(comment.display_text()),
                 )
+                .children(comment.ai.as_ref().and_then(|origin| {
+                    host.as_ref().map(|host| {
+                        let app = host.read(cx);
+                        div().text_size(ui_text_size(11.)).child(
+                            app.review_evidence_label(
+                                origin.evidence.as_deref(),
+                                app.store.reviews.ai.iter().find(|r| r.key == origin.review),
+                                (!self.loading && self.error.is_none())
+                                    .then_some(self.review.fingerprint.as_str()),
+                            ),
+                        )
+                    })
+                }))
                 .child(
                     div()
                         .text_size(ui_text_size(11.))
@@ -809,7 +995,15 @@ impl ConduitApp {
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
+mod risk_tests;
+#[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 
 mod ai;
+mod automatic;
+mod configurations;
+mod follow_up;
 mod inbox;
+mod observation;
+mod preparation;
+pub(super) mod verification;

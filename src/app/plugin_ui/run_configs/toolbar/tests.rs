@@ -242,7 +242,7 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
         cx.debug_bounds(format!("run-list-{:?}-select", configs[0].key()).leak())
             .is_none()
     );
-    // Removing the last saved configuration leaves the picker in its empty state.
+    // Removing the last saved configuration hides its toolbar and open picker.
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.delete_run_config(&configs[3].workspace, configs[3].id, cx)
@@ -252,8 +252,8 @@ fn run_picker_manages_concurrent_processes_without_starting_on_open(cx: &mut Tes
         })
     });
     draw(cx);
-    assert!(cx.debug_bounds("run-config-list").is_some());
-    assert!(cx.debug_bounds("run_configs.no_saved").is_some());
+    assert!(cx.debug_bounds("run-config-list").is_none());
+    assert!(cx.debug_bounds("run-configs-status").is_none());
     assert!(cx.debug_bounds("run-toolbar-toggle-run").is_none());
     assert!(
         cx.debug_bounds(format!("run-list-{:?}-select", configs[3].key()).leak())
@@ -273,11 +273,7 @@ fn run_picker_sizes_to_names_and_filters_without_changing_selection(cx: &mut Tes
         })
     });
     draw(cx);
-    let empty_width = cx.debug_bounds("run-configs-status").unwrap().size.width;
-    assert!(
-        empty_width < px(110.),
-        "empty trigger width: {empty_width:?}"
-    );
+    assert!(cx.debug_bounds("run-configs-status").is_none());
     let save = |app: &mut ConduitApp, name: &str, template| {
         let mut config = editor::new_config(root.clone());
         config.name = name.into();
@@ -301,7 +297,7 @@ fn run_picker_sizes_to_names_and_filters_without_changing_selection(cx: &mut Tes
         })
     });
     draw(cx);
-    assert!(cx.debug_bounds("run-configs-status").unwrap().size.width > empty_width);
+    assert!(cx.debug_bounds("run-configs-status").is_some());
     click(cx, "run-configs-status");
     let compact = cx.debug_bounds("run-config-list").unwrap().size.width;
     let node = cx.update(|_, cx| {
@@ -363,8 +359,5 @@ fn run_picker_sizes_to_names_and_filters_without_changing_selection(cx: &mut Tes
         })
     });
     draw(cx);
-    assert_eq!(
-        cx.debug_bounds("run-configs-status").unwrap().size.width,
-        empty_width
-    );
+    assert!(cx.debug_bounds("run-configs-status").is_none());
 }

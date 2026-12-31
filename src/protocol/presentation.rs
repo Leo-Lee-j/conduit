@@ -16,6 +16,7 @@ fn log_ignored(path: &std::path::Path, kind: &str) -> std::io::Result<()> {
 
 #[derive(Default)]
 pub(crate) struct Presentation {
+    compacted: bool,
     reported: BTreeSet<String>,
     ignored: BTreeSet<String>,
 }
@@ -25,6 +26,13 @@ pub(crate) fn bounded(text: &str) -> String {
 }
 
 impl Presentation {
+    pub(crate) fn compacted(&mut self, step: &mut Step) {
+        if !self.compacted {
+            self.compacted = true;
+            step.events.push(Event::ContextCompacted);
+        }
+    }
+
     /// A notification expects no reply and CLIs add new ones in every release,
     /// so an unrecognized one is a compatibility detail for developers and
     /// never transcript content. Use `unsupported` only when the user loses

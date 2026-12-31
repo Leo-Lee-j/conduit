@@ -72,6 +72,9 @@ impl ConduitApp {
         historical: Option<u64>,
     ) -> Result<(usize, Option<u64>), &'static str> {
         let project = self.store.design.project(id).ok_or(PROJECT)?;
+        project
+            .ensure_supported()
+            .map_err(|_| "design.type_unavailable")?;
         if !self.store.workflow.tasks.iter().any(|task| {
             task.id == project.task_id
                 && same_workspace(&task.workspace, &project.workspace)
@@ -105,6 +108,7 @@ impl ConduitApp {
             }
             self.design_ui.mode = WorkMode::Coding;
             self.design_ui.coding_context = self.design_navigation_target();
+            self.remember_coding_target();
             return;
         }
         if !self.store.ui.remember_work_mode {
@@ -120,7 +124,28 @@ impl ConduitApp {
                 }
             }
             WorkMode::Coding => {
-                let Some(target) = recovered else {
+                // A newer durable selection wins over an exit snapshot left by
+                // an older run. Legacy installs can recover their last opened
+                // conversation even if the one-shot snapshot has been consumed.
+                let target = self
+                    .store
+                    .ui
+                    .last_coding_target
+                    .clone()
+                    .or(recovered)
+                    .or_else(|| {
+                        let id = *self.store.ui.recent_sessions.first()?;
+                        let workspace = self
+                            .store
+                            .workspaces
+                            .iter()
+                            .find(|w| w.sessions.iter().any(|s| s.id == id))?;
+                        Some(NavigationTarget {
+                            workspace: workspace.path.clone(),
+                            session: Some(id),
+                        })
+                    });
+                let Some(target) = target else {
                     self.mode_target_unavailable(NO_TARGET, window, cx);
                     return;
                 };

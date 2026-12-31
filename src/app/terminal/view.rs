@@ -968,7 +968,18 @@ mod tests {
                     Some(String::new())
                 );
                 assert_eq!(actual, Some(4..4));
-                assert!(!runtime.snapshot().unwrap().text().contains("中文"));
+                let start = Instant::now();
+                let snapshot = loop {
+                    if let Some(snapshot) = runtime.snapshot() {
+                        break snapshot;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "terminal snapshot remained locked"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                };
+                assert!(!snapshot.text().contains("中文"));
                 view.blur();
                 assert!(view.marked.is_empty());
                 view.replace_text_in_range(None, "echo ime-ok>输入验证.txt\r", window, cx);
@@ -987,7 +998,10 @@ mod tests {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{}",
-                runtime.snapshot().unwrap().text()
+                runtime.snapshot().map_or_else(
+                    || "terminal snapshot unavailable".into(),
+                    |snapshot| snapshot.text()
+                )
             );
             std::thread::sleep(Duration::from_millis(10));
         }

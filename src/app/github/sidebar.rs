@@ -2,6 +2,7 @@
 use super::*;
 use crate::github::{forge::Forge, list::Entry};
 use gpui_kit::component::skeleton::Skeleton;
+mod create;
 
 pub(in crate::app) struct RequestSidebar {
     host: WeakEntity<ConduitApp>,
@@ -361,13 +362,11 @@ impl Render for RequestSidebar {
             let panel = cx.weak_entity();
             let active = self.filters[index].clone();
             filters.push(
-                Button::new(("request-filter", index))
+                ChoicePicker::new(("request-filter", index))
                     .debug_selector(move || format!("request-filter-{index}"))
                     .xsmall()
-                    .compact()
                     .ghost()
-                    .selected(active.is_some())
-                    .label(active.map_or_else(
+                    .label(active.clone().map_or_else(
                         || label(key).to_owned(),
                         |value| {
                             if index == 0 {
@@ -377,10 +376,9 @@ impl Render for RequestSidebar {
                             }
                         },
                     ))
-                    .icon(IconName::ChevronDown)
                     .max_w(px(112.))
                     .flex_shrink_0()
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for value in std::iter::once(None).chain(options.iter().cloned().map(Some))
                         {
                             let panel = panel.clone();
@@ -394,14 +392,18 @@ impl Render for RequestSidebar {
                                     }
                                 },
                             );
-                            menu =
-                                menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
-                                    let _ = panel.update(cx, |this, cx| {
-                                        this.filters[index] = value.clone();
-                                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                                        cx.notify();
-                                    });
-                                }));
+                            menu = menu.item(
+                                ChoiceItem::new(title)
+                                    .value(format!("{value:?}"))
+                                    .checked(value == active)
+                                    .on_select(move |_, cx| {
+                                        let _ = panel.update(cx, |this, cx| {
+                                            this.filters[index] = value.clone();
+                                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
                         }
                         menu
                     })
@@ -436,6 +438,7 @@ impl Render for RequestSidebar {
                                 ),
                             )
                             .child(state_filter)
+                            .child(self.create_button(cx))
                             .child(
                                 Button::new("request-filters")
                                     .debug_selector(|| "request-filters".into())
@@ -598,7 +601,7 @@ impl Render for RequestSidebar {
                         .child(label("github.list_limit")),
                 )
                 .child(
-                    Button::new("request-provider")
+                    ChoicePicker::new("request-provider")
                         .xsmall()
                         .ghost()
                         .label(self.forge.map_or(label("forge.select"), Forge::name))
@@ -608,19 +611,17 @@ impl Render for RequestSidebar {
                                     !host.read(cx).writable || host.read(cx).closing
                                 }),
                         )
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for (name, provider) in [
                                 (label("forge.auto"), None),
                                 ("GitHub", Some(Forge::Github)),
                                 ("GitLab", Some(Forge::Gitlab)),
                             ] {
                                 let panel = panel.clone();
-                                menu = menu.item(PopupMenuItem::new(name).on_click(
-                                    move |_, _, cx| {
-                                        let _ = panel
-                                            .update(cx, |this, cx| this.reload(Some(provider), cx));
-                                    },
-                                ));
+                                menu = menu.item(ChoiceItem::new(name).on_select(move |_, cx| {
+                                    let _ = panel
+                                        .update(cx, |this, cx| this.reload(Some(provider), cx));
+                                }));
                             }
                             menu
                         }),

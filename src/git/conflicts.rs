@@ -45,7 +45,7 @@ pub struct Resolution {
     pub content: ResolutionContent,
 }
 
-fn checked_path(root: &Path, path: &str) -> Result<PathBuf> {
+pub(super) fn checked_path(root: &Path, path: &str) -> Result<PathBuf> {
     if path.is_empty()
         || path.contains(['\0', ':'])
         || path.split(['/', '\\']).any(|part| {

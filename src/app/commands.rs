@@ -476,6 +476,7 @@ impl ConduitApp {
                                 Ok(call) => {
                                     self.send_input(
                                         TurnInput {
+                                            images: Vec::new(),
                                             text,
                                             intent: RequestIntent::Command(Box::new(call)),
                                         },
@@ -586,6 +587,7 @@ impl ConduitApp {
         }
         self.send_input(
             TurnInput {
+                images: Vec::new(),
                 text: conduit::i18n::text("commands.connecting"),
                 intent: RequestIntent::Discover,
             },

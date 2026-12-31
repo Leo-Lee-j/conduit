@@ -21,11 +21,7 @@ impl Protocol {
             "userMessage" | "hookPrompt" | "subAgentActivity" | "enteredReviewMode" => return,
             "contextCompaction" => {
                 if completed {
-                    self.presentation.notice(
-                        "codex:compacted",
-                        conduit::i18n::text("commands.compacted"),
-                        step,
-                    );
+                    self.presentation.compacted(step);
                 } else {
                     self.presentation
                         .activity("protocol.activity_compacting", &[], step);

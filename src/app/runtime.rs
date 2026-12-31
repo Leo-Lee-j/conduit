@@ -5,6 +5,50 @@ use super::*;
 pub(super) mod saves;
 pub(super) use saves::{PendingQueueSave, PendingTurn};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GeminiRetry {
+    WorkspaceWrite,
+    NewSession,
+}
+
+impl GeminiRetry {
+    pub(super) fn for_error(session: &SessionRecord, index: usize) -> Option<Self> {
+        let item = session.messages.get(index)?;
+        if session.provider != Provider::Gemini || item.kind != ItemKind::Error {
+            return None;
+        }
+        let error = conduit::i18n::retained(if item.detail.is_empty() {
+            &item.text
+        } else {
+            &item.detail
+        });
+        if error == conduit::i18n::text_static("gemini.untrusted_folder") {
+            return Some(Self::WorkspaceWrite);
+        }
+        // Older versions saved an ID before the first prompt. The generic error
+        // alone cannot prove history is absent, so offer an explicit alternative.
+        if session.native_id.is_some()
+            && index == 1
+            && session.messages.len() == 2
+            && session.messages[0].kind == ItemKind::User
+            && session.messages[0].key == "turn-0-user"
+            && ["gemini.request_failed", "gemini.resume_failed"]
+                .into_iter()
+                .any(|key| error == conduit::i18n::text_static(key))
+        {
+            return Some(Self::NewSession);
+        }
+        None
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        conduit::i18n::text_static(match self {
+            Self::WorkspaceWrite => "gemini.retry_workspace",
+            Self::NewSession => "gemini.retry_new",
+        })
+    }
+}
+
 /// Only the latest failed exchange can reuse its original prompt.
 pub(super) fn error_retry_prompt(session: &SessionRecord, index: usize) -> Option<&str> {
     if session.messages.get(index)?.kind != ItemKind::Error
@@ -74,11 +118,120 @@ impl ConduitApp {
             })
     }
 
+    pub(super) fn repair_chat_images(
+        &mut self,
+        id: u64,
+        index: usize,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing
+            || !self.writable
+            || self.session_busy(id)
+            || id >= crate::app::REMOTE_MIRROR_BASE
+            || self.store.design.conversation_owner(id).is_some()
+        {
+            return;
+        }
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.provider != Provider::Codex
+            || session.archived
+            || session.is_subagent
+            || error_retry_prompt(session, index).is_none()
+        {
+            return;
+        }
+        let item = &session.messages[index];
+        if item.key != key || crate::failure::recovered(&session.messages, index) {
+            return;
+        }
+        let raw = if item.detail.trim().is_empty() {
+            &item.text
+        } else {
+            &item.detail
+        };
+        let Some((limit, _)) = crate::failure::image_limit(raw) else {
+            return;
+        };
+        let Some(native) = session.native_id.clone() else {
+            return;
+        };
+        let Some((workspace, _)) = self.session_control.locate(&self.store.workspaces, id) else {
+            return;
+        };
+        let cwd = self.store.workspaces[workspace].path.clone();
+        let route = match self.session_route(id) {
+            Ok(route) => route,
+            Err(error) => {
+                self.notify_composer_warning(error.to_string(), cx);
+                return;
+            }
+        };
+        self.repairing_images.insert(native.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let thread_id = native.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = crate::history::children::source(Provider::Codex, &route.env, &cwd)
+                        .ok_or_else(|| anyhow::anyhow!("CODEX_HOME"))?;
+                    let path = conduit::image_limit::find_rollout(&home, &thread_id)?;
+                    conduit::image_limit::repair(&path, &thread_id, limit, true)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.repairing_images.remove(&native);
+                let (level, message) = match result {
+                    Ok(report) => match report.backup {
+                        Some(path) => (
+                            NoticeLevel::Success,
+                            conduit::i18n::format(
+                                "failure.image_done",
+                                &[
+                                    ("count", report.changes.len().to_string()),
+                                    ("path", file_ref::display_path(&path)),
+                                ],
+                            ),
+                        ),
+                        None => (NoticeLevel::Info, conduit::i18n::text("failure.image_none")),
+                    },
+                    Err(error) => (
+                        NoticeLevel::Error,
+                        conduit::i18n::format(
+                            "failure.image_failed",
+                            &[("error", error.to_string())],
+                        ),
+                    ),
+                };
+                this.notify_feedback(
+                    NoticeSource::Session,
+                    level,
+                    message,
+                    this.session_notice_target(id),
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// One turn per conversation, including aliases of the same native context.
     /// Other sessions may run even when they share the same working directory.
     pub(super) fn session_busy(&self, id: u64) -> bool {
         self.session_control.runs.contains_key(&id)
             || self.session(id).is_some_and(|target| {
+                if target.provider == Provider::Codex
+                    && target
+                        .native_id
+                        .as_ref()
+                        .is_some_and(|native| self.repairing_images.contains(native))
+                {
+                    return true;
+                }
                 self.session_control.runs.keys().any(|running| {
                     self.session(*running).is_some_and(|session| {
                         session.provider == target.provider
@@ -233,7 +386,7 @@ impl ConduitApp {
                 return;
             }
         }
-        let prompt = file_ref::compose_prompt(&text, references);
+        let input = file_ref::turn_input(&text, references);
         if let Some(reason) = self.composer_send_blocked() {
             self.notify_composer_warning(reason, cx);
             return;
@@ -243,7 +396,7 @@ impl ConduitApp {
         {
             self.enqueue_message(id, text, references.to_vec(), cx)
         } else {
-            self.send_text(prompt, true, window, cx)
+            self.send_input(input, true, window, cx)
         };
         let _ = accepted; // The durable barrier owns draft clearing on success.
     }
@@ -371,6 +524,7 @@ impl ConduitApp {
     ) -> Result<u64, String> {
         let crate::commands::TurnInput {
             text: prompt,
+            images,
             intent,
         } = input.into();
         if let crate::commands::RequestIntent::Command(call) = &intent
@@ -385,6 +539,18 @@ impl ConduitApp {
         }
         if let Some(reason) = target.and_then(|id| self.child_resume_blocked(id)) {
             return Err(reason);
+        }
+        if let Some(id) = target {
+            self.check_brainstorm_handoff(id)?;
+        }
+        if self.media_saving()
+            && target.is_some_and(|id| self.store.design.conversation_owner(id).is_some())
+        {
+            return Err(conduit::i18n::text("media.changed"));
+        }
+        #[cfg(feature = "remote")]
+        if target.is_some_and(|id| self.remote_permission_save_pending(id)) {
+            return Err(conduit::i18n::text("remote_desktop.permission_saving"));
         }
         if target.is_some_and(|id| self.session_busy(id)) {
             return Err(
@@ -606,7 +772,13 @@ impl ConduitApp {
                     .iter()
                     .any(|message| message.kind == ItemKind::Assistant)
             });
-        let naming_snippet = (self.store.ui.auto_rename
+        let automatic_review = before
+            .as_ref()
+            .filter(|s| s.messages.is_empty())
+            .and_then(|_| self.automatic_review(id))
+            .map(|review| review.key.clone());
+        let naming_snippet = (automatic_review.is_none()
+            && self.store.ui.auto_rename
             && matches!(intent, crate::commands::RequestIntent::Message)
             && self.store.ui.naming_mode == NamingMode::FirstMessage
             && first_turn)
@@ -624,24 +796,48 @@ impl ConduitApp {
             crate::commands::RequestIntent::Command(_) | crate::commands::RequestIntent::Fork(_)
         )
         .then(|| (provider, executable.clone()));
-        let prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
+        // Same ownership that chose `cwd` above; UI selection never decides it.
+        let design_confined = self.store.design.conversation_owner(id).is_some();
+        let tool_policy = if automatic_review.is_some()
+            || self.store.scheduler.runs.iter().any(|run| {
+                run.session == Some(id) && run.status == crate::automation::Status::Running
+            }) {
+            crate::cli_adapter::ToolPolicy::Automation
+        } else {
+            crate::cli_adapter::ToolPolicy::Chat
+        };
+        let launch_permission =
+            if design_confined && tool_policy != crate::cli_adapter::ToolPolicy::Automation {
+                self.store.media.policy(id).permission()
+            } else {
+                tool_policy.permission(permission)
+            };
+        if provider == Provider::Codex
+            && !design_confined
+            && tool_policy == crate::cli_adapter::ToolPolicy::Chat
+        {
+            route.image_references = images;
+        }
+        let mut prompt = self.design_turn_prompt(id, &workspace, &intent, prompt);
+        if design_confined
+            && launch_permission == PermissionLevel::WorkspaceWrite
+            && tool_policy == crate::cli_adapter::ToolPolicy::Chat
+            && matches!(intent, crate::commands::RequestIntent::Message)
+        {
+            self.attach_media_tools(id, provider, &prefix, &mut route, &mut prompt);
+        }
         let (runtime, release) = ChatRuntime::start_after_save(crate::chat_runtime::StartRequest {
             intent: intent.clone(),
             provider,
             executable,
-            cwd,
+            cwd: cwd.clone(),
             additional_directories: Vec::new(),
+            design_confined,
             prompt,
             native_id,
             model: model.clone(),
-            permission,
-            tool_policy: if self.store.scheduler.runs.iter().any(|run| {
-                run.session == Some(id) && run.status == crate::automation::Status::Running
-            }) {
-                crate::cli_adapter::ToolPolicy::Automation
-            } else {
-                crate::cli_adapter::ToolPolicy::Chat
-            },
+            permission: launch_permission,
+            tool_policy,
             effort,
             route: std::mem::take(&mut route),
         });
@@ -666,6 +862,8 @@ impl ConduitApp {
             .filter(|_| provider.descriptor().commands.is_some())
             .map(|context| self.chat_commands.catalog.begin(context));
         if let Some(run) = self.session_control.runs.get_mut(&id) {
+            run.launch_directory = cwd;
+            run.launch_permission = launch_permission;
             run.usage_service = usage_service;
             run.intent = intent;
             run.command_executable = command_executable;
@@ -673,6 +871,7 @@ impl ConduitApp {
             run.status = conduit::i18n::text_static("runtime.saving_message").into();
             run.activity = run.status.clone();
             run.pending_save = Some(PendingTurn {
+                automatic_review,
                 receipt,
                 saved: false,
                 git_error: None,
@@ -680,6 +879,7 @@ impl ConduitApp {
                 remote: None,
                 release,
                 before,
+                gemini_retry: None,
                 composer: None,
                 child_composer: None,
                 queued: None,
@@ -697,6 +897,7 @@ impl ConduitApp {
         }
         // Reserve the turn before yielding Git: its pending save protects the
         // repository from new background work, even before the CLI is released.
+        self.poll_wake.interrupt();
         let worktree = self.session_control.runs[&id].worktree.clone();
         self.defer_background_git(&worktree);
         if let Some(operation) = self.git_send_operation(&worktree)
@@ -711,6 +912,16 @@ impl ConduitApp {
     pub(super) fn retry_error(
         &mut self,
         index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.retry_error_with(index, None, window, cx);
+    }
+
+    pub(super) fn retry_error_with(
+        &mut self,
+        index: usize,
+        recovery: Option<GeminiRetry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -729,8 +940,25 @@ impl ConduitApp {
         let Some(prompt) = error_retry_prompt(session, index).map(str::to_owned) else {
             return;
         };
+        if let Some(action) = recovery
+            && (GeminiRetry::for_error(session, index) != Some(action)
+                || self.store.design.conversation_owner(id).is_some()
+                || id >= crate::app::REMOTE_MIRROR_BASE
+                || (action == GeminiRetry::WorkspaceWrite
+                    && session.permission != PermissionLevel::FullAccess))
+        {
+            return;
+        }
         let before = session.clone();
-        let removed = clear_retry_errors(self.session_mut(id).unwrap());
+        let session = self.session_mut(id).unwrap();
+        match recovery {
+            Some(GeminiRetry::WorkspaceWrite) => {
+                session.permission = PermissionLevel::WorkspaceWrite
+            }
+            Some(GeminiRetry::NewSession) => session.native_id = None,
+            None => {}
+        }
+        let removed = clear_retry_errors(session);
         if self.send_text(prompt, false, window, cx) {
             if let Some(pending) = self
                 .session_control
@@ -739,14 +967,13 @@ impl ConduitApp {
                 .and_then(|run| run.pending_save.as_mut())
             {
                 pending.before = Some(before);
+                pending.gemini_retry = recovery;
             }
             for (_, item) in removed {
                 self.expanded_errors.remove(&(id, item.key.clone()));
             }
         } else if let Some(session) = self.session_mut(id) {
-            for (index, item) in removed {
-                session.messages.insert(index, item);
-            }
+            *session = before;
             cx.notify();
         }
     }
@@ -763,6 +990,9 @@ impl ConduitApp {
         let Some(id) = self.composer_session() else {
             return;
         };
+        if id >= crate::app::REMOTE_MIRROR_BASE {
+            return;
+        }
         let Some(session) = self.session(id) else {
             return;
         };
@@ -831,6 +1061,7 @@ impl ConduitApp {
             self.cleanup_stale_empty_sessions(cx);
         }
         self.poll_pending_sends(window, cx);
+        self.poll_brainstorms(cx);
         if self.closing
             && let Some(error) = self
                 .session_control
@@ -913,8 +1144,21 @@ impl ConduitApp {
             cx.notify();
         }
         if self.store.ui.performance_monitor && self.performance.read(cx).sample_due() {
+            let (total, largest) = self
+                .store
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.sessions)
+                .filter(|session| session.transcript.loaded)
+                .map(|session| crate::transcript::resident_bytes(&session.messages))
+                .fold((0, 0), |(total, largest), bytes| {
+                    (total + bytes, largest.max(bytes))
+                });
+            let web_memory = self.design_ui.web_memory();
             // Notify only the diagnostics view; idle chats need no extra rebuild.
             self.performance.update(cx, |monitor, cx| {
+                monitor.web_memory = web_memory;
+                monitor.record_transcript_memory(total, largest);
                 monitor.sample();
                 cx.notify();
             });
@@ -938,9 +1182,10 @@ impl ConduitApp {
         }
         self.poll_streams(window, cx);
         #[cfg(feature = "remote")]
-        self.poll_remote(cx);
+        self.poll_remote(window, cx);
         if self.closing
             && !self.updater.preparing()
+            && !self.brainstorm_ui.busy()
             && !self.terminals.active()
             && self.session_control.runs.is_empty()
             && self.session_control.queue_saves.is_empty()

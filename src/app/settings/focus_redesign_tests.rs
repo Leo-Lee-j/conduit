@@ -8,8 +8,8 @@ use crate::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, Focusable as _, Modifiers, MouseButton, Role,
-    TestAppContext, VisualTestContext,
+    AppContext as _, ElementId, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, Role, TestAppContext, VisualTestContext,
     base::test_support::{ElementSnapshot, snapshots},
     component::WindowExt as _,
     px, size,
@@ -132,6 +132,7 @@ fn assert_layout(cx: &mut VisualTestContext, compact: bool) {
         compact,
         "the actual category control must match the current layout"
     );
+    assert_eq!(cx.debug_bounds("settings-nav-3").is_some(), !compact);
     assert_eq!(cx.debug_bounds("settings-nav-8").is_some(), !compact);
 }
 
@@ -146,7 +147,7 @@ fn navigation_target(compact: bool) -> ElementId {
     if compact {
         "settings-category-selector".into()
     } else {
-        ("settings-navigation", 8usize).into()
+        ("settings-navigation", 3usize).into()
     }
 }
 
@@ -154,7 +155,14 @@ fn tab_to(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     for _ in 0..=64 {
         let button = control(cx, id.clone());
-        assert_eq!(button.role(), Some(Role::Button));
+        assert_eq!(
+            button.role(),
+            Some(if id == ElementId::from("settings-category-selector") {
+                Role::ComboBox
+            } else {
+                Role::Button
+            })
+        );
         assert!(button.visible(), "current navigation must be visible");
         assert_ne!(button.disabled(), Some(true));
         if button.focused() == Some(true) {
@@ -165,6 +173,33 @@ fn tab_to(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     }
     let focused = cx.update(|window, cx| format!("{:?}", window.focused(cx)));
     panic!("Tab could not reach {id:?} after reflow/dismissal; current focus: {focused}");
+}
+
+#[gpui_kit::test]
+fn service_rows_stay_keyboard_operable_after_reflow(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (_, cx) = fixture(cx);
+    let row = ElementId::from(gpui_kit::SharedString::from(format!(
+        "service-row-{SERVICE_ID}"
+    )));
+    tab_to(cx, row.clone());
+    resize(cx, true);
+    assert_eq!(control(cx, row.clone()).focused(), Some(true));
+    // Native buttons activate on key release. simulate_keystrokes only sends key down.
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    draw(cx);
+    assert!(cx.debug_bounds("service-details").is_some());
+    assert!(cx.debug_bounds("service-list").is_none());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("service-list").is_some());
+    tab_to(cx, row);
 }
 
 fn assert_shared_dialog(cx: &mut VisualTestContext) {
@@ -337,30 +372,18 @@ fn compact_category_popup_dismissal_after_reflow_keeps_rail_keyboard_reachable(
     tab_to(cx, navigation_target(true));
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert!(
-        elements(cx).iter().any(|element| {
-            element.visible()
-                && element.role() == Some(Role::Menu)
-                && element.focused() == Some(true)
-        }),
-        "the actual category popup must own keyboard focus before reflow"
-    );
+    let category = control(cx, "settings-category-selector");
+    assert_eq!(category.expanded(), Some(true));
+    assert_eq!(category.focused(), Some(true));
 
     resize(cx, false);
-    // Removing the trigger may legitimately auto-dismiss its popup. Only send
-    // Escape if it remains open; otherwise Escape would close Settings itself.
-    if elements(cx)
-        .iter()
-        .any(|element| element.visible() && element.role() == Some(Role::Menu))
-    {
-        cx.simulate_keystrokes("escape");
-        draw(cx);
-    }
-    assert!(
-        !elements(cx)
-            .iter()
-            .any(|element| element.visible() && element.role() == Some(Role::Menu))
-    );
+    // The native popup is owned by the compact control and disappears with it.
+    // Sending Escape now would close Settings itself.
+    assert!(!elements(cx).iter().any(|element| {
+        element
+            .path()
+            .contains(&ElementId::from("settings-category-selector"))
+    }));
     assert_layout(cx, false);
     tab_to(cx, navigation_target(false));
 }

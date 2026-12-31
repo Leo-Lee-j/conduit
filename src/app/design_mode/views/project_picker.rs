@@ -4,19 +4,12 @@ use crate::workspace_files::display_path;
 
 struct ProjectPicker {
     host: Entity<ConduitApp>,
-    form: Option<NewDesign>,
+    form: Option<Entity<actions::DesignForm>>,
     error: Option<String>,
 }
 
-struct NewDesign {
-    workspace: PathBuf,
-    title: Entity<InputState>,
-    goal: Entity<TextareaState>,
-    criteria: Entity<TextareaState>,
-}
-
 impl ConduitApp {
-    fn project_picker_ready(&self) -> bool {
+    pub(in crate::app::design_mode) fn project_picker_ready(&self) -> bool {
         self.design_ui.mode == WorkMode::Design
             && self.can_enter_mode(WorkMode::Design)
             && !self.composer_save_pending()
@@ -152,55 +145,11 @@ impl ProjectPicker {
             self.error = Some(label(key).into());
         } else {
             self.error = None;
-            self.form = Some(NewDesign {
-                workspace: workspace.to_owned(),
-                title: cx
-                    .new(|cx| InputState::new(window, cx).placeholder(label("design.task_title"))),
-                goal: cx.new(|cx| TextareaState::new(window, cx).placeholder(label("design.goal"))),
-                criteria: cx
-                    .new(|cx| TextareaState::new(window, cx).placeholder(label("design.criteria"))),
-            });
+            let workspace = workspace.to_owned();
+            let host = self.host.clone();
+            self.form = Some(cx.new(|cx| actions::DesignForm::new(host, workspace, window, cx)));
         }
         cx.notify();
-    }
-
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.form else {
-            return;
-        };
-        let result = self.host.update(cx, |app, cx| {
-            if !app.project_picker_ready() || !app.writable {
-                return Err(label("workflow.unavailable").to_owned());
-            }
-            // Resolve again at submit: the workspace list may have changed since the form opened.
-            let index = app.mode_workspace(&form.workspace, None).map_err(label)?;
-            let workspace = app.store.workspaces[index].path.clone();
-            let title = form.title.read(cx).value().trim().to_owned();
-            let goal = form.goal.read(cx).value().trim().to_owned();
-            let criteria = form
-                .criteria
-                .read(cx)
-                .value()
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|text| crate::workflow::Criterion {
-                    text: text.to_owned(),
-                    done: false,
-                })
-                .collect();
-            app.create_design(&workspace, title, goal, criteria, window, cx)
-        });
-        match result {
-            Ok(()) => {
-                self.form = None;
-                window.close_dialog(cx);
-            }
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
-            }
-        }
     }
 
     fn list(&self, cx: &Context<Self>) -> Div {
@@ -252,6 +201,16 @@ impl ProjectPicker {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_semibold().child(project.title.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(palette().muted))
+                                    .child(label(if project.ensure_supported().is_err() {
+                                        "design.type_unavailable"
+                                    } else {
+                                        project.project_type.label_key()
+                                    })),
+                            )
                             .child(div().text_xs().text_color(rgb(palette().muted)).child(path)),
                     )
                     .child(
@@ -263,6 +222,7 @@ impl ProjectPicker {
                             .selected(app.store.design.selected_project == Some(id))
                             .disabled(
                                 !ready
+                                    || project.ensure_supported().is_err()
                                     || project.design_session.is_some_and(|s| {
                                         app.pending_new_session(s)
                                             || app.session_draft_save_pending(s)
@@ -280,38 +240,22 @@ impl ProjectPicker {
 
 impl Render for ProjectPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = v_flex()
+        if let Some(form) = &self.form {
+            return form.clone().into_any_element();
+        }
+        v_flex()
             .id("design-picker-content")
             .gap_3()
             .max_h((window.viewport_size().height - px(190.)).clamp(px(90.), px(540.)))
-            .overflow_y_scroll();
-        if let Some(form) = &self.form {
-            let app = self.host.read(cx);
-            body = body
-                .child(div().text_sm().child(conduit::i18n::format(
-                    "design.handoff_workspace",
-                    &[("path", display_path(&form.workspace))],
-                )))
-                .child(Input::new(&form.title).h(px(32.)))
-                .child(Textarea::new(&form.goal).h(px(100.)))
-                .child(Textarea::new(&form.criteria).h(px(80.)))
-                .child(
-                    Button::new("design-picker-create")
-                        .small()
-                        .primary()
-                        .label(label("design.create"))
-                        .disabled(!app.writable || !app.project_picker_ready())
-                        .on_click(cx.listener(|picker, _, window, cx| picker.create(window, cx))),
-                );
-        } else {
-            body = body.child(self.list(cx));
-        }
-        body.children(self.error.clone().map(|error| {
-            div()
-                .text_xs()
-                .text_color(rgb(palette().warning_text))
-                .child(error)
-        }))
+            .overflow_y_scroll()
+            .child(self.list(cx))
+            .children(self.error.clone().map(|error| {
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette().warning_text))
+                    .child(error)
+            }))
+            .into_any_element()
     }
 }
 

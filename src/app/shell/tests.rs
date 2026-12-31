@@ -140,6 +140,60 @@ fn pixels(delta: f32) -> ScrollDelta {
 }
 
 #[gpui_kit::test]
+fn chat_wheel_lines_ease_across_frames_and_reverse_immediately(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.update(|_, cx| app.update(cx, |app, cx| app.jump_to_message(1, "scroll-40", cx)));
+    settle(cx);
+    let pointer = cx.update(|_, cx| app.read(cx).scroll.viewport_bounds().center());
+    let lines = |y| ScrollWheelEvent {
+        position: pointer,
+        delta: ScrollDelta::Lines(point(0., y)),
+        ..Default::default()
+    };
+    cx.simulate_event(lines(-1.));
+    draw(cx);
+    let first = position(&app, cx);
+    assert!(first > (40, px(0.)) && first < (40, px(20.)), "{first:?}");
+    cx.background_executor
+        .advance_clock(Duration::from_millis(16));
+    draw(cx);
+    let second = position(&app, cx);
+    assert!(second > first && second < (40, px(20.)), "{second:?}");
+    cx.simulate_event(lines(-1.));
+    settle(cx);
+    let end = position(&app, cx);
+    assert_eq!(end.0, 40);
+    assert!((end.1 - px(40.)).abs() < px(0.01), "{end:?}");
+    cx.update(|_, cx| assert!(!app.read(cx).timeline.read(cx).wheel_pending(app.read(cx))));
+
+    cx.simulate_event(lines(3.));
+    draw(cx);
+    let up = position(&app, cx);
+    assert!(up < end);
+    cx.simulate_event(lines(-1.));
+    draw(cx);
+    assert!(position(&app, cx) > up);
+    cx.update(|_, cx| app.update(cx, |app, cx| app.jump_to_message(1, "scroll-20", cx)));
+    settle(cx);
+    assert_eq!(position(&app, cx), (20, px(0.)));
+}
+
+#[gpui_kit::test]
+fn chat_wheel_reduced_motion_applies_lines_in_one_frame(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |app, cx| app.jump_to_message(1, "scroll-40", cx));
+    });
+    settle(cx);
+    let pointer = cx.update(|_, cx| app.read(cx).scroll.viewport_bounds().center());
+    wheel_burst(&app, cx, pointer, &[ScrollDelta::Lines(point(0., -1.))]);
+    assert_eq!(position(&app, cx), (40, px(20.)));
+}
+
+#[gpui_kit::test]
 fn chat_wheel_through_unmeasured_history_preserves_both_directions(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx) = fixture(cx);

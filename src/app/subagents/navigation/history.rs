@@ -474,6 +474,7 @@ impl ConduitApp {
         record.pinned = false;
         record.subagents.clear();
         record.branching = Default::default();
+        record.handoff = Default::default();
         record.messages = messages;
         record.transcript = Default::default();
         record.interrupted = false;

@@ -118,12 +118,18 @@ impl GeminiAdapter {
     }
 
     fn prompt(&mut self, step: &mut Step) {
-        step.events
-            .push(Event::CommandCatalog(Ok((COMMAND_SOURCE.builtins)())));
-        if matches!(
+        // session/new reserves an ID before Gemini has restorable history. Keep it
+        // local for setup and cancellation until we are ready to send the prompt.
+        let discover = matches!(
             self.request.intent,
             crate::commands::RequestIntent::Discover
-        ) {
+        );
+        if !discover && let Some(id) = &self.session {
+            step.events.push(Event::NativeId(id.clone()));
+        }
+        step.events
+            .push(Event::CommandCatalog(Ok((COMMAND_SOURCE.builtins)())));
+        if discover {
             self.stage = Stage::Done;
             step.done = true;
             return;
@@ -285,6 +291,13 @@ impl GeminiAdapter {
                     "session/new"
                 };
                 // Existing CLI credentials are reused; authenticate can mutate persistent login settings.
+                step.events.push(Event::Activity(conduit::i18n::text(
+                    if self.request.native_id.is_some() {
+                        "gemini.restoring"
+                    } else {
+                        "gemini.connecting"
+                    },
+                )));
                 self.send(Stage::Session, method, params, step);
             }
             Stage::Session => {
@@ -303,7 +316,6 @@ impl GeminiAdapter {
                     conduit::i18n::text("gemini.resume_mismatch")
                 );
                 self.session = Some(id.into());
-                step.events.push(Event::NativeId(id.into()));
                 let mode = self.mode();
                 ensure!(
                     result["modes"]["availableModes"]
@@ -311,6 +323,8 @@ impl GeminiAdapter {
                         .is_some_and(|m| m.iter().any(|m| m["id"] == mode)),
                     conduit::i18n::text("gemini.mode_unavailable")
                 );
+                step.events
+                    .push(Event::Activity(conduit::i18n::text("gemini.configuring")));
                 self.send(
                     Stage::Mode,
                     "session/set_mode",
@@ -484,6 +498,21 @@ impl CliAdapter for GeminiAdapter {
                     }
                 } else if self.stage == Stage::Session && self.request.native_id.is_some() {
                     "gemini.resume_failed"
+                } else if self.stage == Stage::Mode
+                    && self.mode() == "yolo"
+                    && [
+                        value["error"]["data"]["details"].as_str(),
+                        value["error"]["message"].as_str(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|message| {
+                        message.contains(
+                            "Cannot enable privileged approval modes in an untrusted folder",
+                        )
+                    })
+                {
+                    "gemini.untrusted_folder"
                 } else {
                     "gemini.request_failed"
                 },
@@ -545,7 +574,8 @@ impl CliAdapter for GeminiAdapter {
     }
     fn enable_full_access(&mut self) {
         // Restricted runs were launched with a restrictive native policy; never elevate them in place.
-        if !self.restricted() {
+        // Design runs stay at workspace scope; their writes go through approval.
+        if !self.restricted() && !self.request.design_confined {
             self.request.permission = PermissionLevel::FullAccess;
         }
     }

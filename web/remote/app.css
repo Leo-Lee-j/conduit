@@ -35,6 +35,8 @@ h1 { font-size: 18px; line-height: 1.35; font-weight: 650; }
 h2 { font-size: 15px; line-height: 1.4; font-weight: 600; }
 main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.skip-link { position: fixed; z-index: 30; top: max(8px, env(safe-area-inset-top)); left: 12px; transform: translateY(calc(-100% - 12px - env(safe-area-inset-top))); padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
+.skip-link:focus-visible { transform: translateY(0); }
 
 /* Notices float in the top layer so they stay visible above the drawer and sheets. */
 .notice { position: fixed; z-index: 20; inset: calc(env(safe-area-inset-top) + 8px) auto auto 50%; transform: translateX(-50%); width: max-content; max-width: min(calc(100% - 24px), 560px); height: auto; max-height: 30dvh; overflow: auto; margin: 0; padding: 9px 14px; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); overflow-wrap: anywhere; font-size: 13px; cursor: pointer; animation: notice-in .2s ease-out; }
@@ -178,6 +180,7 @@ body:has(#chat:not([hidden])) .notice { top: calc(env(safe-area-inset-top) + 64p
 .empty-state strong { font-size: 15px; font-weight: 600; }
 .empty-state p { max-width: 300px; color: var(--muted); font-size: 13px; }
 .home-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px -12px 0; padding: 8px 8px 0 16px; border-top: 1px solid var(--border); }
+.home-actions { display: flex; align-items: center; gap: 4px; }
 .instance { min-width: 0; display: grid; gap: 1px; }
 .connection { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .connection::before { content: ""; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
@@ -203,13 +206,22 @@ body:has(#chat:not([hidden])) .notice { top: calc(env(safe-area-inset-top) + 64p
 label { color: var(--muted); font-size: 13px; }
 input, select, textarea { width: 100%; min-height: 44px; padding: 8px 12px; background: var(--surface); }
 input, select { font-size: 16px; }
-dialog { width: min(420px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 18px; border: 1px solid var(--border); border-radius: 18px; color: var(--text); background: var(--surface); box-shadow: 0 12px 40px #0003; overflow-y: auto; }
+dialog { width: min(420px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 18px; border: 1px solid var(--border); border-radius: 18px; color: var(--text); background: var(--surface); box-shadow: 0 12px 40px #0003; overflow-y: auto; overscroll-behavior: contain; }
 dialog::backdrop { background: #0d151f73; }
 dialog h2 { font-size: 17px; margin-bottom: 2px; }
 dialog form { display: grid; gap: 8px; }
 dialog p { font-size: 13px; }
 dialog label:not(.check) { margin-top: 4px; }
 .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+#default-model-settings { display: grid; gap: 7px; min-width: 0; margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+#default-model-settings legend { padding: 0 5px; font-size: 14px; font-weight: 600; }
+#default-model-settings p { margin: 2px 0 4px; }
+#provider-settings { display: grid; gap: 7px; min-width: 0; margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+#provider-settings legend { padding: 0 5px; font-size: 14px; font-weight: 600; }
+#provider-settings textarea { resize: vertical; font: inherit; line-height: 1.4; }
+.service-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.service-actions-bottom { margin-top: 4px; }
+.danger-quiet { color: var(--danger); }
 .switch-group { display: grid; margin-top: 6px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .check { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 6px 14px; color: var(--text); font-size: 15px; }
 .check + .check { border-top: 1px solid var(--border); }

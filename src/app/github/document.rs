@@ -63,6 +63,7 @@ impl ConduitApp {
                 focus: cx.focus_handle(),
                 document: true,
                 details: Default::default(),
+                job_log: Default::default(),
                 scrolls: Default::default(),
                 snapshot: None,
                 requested,

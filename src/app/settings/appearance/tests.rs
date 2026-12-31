@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui_kit::{
     AppContext as _, SharedString, TestAppContext,
-    component::{Theme, ThemeMode, searchable_list::SearchableVec, select::SelectEvent},
+    component::{Theme, ThemeMode, combobox::ComboboxEvent, searchable_list::SearchableVec},
     px,
 };
 
@@ -48,10 +48,10 @@ fn theme_selection_preserves_mode_fonts_drafts_and_restores_saved_choices(cx: &m
             };
             state.update(cx, |select, cx| {
                 let name = SharedString::from(name);
-                select.set_selected_value(&name, window, cx);
-                cx.emit(SelectEvent::<SearchableVec<ThemeChoice>>::Confirm(Some(
+                select.set_selected_values(std::slice::from_ref(&name), window, cx);
+                cx.emit(ComboboxEvent::<SearchableVec<ThemeChoice>>::Change(vec![
                     name,
-                )));
+                ]));
             });
         });
         cx.run_until_parked();

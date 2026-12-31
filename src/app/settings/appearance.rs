@@ -98,8 +98,56 @@ mod redesign_tests;
 
 pub(super) mod editor;
 
-fn theme_options(selected: AppearanceMode, view: Entity<ConduitApp>, disabled: bool) -> AnyElement {
-    let mut choices = h_flex().gap_1().flex_wrap();
+fn theme_options(
+    selected: AppearanceMode,
+    view: Entity<ConduitApp>,
+    disabled: bool,
+    cx: &App,
+) -> AnyElement {
+    let app = view.read(cx);
+    let light = crate::app::theme::theme_preview(
+        &app.store.ui.light_theme,
+        gpui_kit::component::ThemeMode::Light,
+        cx,
+    );
+    let dark = crate::app::theme::theme_preview(
+        &app.store.ui.dark_theme,
+        gpui_kit::component::ThemeMode::Dark,
+        cx,
+    );
+    let sample = |colors: crate::app::theme::Palette| {
+        h_flex()
+            .flex_1()
+            .h_full()
+            .bg(rgb(colors.canvas))
+            .child(
+                div()
+                    .w(ui_text_size(12.))
+                    .h_full()
+                    .bg(rgb(colors.sidebar_bg)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_1()
+                    .p_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgb(colors.focus)),
+                    )
+                    .child(
+                        div()
+                            .w(relative(0.7))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgb(colors.muted)),
+                    ),
+            )
+    };
+    let mut choices = h_flex().gap_2().flex_wrap();
     for (mode, key, id) in [
         (
             AppearanceMode::System,
@@ -118,13 +166,31 @@ fn theme_options(selected: AppearanceMode, view: Entity<ConduitApp>, disabled: b
         ),
     ] {
         let view = view.clone();
+        let swatch = h_flex()
+            .w_full()
+            .h(ui_text_size(32.))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .when(mode != AppearanceMode::Dark, |row| row.child(sample(light)))
+            .when(mode != AppearanceMode::Light, |row| row.child(sample(dark)));
         choices = choices.child(
             Button::new(id)
                 .debug_selector(move || id.into())
                 .settings_control()
-                .ghost()
+                .outline()
+                .w(ui_text_size(88.))
+                .h_auto()
+                .p_2()
                 .selected(selected == mode)
-                .label(conduit::i18n::text_static(key))
+                .accessibility_label(conduit::i18n::text_static(key))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(swatch)
+                        .child(conduit::i18n::text_static(key)),
+                )
                 .disabled(disabled)
                 .on_click(move |_, window, cx| {
                     view.update(cx, |app, cx| {
@@ -195,7 +261,7 @@ fn theme_select_field(
             .max_w(relative(1.))
             .min_w_0()
             .child(
-                Select::new(select)
+                Combobox::new(select)
                     .settings_control()
                     .w_full()
                     .menu_width(px(280.))
@@ -266,7 +332,7 @@ fn font_select_item(view: Entity<ConduitApp>, target: FontTarget, disabled: bool
                     .max_w(relative(1.))
                     .min_w_0()
                     .child(
-                        Select::new(select)
+                        Combobox::new(select)
                             .settings_control()
                             .w_full()
                             .menu_width(px(260.))
@@ -302,82 +368,60 @@ const label = sizes
 // The preview accepts only resolved typography, not sessions, input state or
 // services. Stable TextView IDs reuse the existing native Markdown renderer;
 // selectable=false leaves the editor's selection alone.
-fn typography_previews(typography: &ChatTypography) -> AnyElement {
-    let preview_panel = |id: &'static str, title: &'static str, body: AnyElement| {
-        v_flex()
-            .debug_selector(move || id.into())
-            .flex_1()
-            .flex_basis(rems(18.))
-            .min_w_0()
-            .max_w(relative(1.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(palette().border))
-            .bg(rgb(palette().surface))
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(palette().border))
-                    .text_size(ui_text_size(12.))
-                    .font_medium()
-                    .text_color(rgb(palette().muted))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .p_3()
-                    .text_color(rgb(palette().text))
-                    .child(body),
-            )
-            .into_any_element()
+fn typography_preview(typography: &ChatTypography, code: bool) -> AnyElement {
+    let (panel, id, key, title, source) = if code {
+        (
+            "appearance-code-preview-panel",
+            "appearance-code-preview",
+            "appearance-preview-code",
+            "settings.appearance.code_preview",
+            CODE_TYPOGRAPHY_SAMPLE,
+        )
+    } else {
+        (
+            "appearance-chat-preview-panel",
+            "appearance-chat-preview",
+            "appearance-preview-chat",
+            "settings.appearance.chat_preview",
+            conduit::i18n::text_static("settings.appearance.compact_preview_sample"),
+        )
     };
     v_flex()
-        .debug_selector(|| "appearance-typography-previews".into())
+        .debug_selector(move || panel.into())
         .w_full()
         .min_w_0()
-        .gap_3()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(palette().border))
+        .bg(rgb(palette().surface))
+        .overflow_hidden()
         .child(
-            h_flex()
+            div()
                 .w_full()
                 .min_w_0()
-                .flex_wrap()
-                .items_start()
-                .gap_3()
-                .child(preview_panel(
-                    "appearance-chat-preview-panel",
-                    conduit::i18n::text_static("settings.appearance.chat_preview"),
-                    chat_markdown_view(
-                        "appearance-chat-preview".into(),
-                        conduit::i18n::text_static("settings.appearance.compact_preview_sample"),
-                        typography,
-                        "appearance-preview-chat",
-                        false,
-                    )
-                    .into_any_element(),
-                ))
-                .child(preview_panel(
-                    "appearance-code-preview-panel",
-                    conduit::i18n::text_static("settings.appearance.code_preview"),
-                    chat_markdown_view(
-                        "appearance-code-preview".into(),
-                        CODE_TYPOGRAPHY_SAMPLE,
-                        typography,
-                        "appearance-preview-code",
-                        false,
-                    )
-                    .into_any_element(),
+                .px_3()
+                .pt_3()
+                .text_size(ui_text_size(12.))
+                .font_medium()
+                .text_color(rgb(palette().muted))
+                .child(conduit::i18n::text_static(title)),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .p_3()
+                .text_color(rgb(palette().text))
+                .child(chat_markdown_view(
+                    id.into(),
+                    source,
+                    typography,
+                    key,
+                    false,
                 )),
         )
         .into_any_element()
 }
-
 impl ConduitApp {
     pub(in crate::app) fn select_theme(
         &mut self,
@@ -557,7 +601,7 @@ impl ConduitApp {
         self.store.ui.ui_font_family = None;
         self.store.ui.ui_font_size = DEFAULT_UI_FONT_SIZE;
         self.ui_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.apply_ui_font(cx);
         self.persist();
@@ -577,7 +621,7 @@ impl ConduitApp {
         self.store.ui.chat_font_size = defaults.chat_font_size;
         self.store.ui.chat_line_height = defaults.chat_line_height;
         self.chat_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.persist();
         cx.notify();
@@ -598,7 +642,7 @@ impl ConduitApp {
         self.store.ui.code_syntax_highlight = defaults.code_syntax_highlight;
         self.store.ui.code_line_numbers = defaults.code_line_numbers;
         self.code_font_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            select.set_selected_indices(vec![IndexPath::new(0)], window, cx);
         });
         self.apply_code_font(cx);
         self.persist();

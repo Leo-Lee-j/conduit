@@ -5,7 +5,7 @@ use gpui::{
 use std::{any::TypeId, ops::Deref, rc::Rc};
 
 use crate::{
-    ActiveTheme as _, AxisExt, StyledExt as _,
+    ActiveTheme as _, AxisExt, Icon, StyledExt as _, h_flex,
     label::Label,
     setting::{
         AnySettingField, ElementField, RenderOptions,
@@ -23,6 +23,7 @@ pub enum SettingItem {
     /// A normal setting item with a title, description, and field.
     Item {
         title: SharedString,
+        icon: Option<Icon>,
         description: Option<Text>,
         keywords: Vec<SharedString>,
         layout: Axis,
@@ -49,6 +50,7 @@ impl SettingItem {
     {
         SettingItem::Item {
             title: title.into(),
+            icon: None,
             description: None,
             layout: Axis::Horizontal,
             disabled: false,
@@ -145,6 +147,14 @@ impl SettingItem {
                 *d = Some(description.into());
             }
             SettingItem::Element { .. } => {}
+        }
+        self
+    }
+
+    /// Set a leading icon for a value-bearing setting row.
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        if let Self::Item { icon: current, .. } = &mut self {
+            *current = Some(icon.into());
         }
         self
     }
@@ -256,12 +266,23 @@ impl SettingItem {
         window: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
+        self.render_item_with_icon(options, None, window, cx)
+    }
+
+    pub(super) fn render_item_with_icon(
+        self,
+        options: &RenderOptions,
+        fallback_icon: Option<Icon>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("item-{}", options.item_ix())))
             .w_full()
             .child(match self {
                 SettingItem::Item {
                     title,
+                    icon,
                     description,
                     layout,
                     disabled,
@@ -286,7 +307,9 @@ impl SettingItem {
                         })
                         .gap_3()
                         .child(
-                            v_flex()
+                            h_flex()
+                                .min_w_0()
+                                .gap_3()
                                 .map(|this| {
                                     if layout.is_horizontal() {
                                         this.flex_1().max_w_3_5()
@@ -294,16 +317,28 @@ impl SettingItem {
                                         this.w_full()
                                     }
                                 })
-                                .child(Label::new(title.clone()).text_sm())
-                                .when_some(description, |this, description| {
+                                .when_some(icon.or(fallback_icon), |this, icon| {
                                     this.child(
-                                        div()
-                                            .size_full()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(description),
+                                        icon.size(gpui::rems(1.25))
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground),
                                     )
-                                }),
+                                })
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Label::new(title.clone()).text_sm())
+                                        .when_some(description, |this, description| {
+                                            this.child(
+                                                div()
+                                                    .w_full()
+                                                    .text_sm()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(description),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(div().id("field").child(Self::render_field(
                             title,

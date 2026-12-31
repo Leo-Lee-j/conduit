@@ -12,8 +12,8 @@ use conduit::plugins::{
     registry::{HostCatalog, Registry, RendererSpec},
 };
 use gpui_kit::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString, TestAppContext,
-    TestSupportExt, VisualTestContext, assets::IconName, div, point, px,
+    Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    TestAppContext, TestSupportExt, VisualTestContext, assets::IconName, div, point, px,
 };
 
 fn tool_store() -> Store {
@@ -67,6 +67,84 @@ fn choose_tool(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, session: u6
 fn copied(cx: &mut VisualTestContext) -> String {
     click(cx, "copy-details");
     cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
+}
+
+#[gpui_kit::test]
+fn compact_detail_keeps_composer_controls_reachable_and_returns_focus(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, store(), PluginUi::new());
+    cx.simulate_resize(gpui_kit::size(px(850.), px(500.)));
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    let composer_width = cx.debug_bounds("composer").unwrap().size.width;
+    let sidebar_width = cx.debug_bounds("sidebar").unwrap().size.width;
+    cx.update(|window, cx| {
+        let input = app.read(cx).input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    let button = format!("right-choice-{}", builtins::SESSION_DATA);
+    click(cx, &button);
+    draw(cx);
+    let panel = cx.element_bounds("detail-panel").unwrap();
+    let open_composer_width = cx.debug_bounds("composer").unwrap().size.width;
+    assert!(
+        open_composer_width > px(350.),
+        "composer should retain the compact layout's minimum content width, got {:?}",
+        open_composer_width
+    );
+    assert!(cx.debug_bounds("sidebar").is_none());
+    for selector in ["composer", "composer-model-control", "attach-file", "send"] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert!(
+            bounds.size.width > px(0.) && bounds.right() <= panel.left(),
+            "{selector} exceeds the chat column: {bounds:?}"
+        );
+        assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(500.));
+    }
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    assert_eq!(
+        cx.debug_bounds("sidebar").unwrap().size.width,
+        sidebar_width
+    );
+    assert_eq!(
+        cx.debug_bounds("composer").unwrap().size.width,
+        composer_width
+    );
+    cx.update(|window, cx| {
+        assert!(
+            app.read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn compact_notifications_yield_to_workspace_navigation_without_losing_drafts(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, store(), PluginUi::new());
+    cx.simulate_resize(gpui_kit::size(px(866.), px(500.)));
+    cx.update(|window, cx| {
+        let input = app.read(cx).input.clone();
+        input.update(cx, |input, cx| input.set_value("draft", window, cx));
+    });
+    open(&app, cx, builtins::NOTIFICATIONS);
+    assert!(cx.debug_bounds("sidebar").is_none());
+    let panel = cx.element_bounds("detail-panel").unwrap();
+    assert!(cx.debug_bounds("send").unwrap().right() <= panel.left());
+    click(cx, "nav-collapse");
+    draw(cx);
+    assert!(cx.element_bounds("detail-panel").is_none());
+    assert!(cx.debug_bounds("sidebar").is_some());
+    cx.update(|_, cx| assert_eq!(app.read(cx).input.read(cx).value().as_ref(), "draft"));
 }
 
 #[gpui_kit::test]
@@ -199,6 +277,17 @@ fn session_data_opens_on_session_entry_and_respects_manual_changes(cx: &mut Test
         })
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
+    draw(cx);
+    cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.close_right_view(window, cx)));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.switch(0, Some(1), window, cx)));
+    cx.update(|_, cx| assert!(!app.read(cx).plugins.right_open()));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_right_view(&ViewId::new(builtins::SESSION_DATA).unwrap(), window, cx);
+        })
+    });
     draw(cx);
     assert!(cx.element_bounds("session-data-panel").is_some());
     assert!(cx.element_bounds("session-data-tool-details").is_some());
@@ -584,10 +673,11 @@ fn tool_state_isolated_across_sessions_workspaces_and_stale_clicks(cx: &mut Test
             })
         });
         draw(cx);
-        assert!(cx.element_bounds("session-data-panel").is_some());
+        cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
         // A click queued from the old chat cannot select the new session's same message key.
         choose_tool(&app, cx, 1);
-        assert!(cx.element_bounds("session-data-panel").is_some());
+        cx.update(|_, cx| assert!(app.read(cx).plugins.right_is(builtins::TOOL_DETAILS)));
+        assert!(cx.element_bounds("copy-details").is_none());
         choose_tool(&app, cx, session);
         assert!(copied(cx).contains(&format!("session {session} output")));
         cx.update(|_, cx| {
@@ -638,7 +728,7 @@ fn plugins() -> PluginUi {
         sets.push(set);
     }
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork"] {
+    for icon in ["folder", "file", "git-fork", "gallery-vertical-end"] {
         catalog.allow_icon(icon).unwrap();
     }
     for set in &sets {
@@ -717,7 +807,7 @@ fn rail_routes_two_owners_and_rejects_unbound_stale_revoked_views(cx: &mut TestA
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.switch(1, Some(2), window, cx)));
     draw(cx);
-    assert!(cx.element_bounds("session-data-panel").is_some());
+    assert!(cx.element_bounds("rendered-test.beta.view-2").is_some());
     open(&app, cx, "test.beta.view");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {

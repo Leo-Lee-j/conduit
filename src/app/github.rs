@@ -1,7 +1,9 @@
 //! A workspace-bound PR/CI snapshot. Remote writes require explicit user actions.
 use super::*;
 use gpui_kit::component::{skeleton::Skeleton, tag::Tag, tooltip::Tooltip};
+mod actions;
 mod checks;
+mod ci;
 mod details;
 mod document;
 mod presentation;
@@ -173,6 +175,7 @@ pub(super) struct PullRequestPanel {
     pub(super) focus: FocusHandle,
     document: bool,
     details: details::DetailsUi,
+    job_log: ci::LogUi,
     scrolls: [ScrollHandle; 3],
     snapshot: Option<crate::github::PullRequest>,
     requested: Option<(crate::github::forge::Forge, u64, String)>,
@@ -228,6 +231,7 @@ impl PullRequestPanel {
         }
         self.cancel.store(true, Ordering::Release);
         self.cancel = Arc::new(AtomicBool::new(false));
+        self.job_log.clear();
         if provider.is_some() {
             self.snapshot = None;
             self.requested = None;
@@ -471,7 +475,7 @@ impl Render for PullRequestPanel {
                 )
                 .child({
                     let panel = cx.weak_entity();
-                    Button::new("forge-provider")
+                    ChoicePicker::new("forge-provider")
                         .small()
                         .ghost()
                         .label(
@@ -481,20 +485,18 @@ impl Render for PullRequestPanel {
                         )
                         .tooltip(label("forge.select_hint"))
                         .disabled(self.loading || !writable)
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for (name, provider) in [
                                 (label("forge.auto"), None),
                                 ("GitHub", Some(crate::github::forge::Forge::Github)),
                                 ("GitLab", Some(crate::github::forge::Forge::Gitlab)),
                             ] {
                                 let panel = panel.clone();
-                                menu = menu.item(PopupMenuItem::new(name).on_click(
-                                    move |_, _, cx| {
-                                        let _ = panel.update(cx, |this, cx| {
-                                            this.reload_with_provider(Some(provider), cx);
-                                        });
-                                    },
-                                ));
+                                menu = menu.item(ChoiceItem::new(name).on_select(move |_, cx| {
+                                    let _ = panel.update(cx, |this, cx| {
+                                        this.reload_with_provider(Some(provider), cx);
+                                    });
+                                }));
                             }
                             menu
                         })
@@ -582,6 +584,9 @@ impl Render for PullRequestPanel {
                         count
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if index != 0 {
+                            this.job_log.clear();
+                        }
                         this.tab = index;
                         cx.notify();
                     }));
@@ -610,6 +615,9 @@ impl Render for PullRequestPanel {
                 body = body.child(self.review_threads(writable && self.error.is_none(), cx));
             }
             if self.tab == 0 {
+                if let Some(actions) = self.request_actions(pr, writable, cx) {
+                    body = body.child(actions);
+                }
                 if let Some(error) = &pr.checks_error {
                     body = body.child(
                         div()
@@ -691,7 +699,13 @@ impl Render for PullRequestPanel {
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         );
                     }
+                    if let Some(source) = pr.log_source(index) {
+                        row = row.child(self.log_button(index, source, cx));
+                    }
                     body = body.child(row);
+                    if let Some(log) = self.log_view(index, cx) {
+                        body = body.child(log);
+                    }
                 }
             }
             if self.tab == 2 {

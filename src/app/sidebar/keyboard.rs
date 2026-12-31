@@ -23,21 +23,41 @@ impl ConduitApp {
             .rows
             .iter()
             .filter(|row| {
-                matches!(
-                    row,
-                    cache::Row::Project { .. }
-                        | cache::Row::Workspace { .. }
-                        | cache::Row::Session { .. }
-                        | cache::Row::More { .. }
-                )
+                row.is_remote()
+                    || matches!(
+                        row,
+                        cache::Row::Project { .. }
+                            | cache::Row::Workspace { .. }
+                            | cache::Row::Session { .. }
+                            | cache::Row::More { .. }
+                    )
             })
             .cloned()
             .collect();
         if rows.is_empty() {
             return;
         }
-        let current = self.sidebar.keyboard_row.as_ref().and_then(|row| rows.iter().position(|candidate| candidate.same_identity(row)))
-            .or_else(|| rows.iter().position(|row| matches!(row, cache::Row::Session { id, .. } if Some(*id) == self.selected_session))).unwrap_or(0);
+        let current = self
+            .sidebar
+            .keyboard_row
+            .as_ref()
+            .and_then(|row| {
+                rows.iter()
+                    .position(|candidate| candidate.same_identity(row))
+            })
+            .or_else(|| {
+                rows.iter().position(|row| match row {
+                    cache::Row::Session { id, .. } => {
+                        self.active_remote.is_none() && Some(*id) == self.selected_session
+                    }
+                    #[cfg(feature = "remote")]
+                    cache::Row::RemoteSession { host, session, .. } => {
+                        self.remote_session_shown(host, session)
+                    }
+                    _ => false,
+                })
+            })
+            .unwrap_or(0);
         let next = match key {
             "up" => current.saturating_sub(1),
             "down" => (current + 1).min(rows.len() - 1),
@@ -52,7 +72,46 @@ impl ConduitApp {
         cx.stop_propagation();
         let row = rows[next].clone();
         self.sidebar.keyboard_row = Some(row.clone());
+        if matches!(key, "menu" | "f10") {
+            self.open_sidebar_keyboard_menu(&row, window, cx);
+        }
         match &row {
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteHost { .. } if key == "enter" => self.open_remote_hosts(window, cx),
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteWorkspace { path, .. } => {
+                let collapsed = self
+                    .sidebar
+                    .remote_entry(path)
+                    .is_some_and(|entry| entry.collapsed);
+                if key == "enter" || (key == "left" && !collapsed) || (key == "right" && collapsed)
+                {
+                    self.toggle_remote_workspace(path, cx);
+                } else if key == "right"
+                    && let Some(child) = rows
+                        .get(current + 1)
+                        .filter(|child| child.path() == Some(path))
+                {
+                    self.sidebar.keyboard_row = Some(child.clone());
+                }
+            }
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteSession { path, .. } | cache::Row::RemoteMore { path, .. }
+                if key == "left" =>
+            {
+                self.sidebar.keyboard_row = rows
+                    .iter()
+                    .find(|row| matches!(row,cache::Row::RemoteWorkspace{path:p,..} if p==path))
+                    .cloned();
+            }
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteSession { host, session, .. } if key == "enter" => {
+                self.open_remote_session_row(host, session, window, cx)
+            }
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteMore { path, .. } if matches!(key, "enter" | "right") => {
+                self.toggle_remote_sessions(path, cx)
+            }
             cache::Row::Project { key: path, .. } => {
                 let expanded = self.sidebar.expanded_projects.contains(path);
                 if key == "enter" || (key == "left" && expanded) || (key == "right" && !expanded) {
@@ -80,28 +139,6 @@ impl ConduitApp {
                             |row| matches!(row, cache::Row::Workspace { path: p, .. } if p == path),
                         )
                         .cloned();
-                }
-                if key == "menu" || key == "f10" {
-                    let app = cx.entity();
-                    let id = *id;
-                    let focus = self.sidebar.focus.as_ref().unwrap().clone();
-                    let menu = PopupMenu::build(window, cx, |menu, _, _| {
-                        session_menu(menu, app, id, self).action_context(focus)
-                    });
-                    self.sidebar.menu_subscription = Some(cx.subscribe_in(
-                        &menu,
-                        window,
-                        |this, _, _: &gpui_kit::DismissEvent, window, cx| {
-                            this.sidebar.menu = None;
-                            if let Some(focus) = &this.sidebar.focus {
-                                focus.focus(window, cx);
-                            }
-                            this.sidebar_view.update(cx, |_, cx| cx.notify());
-                            cx.notify();
-                        },
-                    ));
-                    menu.focus_handle(cx).focus(window, cx);
-                    self.sidebar.menu = Some(menu);
                 }
             }
             cache::Row::Workspace { path, last, .. } => {
@@ -146,5 +183,51 @@ impl ConduitApp {
         }
         self.sidebar_view.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    fn open_sidebar_keyboard_menu(
+        &mut self,
+        row: &cache::Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.sidebar.focus.clone() else {
+            return;
+        };
+        let app = cx.entity();
+        let menu = match row {
+            cache::Row::Session { id, .. } => PopupMenu::build(window, cx, |menu, _, _| {
+                session_menu(menu, app, *id, self).action_context(focus)
+            }),
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteWorkspace {
+                host, workspace, ..
+            } => PopupMenu::build(window, cx, |menu, _, cx| {
+                self.remote_workspace_menu(menu, app, host, workspace, cx)
+                    .action_context(focus)
+            }),
+            #[cfg(feature = "remote")]
+            cache::Row::RemoteSession { host, session, .. } => {
+                PopupMenu::build(window, cx, |menu, _, cx| {
+                    self.remote_session_menu(menu, app, host, session, cx)
+                        .action_context(focus)
+                })
+            }
+            _ => return,
+        };
+        self.sidebar.menu_subscription = Some(cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, _: &gpui_kit::DismissEvent, window, cx| {
+                this.sidebar.menu = None;
+                if let Some(focus) = &this.sidebar.focus {
+                    focus.focus(window, cx);
+                }
+                this.sidebar_view.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            },
+        ));
+        menu.focus_handle(cx).focus(window, cx);
+        self.sidebar.menu = Some(menu);
     }
 }

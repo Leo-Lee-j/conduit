@@ -541,8 +541,9 @@ fn session_files_probe_recorded_commands() {
     let changes = Changes::collect(&messages, &root);
     for (path, file) in &changes.files {
         println!(
-            "{path}: incomplete={}, diff={}",
+            "{path}: incomplete={}, uncertain={}, diff={}",
             file.incomplete,
+            file.uncertain,
             file.latest.is_some()
         );
     }
@@ -601,4 +602,54 @@ fn session_files_command_row_opens_original_tool_without_a_fake_diff(
         let session = app.plugins.session_key().unwrap();
         assert_eq!(app.tool_details.selected(&session), Some("terminal-write"));
     });
+}
+
+#[test]
+fn python_command_targets_survive_failures_and_reload_without_displacing_known_diffs() {
+    let mut command: ChatItem = serde_json::from_value(json!({
+        "key":"python-write", "kind":"Tool", "text":"exec_command", "status":"failed",
+        "input":json!({"cmd":"@'\nfrom pathlib import Path\nPath('known.txt').write_text('new')\nPath('partial.txt').write_text('new')\nraise RuntimeError('later check')\n'@ | python -"}).to_string(),
+        "detail":json!({"exitCode":1}).to_string()
+    })).unwrap();
+    let first = edit(
+        "known",
+        "known.txt",
+        "update",
+        "@@ -1 +1 @@\n-old\n+known\n",
+    );
+    let messages = vec![first, command.clone()];
+    let encoded = serde_json::to_vec(&messages).unwrap();
+    let restored: Vec<ChatItem> = serde_json::from_slice(&encoded).unwrap();
+    let changes = Changes::collect(&restored, "C:/project");
+    assert_eq!(changes.files.len(), 2);
+    assert!(!changes.files["known.txt"].uncertain);
+    assert!(!changes.files["known.txt"].incomplete);
+    assert!(
+        changes.files["known.txt"]
+            .latest
+            .as_ref()
+            .unwrap()
+            .patch
+            .contains("+known")
+    );
+    assert!(changes.files["partial.txt"].uncertain);
+    assert!(changes.files["partial.txt"].latest.is_none());
+    assert_eq!(
+        changes.files["partial.txt"].command_key.as_deref(),
+        Some("python-write")
+    );
+    assert_eq!(changes.added, 1);
+    assert_eq!(changes.removed, 1);
+    command.status = "completed".into();
+    command.detail = json!({"exitCode":0}).to_string();
+    let changes = Changes::collect(
+        &[restored[0].clone(), restored[1].clone(), command],
+        "C:/project",
+    );
+    assert!(
+        changes
+            .files
+            .values()
+            .all(|f| !f.uncertain && f.incomplete && f.latest.is_none())
+    );
 }

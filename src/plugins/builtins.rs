@@ -13,6 +13,7 @@ pub const SESSION_DATA: &str = "conduit.core.session-data";
 pub const NOTIFICATIONS: &str = "conduit.core.notifications";
 pub const WORKFLOW: &str = "conduit.core.workflow";
 pub const AUTOMATIONS: &str = "conduit.core.automations";
+pub const CARDS: &str = "conduit.core.cards";
 pub const SHOW_TOOL_DETAILS: &str = "conduit.core.show-tool-details";
 pub const TOGGLE_TERMINAL: &str = "conduit.core.toggle-terminal";
 pub const NEW_TERMINAL: &str = "conduit.core.new-terminal";
@@ -78,6 +79,12 @@ pub fn core() -> Result<ContributionSet> {
             Scope::Global,
         )?,
         view(
+            CARDS,
+            conduit::i18n::text_static("cards.title"),
+            Location::Navigation,
+            Scope::Global,
+        )?,
+        view(
             BRANCHES,
             conduit::i18n::text_static("plugin_ui.git_branches_and_log"),
             Location::Navigation,
@@ -135,6 +142,13 @@ pub fn core() -> Result<ContributionSet> {
             "git-fork",
             GIT,
             20,
+        )?,
+        activity(
+            "conduit.core.cards-entry",
+            conduit::i18n::text_static("cards.title"),
+            "gallery-vertical-end",
+            CARDS,
+            30,
         )?,
     ];
     set.commands.push(CommandDescriptor {
@@ -288,7 +302,14 @@ pub fn register(include_example: bool) -> Result<Builtins> {
     let core = core()?;
     let example = include_example.then(workspace_overview).transpose()?;
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork", "layout-dashboard", "play"] {
+    for icon in [
+        "folder",
+        "file",
+        "git-fork",
+        "gallery-vertical-end",
+        "layout-dashboard",
+        "play",
+    ] {
         catalog.allow_icon(icon)?;
     }
     for set in std::iter::once(&core).chain(example.iter()) {

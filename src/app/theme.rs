@@ -171,6 +171,27 @@ pub(super) fn sidebar_session_text_color() -> u32 {
     blend(palette.text, palette.muted, 0.25)
 }
 
+pub(super) fn sidebar_session_selected_palette(workspace_color: Option<u32>) -> Palette {
+    let mut palette = palette();
+    let accent = workspace_color
+        .map(|color| color_on(gpui_kit::rgba(color).into(), palette.sidebar_bg))
+        .unwrap_or(palette.focus);
+    let tint = blend(accent, palette.sidebar_bg, 0.28);
+    // Keep the whole active row distinct from both the sidebar and ordinary hover.
+    let background = (0..=20)
+        .map(|step| blend(palette.text, tint, step as f32 / 20.))
+        .find(|background| {
+            contrast(*background, palette.sidebar_bg) >= 1.5
+                && contrast(*background, palette.surface_hover) >= 1.2
+        })
+        .unwrap_or(palette.text);
+    palette.highlight_bg = background;
+    for color in [&mut palette.text, &mut palette.muted, &mut palette.faint] {
+        *color = readable(*color, &[background]);
+    }
+    palette
+}
+
 pub(super) fn is_dark_mode() -> bool {
     DARK_MODE.load(std::sync::atomic::Ordering::Relaxed)
 }

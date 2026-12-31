@@ -41,7 +41,11 @@ pub(super) fn contiguous_tool_group(
 /// Providers can start empty text blocks before issuing tools. Keep their keys
 /// for future stream updates, but give them no transcript chrome or spacing.
 pub(super) fn is_empty_chat_placeholder(item: &ChatItem) -> bool {
-    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning) && item.text.trim().is_empty()
+    matches!(item.kind, ItemKind::Assistant | ItemKind::Reasoning)
+        && item
+            .text
+            .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{200b}')
+            .is_empty()
 }
 
 pub(super) fn is_groupable_activity(item: &ChatItem) -> bool {
@@ -128,6 +132,7 @@ pub(super) fn is_tool_edit(item: &ChatItem) -> bool {
         || has_codex_file_changes(&item.detail)
         || serde_json::from_str::<Kind<'_>>(&item.detail)
             .is_ok_and(|value| value.kind.as_deref() == Some("edit"))
+        || super::command_writes::is_write(item)
 }
 
 pub(super) fn is_tool_command(item: &ChatItem) -> bool {
@@ -379,6 +384,8 @@ pub(super) struct EditFileDiff {
     pub(super) added: usize,
     pub(super) removed: usize,
     pub(super) truncated: bool,
+    /// The tool supplied source coordinates, or the preview represents a whole file.
+    has_source_line_numbers: bool,
 }
 
 pub(super) const MAX_EDIT_DIFF_LINES: usize = 400;
@@ -452,6 +459,10 @@ impl EditFileDiff {
             .iter()
             .filter(|line| line.kind == EditLineKind::Remove)
             .count();
+        let has_source_line_numbers = status != EditFileStatus::Modified
+            || lines
+                .iter()
+                .any(|line| line.kind == EditLineKind::Hunk && hunk_starts(&line.text).is_some());
         let patch = if lines.is_empty() {
             String::new()
         } else {
@@ -465,6 +476,7 @@ impl EditFileDiff {
             added,
             removed,
             truncated,
+            has_source_line_numbers,
         }
     }
 }
@@ -534,8 +546,8 @@ fn flush_hunk(
         patch.push_str(&line.text);
         patch.push('\n');
     }
-    *old_pos = old_start + old_count;
-    *new_pos = new_start + new_count;
+    *old_pos = old_start.saturating_add(old_count);
+    *new_pos = new_start.saturating_add(new_count);
 }
 
 fn hunk_starts(text: &str) -> Option<(usize, usize)> {
@@ -805,8 +817,8 @@ fn opencode_edit_diffs(detail: &str, preview_files: usize) -> Option<Vec<EditFil
     (!files.is_empty()).then_some(files)
 }
 
-/// Upper bound for one expanded edit card; the diff viewer scrolls inside it.
-const MAX_EDIT_DIFF_HEIGHT: f32 = 320.;
+/// Show at most this many code rows per file in the transcript.
+const MAX_EDIT_DIFF_ROWS: usize = 12;
 
 pub(super) fn edit_file_name(path: &str) -> SharedString {
     path.rsplit(['/', '\\'])
@@ -889,147 +901,267 @@ pub(super) fn edit_diff_content(
     };
     let files = &value.files;
     if files.is_empty() {
-        return tool_content(&tool_id, item, scroll, typography);
+        let (content, copy) = tool_content(&tool_id, item, scroll, typography);
+        if let Some(writes) = &value.writes {
+            return (
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(command_write_content(detail_key, writes, cx))
+                    .child(content)
+                    .into_any_element(),
+                copy,
+            );
+        }
+        return (content, copy);
     }
     (
-        edit_files_content(detail_key, files, typography, diffs, cx),
+        edit_files_content(
+            detail_key,
+            &files.iter().collect::<Vec<_>>(),
+            typography,
+            diffs,
+            cx,
+        ),
         copy_text,
     )
 }
 
-/// Render every recorded edit in order, including repeated paths in an edit run.
+/// A write-target list is not a diff. Keep the original command/output alongside
+/// it, and don't offer synthesized patches or invented line counts.
+pub(super) fn command_write_content(
+    detail_key: &(u64, String),
+    writes: &super::command_writes::Evidence,
+    cx: &Context<ConduitApp>,
+) -> AnyElement {
+    let session = detail_key.0;
+    let key = detail_key.1.clone();
+    let selector = format!("command-write-targets-{session}-{key}");
+    v_flex()
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .min_w_0()
+        .p_3()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(palette().faint))
+                .child(conduit::i18n::text_static(if writes.uncertain {
+                    "tools.command_file_writes_uncertain"
+                } else {
+                    "tools.command_file_writes"
+                })),
+        )
+        .children(writes.paths.iter().enumerate().map(|(index, path)| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(edit_file_badge(
+                    format!("command-write-{session}-{key}-{index}-{path}").into(),
+                    session,
+                    path,
+                    cx.entity().downgrade(),
+                ))
+                .into_any_element()
+        }))
+        .into_any_element()
+}
+
+pub(super) fn edit_diff_counts(added: usize, removed: usize) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .flex_shrink_0()
+        .text_size(px(12.))
+        .child(
+            div()
+                .text_color(rgb(palette().diff_add_text))
+                .child(format!("+{added}")),
+        )
+        .child(
+            div()
+                .text_color(rgb(palette().diff_remove_text))
+                .child(format!("−{removed}")),
+        )
+}
+
+/// Each recorded patch has its own viewport and copy action. Repeated paths
+/// stay in their recorded order and retain separate scroll and selection state.
 pub(super) fn edit_files_content(
     detail_key: &(u64, String),
-    files: &[EditFileDiff],
+    files: &[&EditFileDiff],
     typography: &ChatTypography,
     diffs: &mut DiffCache,
     cx: &mut Context<ConduitApp>,
 ) -> AnyElement {
-    let mut patch = String::new();
-    let mut headers = HashMap::new();
-    for file in files {
-        patch.push_str(&file.patch);
-        let header = headers
-            .entry(SharedString::from(file.path.clone()))
-            .or_insert_with(|| (SharedString::from(file.note.clone()), false));
-        header.1 |= file.truncated;
-    }
-    let Some(state) = diffs.state(detail_key, &patch, cx) else {
-        let fallback = div()
-            .w_full()
-            .min_w_0()
-            .max_h(px(MAX_EDIT_DIFF_HEIGHT))
-            .overflow_hidden()
-            .p_3()
-            .font_family(typography.code_font.clone())
-            .text_size(px(typography.code_size))
-            .child(patch)
-            .into_any_element();
-        return fallback;
-    };
-    let rows = patch.lines().count() + files.len();
-    let height = edit_diff_height(rows, cx);
     let session = detail_key.0;
-    let tool = detail_key.1.clone();
+    let tool = &detail_key.1;
     let app = cx.entity().downgrade();
-    let diff = Diff::new(&state)
-        .line_number(true)
-        .syntax_highlight(false)
-        .change_indicator(DiffChangeIndicator::Bars)
-        .hunk_separator(DiffHunkSeparator::LineInfo)
-        .hover_highlight(DiffHoverHighlight::Line)
-        .soft_wrap(true)
-        .render_header(move |file, _, _| {
-            let header = headers.get(file.path());
-            let status = if file.original_path().is_none() {
-                Some("git_state.added")
-            } else if file.modified_path().is_none() {
-                Some("git_state.deleted")
-            } else {
-                None
-            };
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(4.))
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_medium()
-                        .child(edit_file_name(file.path())),
-                )
-                .when_some(
-                    header.filter(|(note, _)| !note.is_empty()),
-                    |row, (note, _)| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(4.))
-                                .rounded(px(4.))
-                                .bg(rgb(palette().surface_strong))
-                                .text_size(px(9.))
-                                .text_color(rgb(palette().faint))
-                                .child(note.clone()),
-                        )
-                    },
-                )
-                .when(header.is_some_and(|(_, truncated)| *truncated), |row| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(9.))
-                            .text_color(rgb(palette().warning_text))
-                            .child(conduit::i18n::text_static("tools.truncated")),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette().muted))
-                        .child(format!("+{} −{}", file.additions(), file.deletions())),
-                )
-                .when_some(status, |row, status| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(rgb(palette().muted))
-                            .child(conduit::i18n::text_static(status)),
-                    )
-                })
-                .child(edit_file_preview_button(
-                    format!("edit-file-preview-{session}-{tool}-{}", file.path()).into(),
-                    session,
-                    file.path(),
-                    app.clone(),
-                ))
-                .into_any_element()
-        });
-    div()
+    v_flex()
         .w_full()
         .min_w_0()
-        .flex_shrink_0()
-        .p_3()
-        .child(
-            v_flex()
+        .gap_2()
+        .children(files.iter().enumerate().map(|(index, file)| {
+            let path: SharedString = SharedString::from(file.path.clone());
+            let path_tooltip = if file.note.is_empty() {
+                path.clone()
+            } else {
+                SharedString::from(format!("{path} · {}", file.note))
+            };
+            let preview =
+                conduit::i18n::format("tools.preview_file", &[("name", path.to_string())]);
+            let copy_label = conduit::i18n::text_static(if file.truncated {
+                "tools.copy_diff_preview"
+            } else {
+                "tools.copy_diff"
+            });
+            let copy_id = SharedString::from(format!("edit-file-copy-{session}-{tool}-{index}"));
+            let mut card = v_flex()
+                .debug_selector({
+                    let id = format!("edit-file-card-{session}-{tool}-{index}");
+                    move || id.clone()
+                })
                 .w_full()
                 .min_w_0()
-                .h(px(height))
                 .overflow_hidden()
                 .rounded(px(8.))
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .child(diff),
-        )
+                .border_1()
+                .border_color(rgb(palette().border))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .h(px(28.))
+                        .px_2()
+                        .gap_2()
+                        .bg(rgb(palette().surface))
+                        .border_b_1()
+                        .border_color(rgb(palette().border))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "edit-file-preview-{session}-{tool}-{index}"
+                            )))
+                            .debug_selector({
+                                let id = format!("edit-file-preview-{session}-{tool}-{index}");
+                                move || id.clone()
+                            })
+                            .ghost()
+                            .compact()
+                            .h(px(24.))
+                            .px_1()
+                            .min_w_0()
+                            .flex_shrink_1()
+                            .tooltip(path_tooltip)
+                            .accessibility_label(preview)
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette().muted))
+                                    .child(edit_file_name(&path)),
+                            )
+                            .on_click({
+                                let app = app.clone();
+                                move |_, window, cx| {
+                                    let _ = app.update(cx, |app, cx| {
+                                        app.open_chat_file_beside(session, &path, window, cx);
+                                    });
+                                }
+                            }),
+                        )
+                        .child(edit_diff_counts(file.added, file.removed))
+                        .when(file.truncated, |header| {
+                            header.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(palette().warning_text))
+                                    .child(conduit::i18n::text_static("tools.truncated")),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .when(!file.patch.is_empty(), |header| {
+                            let patch: SharedString = file.patch.clone().into();
+                            header.child(
+                                Button::new(copy_id.clone())
+                                    .debug_selector(move || copy_id.to_string())
+                                    .ghost()
+                                    .compact()
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .icon(FullIconName::Copy)
+                                    .tooltip(copy_label)
+                                    .accessibility_label(copy_label)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            patch.to_string(),
+                                        ));
+                                    }),
+                            )
+                        }),
+                );
+            let height = edit_diff_height(&file.patch, cx);
+            let key = (session, tool.clone(), index);
+            let body = if file.patch.is_empty() {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(palette().muted))
+                    .child(conduit::i18n::text_static("tools.diff_preview_unavailable"))
+                    .into_any_element()
+            } else if let Some(state) = diffs.state(&key, &file.patch, cx) {
+                let id = format!("edit-file-diff-{session}-{tool}-{index}");
+                div()
+                    .debug_selector(move || id.clone())
+                    .w_full()
+                    .min_w_0()
+                    .h(height)
+                    .overflow_hidden()
+                    .child(
+                        Diff::new(&state)
+                            .header_visible(false)
+                            .line_number(file.has_source_line_numbers)
+                            .syntax_highlight(typography.syntax_highlight)
+                            .change_indicator(DiffChangeIndicator::Bars)
+                            .hunk_separator(DiffHunkSeparator::LineInfo)
+                            .soft_wrap(true)
+                            .compact_unified(true),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .max_h(height)
+                    .overflow_hidden()
+                    .p_2()
+                    .font_family(typography.code_font.clone())
+                    .text_size(px(typography.code_size))
+                    .child(file.patch.clone())
+                    .into_any_element()
+            };
+            card = card.child(body);
+            card
+        }))
         .into_any_element()
 }
 
-fn edit_diff_height(rows: usize, cx: &App) -> f32 {
-    let row_height = f32::from(gpui_kit::component::Theme::global(cx).mono_font_size) * 1.6;
-    (rows.max(1) as f32 * row_height).clamp(64., MAX_EDIT_DIFF_HEIGHT)
+fn edit_diff_height(patch: &str, cx: &App) -> Pixels {
+    let theme = gpui_kit::component::Theme::global(cx);
+    let row_height = theme.font_size * (f32::from(theme.mono_font_size) / 16.) * 1.6;
+    // Skip the file header and first hunk header. Later hunk headers may
+    // display a separator a little taller than a line of code.
+    row_height
+        * patch
+            .lines()
+            .count()
+            .saturating_sub(3)
+            .clamp(1, MAX_EDIT_DIFF_ROWS) as f32
 }
 
 /// Use a block viewport around natural-height flex content. Constraining the

@@ -4,6 +4,23 @@ use super::*;
 use crate::extensions::{self, Kind, edit};
 
 impl ConduitApp {
+    /// Inline feedback disappears with the page; failures also go to notice history.
+    pub(super) fn report_extension_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.extensions_ui.feedback = Some(message.clone());
+        self.notify_user(
+            Notice::new(
+                NoticeSource::Settings,
+                NoticeLevel::Error,
+                conduit::i18n::text_static("settings.extensions.extension_action_failed"),
+                message,
+            )
+            .target(NoticeTarget::Settings)
+            .presentation(NoticePresentation::History),
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(super) fn open_extension_toggle(
         &mut self,
         entry: extensions::Entry,
@@ -26,12 +43,12 @@ impl ConduitApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 if !app.writable || app.closing || app.extensions_ui.context != context { return; }
                 let original = match result { Ok(text) => text, Err(error) => {
-                    app.extensions_ui.feedback = Some(error.to_string()); cx.notify(); return;
+                    app.report_extension_error(error.to_string(), cx); return;
                 }};
                 if entry.kind == Kind::Mcp {
                     match extensions::mcp::set_enabled_preview(engine, &original, &entry.name, entry.disabled) {
                         Ok(text) => super::config_editor::show_editor(cx.entity(), entry.path.clone(), Some(original), text, false, window, cx),
-                        Err(error) => { app.extensions_ui.feedback = Some(error.to_string()); cx.notify(); }
+                        Err(error) => app.report_extension_error(error.to_string(), cx),
                     }
                     return;
                 }

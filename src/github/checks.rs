@@ -90,6 +90,7 @@ impl PullRequest {
             .map(|key| Criterion {
                 text: conduit::i18n::text(key),
                 done: false,
+                ..Default::default()
             })
             .collect(),
             status: TaskStatus::Planned,
@@ -97,6 +98,8 @@ impl PullRequest {
             created_at,
             origin: None,
             check_source: Some(source),
+            acceptance_revision: 0,
+            acceptance_history: vec![],
         })
     }
 }

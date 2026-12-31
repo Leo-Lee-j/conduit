@@ -39,14 +39,29 @@ impl ConduitApp {
                 })),
             );
         }
-        if self.store.design.projects.is_empty() && self.store.workspaces.is_empty() {
+        let empty = self.store.design.projects.is_empty() && self.store.workspaces.is_empty();
+        let mut add_workspace = Some(
+            Button::new("home-add-workspace")
+                .debug_selector(|| "home-add-workspace".into())
+                .icon(FullIconName::FolderPlus)
+                .label(label("design.add_workspace"))
+                .disabled(!self.writable || self.closing)
+                .on_click(cx.listener(Self::add_workspace)),
+        );
+        if empty {
             projects = projects.child(
-                div()
+                v_flex()
+                    .items_start()
+                    .gap_3()
                     .px_4()
                     .py_5()
-                    .text_sm()
-                    .text_color(rgb(palette().muted))
-                    .child(label("design.home_empty")),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette().muted))
+                            .child(label("design.home_empty")),
+                    )
+                    .child(add_workspace.take().unwrap().primary()),
             );
         }
         let launches = if narrow { v_flex() } else { h_flex() }
@@ -68,15 +83,9 @@ impl ConduitApp {
                             .text_size(ui_text_size(17.))
                             .child(label("design.recent")),
                     )
-                    .child(
-                        Button::new("home-add-workspace")
-                            .small()
-                            .ghost()
-                            .icon(FullIconName::FolderPlus)
-                            .label(label("design.add_workspace"))
-                            .disabled(!self.writable)
-                            .on_click(cx.listener(Self::add_workspace)),
-                    ),
+                    .when_some(add_workspace, |row, button| {
+                        row.child(button.small().ghost())
+                    }),
             )
             .child(projects.border_y_1().border_color(rgb(palette().border)));
         let remember = gpui_kit::component::checkbox::Checkbox::new("remember-mode")
@@ -429,17 +438,29 @@ impl ConduitApp {
                             }),
                     )
                     .child(
-                        h_flex().child(
-                            Button::new("design-new")
-                                .small()
-                                .primary()
-                                .icon(FullIconName::Plus)
-                                .label(label("design.new"))
-                                .disabled(!self.writable || self.selected_workspace.is_none())
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.new_design_dialog(window, cx)
-                                })),
-                        ),
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(
+                                Button::new("design-new")
+                                    .small()
+                                    .primary()
+                                    .icon(FullIconName::Plus)
+                                    .label(label("design.new"))
+                                    .disabled(!self.writable || self.selected_workspace.is_none())
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.new_design_dialog(window, cx)
+                                    })),
+                            )
+                            .when(self.selected_workspace.is_none(), |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette().muted))
+                                        .child(label("design.choose_workspace")),
+                                )
+                            }),
                     )
                     .children(self.design_ui.error.clone().map(|e| {
                         div()

@@ -54,7 +54,7 @@ pub(super) fn graphql_url(host: &str) -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    conduit::network::agent_config()
         .timeout_global(Some(TIMEOUT))
         // Read error bodies ourselves; never follow redirects with an Authorization header.
         .http_status_as_error(false)
@@ -93,7 +93,7 @@ pub(super) fn is_gitlab(host: &str) -> bool {
     if let Some(known) = cache.lock().ok().and_then(|c| c.get(&key).copied()) {
         return known;
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .timeout_global(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .max_redirects(0)
@@ -145,6 +145,71 @@ pub(super) struct Client<'a> {
     bytes: usize,
 }
 
+fn log_request(
+    agent: &ureq::Agent,
+    url: &str,
+    authorization: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    ci::check_cancel(cancel)?;
+    let response = if let Some(authorization) = authorization {
+        agent.get(url).header("Authorization", authorization).call()
+    } else {
+        agent.get(url).call()
+    };
+    ci::check_cancel(cancel)?;
+    // Transport errors can contain the signed download URL. Keep them out of diagnostics.
+    response.map_err(|error| match error {
+        ureq::Error::Timeout(_) => anyhow::anyhow!(conduit::i18n::text("github.timeout")),
+        _ => anyhow::anyhow!(conduit::i18n::text("github.log_download_failed")),
+    })
+}
+
+fn log_status(code: u16) -> anyhow::Error {
+    Status {
+        code,
+        message: conduit::i18n::text("github.log_unavailable"),
+    }
+    .into()
+}
+
+fn read_log_response(
+    forge: Forge,
+    host: &str,
+    mut response: ureq::http::Response<ureq::Body>,
+    cancel: &AtomicBool,
+    fetch: impl FnOnce(&str, Option<&str>) -> Result<ureq::http::Response<ureq::Body>>,
+) -> Result<ci::Preview> {
+    ci::check_cancel(cancel)?;
+    if forge == Forge::Github && response.status().as_u16() == 302 {
+        let target = response
+            .headers()
+            .get(ureq::http::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| ci::download_url(value, host))
+            .context(conduit::i18n::text("github.log_download_failed"))?;
+        // Dedicated GET, even for an on-premises redirect back to the same host.
+        response = fetch(target.as_str(), None)?;
+    }
+    if response.status().as_u16() != 200 {
+        return Err(log_status(response.status().as_u16()));
+    }
+    if response
+        .headers()
+        .get(ureq::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(';').next().is_some_and(|kind| {
+                kind.trim().eq_ignore_ascii_case("text/html")
+                    || kind.trim().eq_ignore_ascii_case("application/json")
+            })
+        })
+    {
+        bail!(conduit::i18n::text("github.log_unavailable"));
+    }
+    ci::read_preview(&mut response.body_mut().as_reader(), cancel)
+}
+
 impl<'a> Client<'a> {
     pub fn new(forge: Forge, host: &str, workspace: &'a Path, cancel: &'a AtomicBool) -> Self {
         Self {
@@ -174,7 +239,7 @@ impl<'a> Client<'a> {
         self.token().map(drop)
     }
 
-    fn once(&mut self, method: Method, url: &str, body: Option<&Value>) -> Result<String> {
+    fn once(&mut self, method: Method, url: &str, body: Option<&Value>) -> Result<(u16, String)> {
         if self.cancel.load(Ordering::Acquire) {
             bail!(conduit::i18n::text("github.cancelled"));
         }
@@ -239,12 +304,22 @@ impl<'a> Client<'a> {
             }
             .into());
         }
-        Ok(text)
+        Ok((code, text))
     }
 
     /// Send one request. After a 401 the next credential is tried, which is safe even for
     /// writes because the server rejected the request before acting on it.
     pub fn send(&mut self, method: Method, url: &str, body: Option<&Value>) -> Result<String> {
+        self.send_with_status(method, url, body)
+            .map(|(_, body)| body)
+    }
+
+    pub(super) fn send_with_status(
+        &mut self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, String)> {
         loop {
             match self.once(method, url, body) {
                 Err(error)
@@ -268,6 +343,29 @@ impl<'a> Client<'a> {
             &url,
             None,
         )?)?)
+    }
+
+    pub(super) fn job_log(&mut self, path: &str) -> Result<ci::Preview> {
+        let url = format!("{}/{}", rest_base(self.forge, &self.host), path);
+        let response = loop {
+            ci::check_cancel(self.cancel)?;
+            if self.started.elapsed() >= Duration::from_secs(90) {
+                bail!(conduit::i18n::text("github.timeout"));
+            }
+            let authorization = format!("Bearer {}", self.token()?);
+            let response = log_request(&self.agent, &url, Some(&authorization), self.cancel)?;
+            if response.status().as_u16() != 401 {
+                break response;
+            }
+            self.token = None;
+        };
+        read_log_response(
+            self.forge,
+            &self.host,
+            response,
+            self.cancel,
+            |url, authorization| log_request(&self.agent, url, authorization, self.cancel),
+        )
     }
 
     /// Run a read-only GraphQL query and return the raw response body.
@@ -300,6 +398,62 @@ impl<'a> Client<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_redirect_omits_authorization_and_never_follows_a_second_redirect() {
+        use ureq::http::Response;
+        let location = "https://results.actions.githubusercontent.com/path?sig=signed-secret";
+        let redirect = || {
+            Response::builder()
+                .status(302)
+                .header("Location", location)
+                .body(ureq::Body::builder().data(Vec::new()))
+                .unwrap()
+        };
+        let cancel = AtomicBool::new(false);
+        let preview = read_log_response(
+            Forge::Github,
+            "github.com",
+            redirect(),
+            &cancel,
+            |url, credentials| {
+                assert_eq!(url, location);
+                assert!(credentials.is_none());
+                Ok(Response::new(
+                    ureq::Body::builder().data(b"job output\n".to_vec()),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(preview.text, "job output\n");
+        let error = read_log_response(Forge::Github, "github.com", redirect(), &cancel, |_, _| {
+            Ok(redirect())
+        })
+        .unwrap_err();
+        assert!(!format!("{error:#}").contains("signed-secret"));
+        for forge in [Forge::Gitlab, Forge::Github] {
+            let response = Response::builder()
+                .status(302)
+                .header("Location", "https://other.example/log?sig=signed-secret")
+                .body(ureq::Body::builder().data(Vec::new()))
+                .unwrap();
+            let result = read_log_response(forge, "github.com", response, &cancel, |_, _| {
+                panic!("unexpected redirect")
+            });
+            assert!(!format!("{:#}", result.unwrap_err()).contains("signed-secret"));
+        }
+        cancel.store(true, Ordering::Release);
+        assert!(
+            read_log_response(
+                Forge::Github,
+                "github.com",
+                redirect(),
+                &cancel,
+                |_, _| panic!("redirect after cancellation")
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn endpoints_follow_cloud_and_self_hosted_layouts() {

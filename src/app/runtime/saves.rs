@@ -16,6 +16,7 @@ pub(in crate::app) struct SentComposer {
 }
 
 pub(in crate::app) struct PendingTurn {
+    pub(super) automatic_review: Option<String>,
     pub(super) receipt: SaveReceipt,
     // SaveReceipt is single-use; retain its acknowledgement while Git exits.
     pub(super) saved: bool,
@@ -24,6 +25,7 @@ pub(in crate::app) struct PendingTurn {
     pub(in crate::app) remote: Option<super::super::remote::RemoteSend>,
     pub(super) release: std::sync::mpsc::Sender<()>,
     pub(super) before: Option<SessionRecord>,
+    pub(super) gemini_retry: Option<GeminiRetry>,
     pub(in crate::app) composer: Option<SentComposer>,
     pub(in crate::app) child_composer: Option<super::super::subagents::navigation::SentChild>,
     pub(in crate::app) queued: Option<queue::QueuedMessage>,
@@ -52,6 +54,13 @@ impl ConduitApp {
     }
 
     pub(in crate::app) fn composer_save_pending(&self) -> bool {
+        #[cfg(feature = "remote")]
+        if self
+            .composer_session()
+            .is_some_and(|id| self.remote_permission_save_pending(id))
+        {
+            return true;
+        }
         if self.design_save_pending() {
             return true;
         }
@@ -241,6 +250,7 @@ impl ConduitApp {
                 .take()
                 .unwrap();
             let result = result.and_then(|()| {
+                self.check_brainstorm_handoff(id)?;
                 if let Some((provider, path)) = self
                     .session_control
                     .runs
@@ -270,6 +280,9 @@ impl ConduitApp {
                 }
                 if let Some(reason) = self.child_resume_blocked(id) {
                     return Err(reason);
+                }
+                if let Some(key) = &pending.automatic_review {
+                    self.check_automatic_review(id, key)?;
                 }
                 pending.release.send(()).map_err(|_| {
                     conduit::i18n::text_static(
@@ -430,6 +443,27 @@ impl ConduitApp {
                     };
                     if let Some(run) = self.session_control.runs.remove(&id) {
                         self.defer_background_git(&run.worktree);
+                    }
+                    // Only undo the setting changed by this retry. Preserve later
+                    // user edits and all unrelated session settings.
+                    if let Some(action) = pending.gemini_retry
+                        && let Some(before) = &pending.before
+                        && let Some(session) = self.session_mut(id)
+                    {
+                        match action {
+                            GeminiRetry::WorkspaceWrite
+                                if session.permission == PermissionLevel::WorkspaceWrite =>
+                            {
+                                session.permission = before.permission;
+                            }
+                            GeminiRetry::NewSession if session.native_id.is_none() => {
+                                session.native_id = before.native_id.clone();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if pending.automatic_review.is_some() {
+                        self.finish_ai_review(id, "", true, cx);
                     }
                     self.restore_unsent_turn(id, pending.before);
                     #[cfg(feature = "remote")]

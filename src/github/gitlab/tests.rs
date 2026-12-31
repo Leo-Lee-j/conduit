@@ -101,6 +101,8 @@ fn self_hosted_snapshot_keeps_pipeline_sha_comments_and_outdated_discussion_evid
     assert_eq!(pr.api_host.as_deref(), Some("code.example.test"));
     assert_eq!(pr.checks.len(), 3);
     assert!(pr.checks[0].name.contains("cccccccccccc"));
+    assert!(pr.log_source(0).is_none());
+    assert!(pr.log_source(1).is_some());
     assert_eq!(pr.checks[1].state, "FAILURE");
     assert!(pr.checks[1].needs_attention());
     assert_eq!(pr.checks[2].state, "ACTION_REQUIRED");
@@ -323,6 +325,7 @@ fn writes_pin_authentication_host_and_preserve_literal_bodies() {
 fn unknown_and_non_failure_pipeline_states_never_pass_or_create_failure_tasks() {
     for value in ["pending", "running", "canceled", "skipped", "future_status"] {
         let check = Check {
+            job: None,
             name: "job".into(),
             state: check_state(value),
             url: None,

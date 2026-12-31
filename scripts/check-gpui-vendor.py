@@ -9,6 +9,10 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "vendor" / "gpui-kit"
 PATCHED = {
+    "crates/base/src/global_state.rs",
+    "crates/base/src/popover.rs",
+    "crates/base/src/combobox.rs",
+    "crates/component/src/combobox.rs",
     "crates/base/src/root.rs",
     "crates/base/src/accordion.rs",
     "crates/base/src/text/style.rs",
@@ -24,8 +28,11 @@ PATCHED = {
     "crates/component/src/icon.rs",
     "crates/component/src/theme/mod.rs",
     "crates/component/src/color_picker.rs",
+    "crates/component/src/button/button.rs",
+    "crates/component/src/sizing.rs",
     "crates/component/src/tab/tab.rs",
     "crates/component/src/diff/mod.rs",
+    "crates/component/src/diff/state.rs",
     "crates/component/src/highlighter/mod.rs",
     "crates/component/src/highlighter/syntect_backend.rs",
     "crates/component/src/window_ext.rs",

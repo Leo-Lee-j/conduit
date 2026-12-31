@@ -16,6 +16,11 @@ cargo run --locked
 
 ## 核心检查
 
+单选下拉使用 GPUI Kit Combobox。`cargo test --locked --features ui-tests --bin conduit app::choice_picker:: -- --test-threads=1`
+覆盖同名不同 ID、搜索后行号复用、重新展开时搜索与光标复位、键盘确认、重复选择、Esc/外部点击不写入、禁用项及目录刷新。
+设置页迁移还需运行 `app::settings::` 与 `model_picker_` 回归，检查窄窗分类导航、弹窗焦点恢复、服务与模型保存。
+操作菜单、带额外操作的列表和复合模型面板保留各自组件。
+
 文档与设计输入单独运行离线检查：
 
 ```powershell
@@ -32,6 +37,38 @@ git diff --check
 ```
 
 脚本依次检查翻译、格式、Clippy，运行核心测试，最后构建不带测试特性的主程序和更新助手。测试统一开启 `ui-tests`，一次执行普通测试与核心 UI 集成测试，避免先运行普通测试、再重复执行 `app::`。任一步失败都会停止；发布仍要求标签对应提交通过 CI。
+
+Windows CI 将同一脚本拆成 `-Stage Verify`（检查与测试）和 `-Stage Build`
+（无测试特性的三个程序入口），在两个 Windows runner 上并行执行。名为 `check`
+的总检查只有在两者均成功时才通过，失败、取消或跳过任意一项都不能通过。无参数的
+本地检查和发布补充验证仍执行完整流程。每个命令的耗时写入日志和 Actions Summary，
+测试编译及程序构建还会生成 `target/cargo-timings/` 报告，上传为保留 3 天的构建产物。
+
+CI 的 Verify 阶段使用 `-TestRunner Nextest`，通过固定版本和 SHA-256 校验的预编译
+nextest 执行测试。配置见 [nextest.toml](../.config/nextest.toml)：`git::` 测试最多四路
+进程并行，每个进程独立持有语言状态，每个测试使用自己的临时仓库；其余测试独占全部
+执行槽位，既不彼此并行，也不与 Git 测试重叠。失败不自动重试，完整报告包含失败和忽略
+项，写入 `target/nextest/ci/junit.xml` 并保留 3 天。脚本另行执行 doctests，`pet-core`
+测试也照常执行，维持原有覆盖。无参数入口和发布补充验证仍使用 Cargo 串行测试。
+
+本地可显式复现同一并行策略（安装器只下载到临时工具目录）：
+
+```powershell
+./scripts/install-nextest.ps1
+./scripts/check-core.ps1 -Stage Verify -TestRunner Nextest
+```
+
+CI 使用分离的 `verify`、`build`、`release` 缓存，只保存成功任务的依赖产物，
+包含仓库内 GPUI vendor 依赖，不缓存整个 `target/`。缓存身份覆盖实际 `rustc`
+和 Cargo 版本、构建脚本、依赖清单、锁定依赖、vendor 全部内容及构建相关环境变量，不受其他
+预装 Rust 版本影响。仅在一次性 GitHub runner 中固定 vendor 文件时间；vendor
+内容变化必定产生新缓存，且不回退到其他键。应用源码保持 checkout 时间，由 Cargo
+重新检查。此策略不修改本地 profile、features、rustflags、工具链或增量编译设置。
+
+验证工作流脚本和缓存键可运行 `python scripts/test-ci.py`。缓存路径或规范化规则
+变化时应同步提升 `.github/actions/rust-cache/prepare.py` 中的 `SCHEMA`，旧缓存无需
+先删除。对比性能时分别记录首次构建与缓存命中后的运行；正式包缓存预热见
+[发布指南](releasing.md#发布)。
 
 只保留能发现功能或数据风险的自动测试：
 
@@ -68,6 +105,25 @@ cargo test --locked --lib update:: -- --test-threads=1
 
 选择筛选条件后核对实际执行数量，避免零测试通过。默认忽略的真实 CLI / 账户测试不进入 CI，按需明确选取单个用例。子进程测试以握手信号确认启动，再检查取消和资源释放，不把冷启动耗时算作清理耗时。
 
+### AI 审查真实模型验收
+
+`review::ai::live_tests::real_model_review_repair_and_verification` 使用已登录的 Claude CLI 和真实模型服务，默认忽略。显式设置可执行文件路径后运行，可能产生模型费用；模型配置沿用 CLI 默认值，也可通过 `CONDUIT_CLAUDE_TEST_MODEL`、`CONDUIT_CODEX_TEST_MODEL` 指定。
+
+```powershell
+$env:CONDUIT_REVIEW_LIVE_CLAUDE = 'C:/path/to/claude.exe'
+# 可选：加入 Codex 跨引擎复核，并由 Codex 完成修复后复验。
+$env:CONDUIT_REVIEW_LIVE_CODEX = 'C:/path/to/codex.exe'
+cargo test --locked --features ui-tests --bin conduit review::ai::live_tests::real_model_review_repair_and_verification -- --exact --ignored --nocapture --test-threads=1
+```
+
+验收在独立临时 Git 仓库中制造一个边界条件错误，复用产品的需求绑定、风险提示、请求格式、CLI 运行时、报告导入与验证命令执行器。先确认真实命令失败，再由模型审查、提出修复并复验；修复内容限定为一个允许的比较运算符，由夹具写入文件，不执行任意模型生成的脚本。设置 Codex 路径时，第二引擎复用第一份请求的原始材料，跨引擎结果不能缺失或以单引擎结果替代。
+
+通过要求包括：实际发现成功导入、修复前后命令分别退出 12 和 0、复验逐项关联原发现和修复版本、结论为 `fixed`，且意见仍为待复核、验收项未勾选、文件未标为已查看。模型请求禁用工具并使用新会话；每轮最多等待 180 秒，超时请求取消并等待运行时清理。普通测试和 CI 不访问模型账户。
+
+请求、助手正文、模型调用状态、命令结果和最终 `summary.json` 保存在 `target/review-live-<时间>-<进程>/`，临时仓库路径记在 `fixture.json` 中。仅最终 `summary.json` 的 `passed: true` 表示该次验收通过；`cross_engine` 明确记录是否覆盖第二引擎。失败不会自动重试或伪造模型回复。该验收覆盖运行时与审查领域逻辑，不替代桌面点击流程、完整开发任务或不受限模型编辑的验收。
+
+CLI 自身的服务重试会记录在 `<轮次>-failures.json`（最近 32 条），轮次结果同时保留失败原因、最后活动和取消原因。诊断超时时先检查这些记录中的 HTTP 状态与错误类型；CLI 显示已登录、服务首页可达均不等于消息接口可用。认证失败或服务端无可用账户时，修复对应配置或等待服务恢复后再显式重跑，不把纯等待或取消当成验收通过。
+
 ## Windows 人工验收
 
 Design 工作副本预览使用 `cargo test --locked --features ui-tests --bin conduit app::design_mode::preview::` 检查保存与原子替换。`artboard` 测试过滤器覆盖多文件导入、对话目标与选中方案确认，以及会话执行时自动打开预览、窄窗和弹窗隐藏时延迟打开、手动关闭、失败重试和选择 HTML 时的竞态。GPUI 测试验证启动请求与状态，真实 WebView 仍需窗口验收。用 Node 22+ 运行 `node --test scripts/tests/design-preview-live.test.mjs scripts/tests/design-boards.test.mjs` 可验证 Chromium 里的多板选择、平移缩放、逐板刷新、变化定位和点选反馈。画布回归同时检查聚焦时的响应式宽度、手动缩放后的中心保持，以及真实子页面在切板、切工具、切设备、Esc 和刷新后的点选取消。测试会查找本机 Edge 或 Chrome，也可通过 `CHROMIUM_PATH` 指定浏览器。
@@ -75,6 +131,8 @@ Design 工作副本预览使用 `cargo test --locked --features ui-tests --bin c
 在 Windows 桌面验收时，进入含多个画板的 Design 项目，确认无需点击“打开预览”便显示页面，再保存其中一个 HTML。截取整个可见窗口，检查左栏对话与右侧画板同时可见，且光标标出刚改动的元素。点击「点选反馈」并选择页面元素后，直接键入中文修改要求，确认内容追加在元素信息后、原草稿保留且没有自动发送；窄窗应自动切回对话。普通浏览画板后再次点击对话输入框，也应能正常键入。`design_annotation` 测试过滤器覆盖草稿、光标、焦点、窄窗回切及不可编辑会话保护；原生 WebView 与输入法焦点仍需桌面验收。打开「设计说明」检查画布让出弹窗，关闭后检查画板和选中项恢复。手动关闭预览后等待几个刷新周期，确认保持关闭且可重新打开。WebView 自身的截图无法检出桌面窗口遮挡。
 
 Design 受管理工作目录回归同样包含在 `design` 测试过滤器中：检查不同工作区/项目隔离、会话共享目录、原工作区仍用于 Coding、实际离线 CLI 的执行目录、资源复制与原文件保留、旧项目迁移、首次 HTML 自动发现和不安全路径拒绝。全窗验收另需在新项目发送设计要求，确认首次输出自动显示，并检查输出位于应用数据目录中。
+
+画板 Chromium 测试还覆盖追加后的页面、选中项与手动视图，以及快照的画布操作、点选反馈和禁用自动刷新。Windows 验收时分别用手动导入、目录扫描和清单发现追加画板，确认原画板中的已输入内容和滚动位置保留，再修改新增画板的文件并确认自动刷新。切到快照后，保存工作副本并确认快照画面保持原版。
 
 Design 下拉列表回归使用 `cargo test --locked --features ui-tests --bin conduit design -- --test-threads=1`。覆盖单行标题与 ID 搜索、复制原生 ID 且不切会话、待生成 ID 的禁用状态、键盘选择、新建对话、归档草稿保留、删除确认与取消、运行中及只读保护、空项目重新进入、对话栏新建项目入口、工作副本与快照切换，以及 Esc、外部点击和模式切换时的关闭。画板截帧测试覆盖 PNG 解码、错误拒绝及关闭后迟到回调隔离。原生验收另需检查菜单展开时保留当前画面而非白板、菜单可操作，关闭或移除下拉入口后恢复实时画板；静帧和逻辑测试不能代替原生窗口的层级验证。
 

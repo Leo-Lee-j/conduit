@@ -82,6 +82,27 @@ fn content_panes_chat_tabs_keep_height_and_close_buttons_with_multiline_titles(
 }
 
 #[gpui_kit::test]
+fn archived_session_is_hidden_from_document_tabs_even_if_a_stale_tab_remains(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = fixture(cx, "archived-session-tab-is-hidden");
+    prepare(&app, cx, &root);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.session_mut(1).unwrap().archived = true;
+            cx.notify();
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.open_tabs.contains(&DocumentTab::Chat(1)));
+        assert!(app.document_tabs_for(Pane::Main).is_empty());
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("session-tab-1").is_none());
+}
+
+#[gpui_kit::test]
 fn content_panes_chat_moves_and_batch_close_preserve_owners_and_drafts(cx: &mut TestAppContext) {
     let _locale = crate::test_support::chinese();
     let (app, cx, root) = fixture(cx, "content-panes-chat-tab-owners");

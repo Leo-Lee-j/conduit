@@ -753,6 +753,7 @@ impl ConduitApp {
         let logs_workspace = config.workspace.clone();
         let logs_key = key.clone();
         let manage = config.clone();
+        let verify = config.clone();
         let card_id: ElementId = match &key {
             Key::Saved(id) => ("run-saved", *id).into(),
             Key::Detected { cwd, name } => {
@@ -796,6 +797,16 @@ impl ConduitApp {
                         cx,
                     ))
                     .children(self.restart_button(config, run_state.as_ref(), writable, cx))
+                    .child(
+                        Button::new("run-config-verify")
+                            .small()
+                            .ghost()
+                            .label(label("review.controlled_open"))
+                            .disabled(!writable)
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.open_controlled_verification(verify.clone(), window, cx);
+                            })),
+                    )
                     .when(candidate.is_none(), |row| {
                         let (icon, title) = if is_selected {
                             (

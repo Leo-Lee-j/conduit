@@ -105,16 +105,29 @@ impl ConduitApp {
         })
     }
 
+    fn secondary_timeline_source(
+        &self,
+        session: u64,
+        cx: &App,
+    ) -> Option<crate::app::shell::TimelineSource> {
+        #[cfg(feature = "remote")]
+        if session >= REMOTE_MIRROR_BASE {
+            return self.remote_timeline_source(session, cx);
+        }
+        self.reference_chat_view(session)
+            .map(|view| view.read(cx).source.clone())
+    }
+
     pub(in crate::app) fn remeasure_session_message(&self, session: u64, index: usize, cx: &App) {
         if self.selected_session == Some(session) {
             self.remeasure_message(index);
-        } else if let Some(view) = self.reference_chat_view(session) {
-            if let super::super::shell::TimelineSource::Session(state) = &view.read(cx).source {
-                let state = state.borrow();
-                state.rows.invalidate();
-                if let Some(row) = state.rows.row(index) {
-                    state.scroll.remeasure_items(row..row + 1);
-                }
+        } else if let Some(crate::app::shell::TimelineSource::Session(state)) =
+            self.secondary_timeline_source(session, cx)
+        {
+            let state = state.borrow();
+            state.rows.invalidate();
+            if let Some(row) = state.rows.row(index) {
+                state.scroll.remeasure_items(row..row + 1);
             }
         } else {
             self.remeasure_subagent_message(session, index);
@@ -130,8 +143,7 @@ impl ConduitApp {
         if self.selected_session == Some(id) {
             self.chat_rows.group(index)
         } else {
-            self.reference_chat_view(id)
-                .and_then(|view| view.read(cx).source.group(index))
+            self.secondary_timeline_source(id, cx)?.group(index)
         }
     }
 }

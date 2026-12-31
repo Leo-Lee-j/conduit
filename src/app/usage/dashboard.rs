@@ -253,31 +253,33 @@ impl UsagePanel {
             )
             .child(engines)
             .child(
-                Button::new("usage-service-menu")
+                ChoicePicker::new("usage-service-menu")
                     .small()
-                    .outline()
                     .max_w(px(250.))
                     .label(scope)
-                    .icon(FullIconName::ChevronDown)
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, cx| {
                         let all_owner = owner.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label("usage.all_providers")).on_click(
-                                move |_, _, cx| {
-                                    let _ = all_owner
-                                        .update(cx, |this, cx| this.select_service(None, cx));
-                                },
-                            ));
+                        menu = menu.item(ChoiceItem::new(label("usage.all_providers")).on_select(
+                            move |_, cx| {
+                                let _ =
+                                    all_owner.update(cx, |this, cx| this.select_service(None, cx));
+                            },
+                        ));
                         for (key, name) in &services {
                             let owner = owner.clone();
                             let key = key.clone();
-                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.select_service(Some(key.clone()), cx)
-                                    });
-                                },
-                            ));
+                            menu = menu.item(
+                                ChoiceItem::new(name.clone())
+                                    .value(key.clone())
+                                    .checked(owner.upgrade().is_some_and(|owner| {
+                                        owner.read(cx).selected_service.as_ref() == Some(&key)
+                                    }))
+                                    .on_select(move |_, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.select_service(Some(key.clone()), cx)
+                                        });
+                                    }),
+                            );
                         }
                         menu
                     }),
@@ -535,14 +537,13 @@ impl UsagePanel {
         if self.table_tab == TableTab::Records {
             let owner = cx.entity().downgrade();
             tabs = tabs.child(
-                Button::new("usage-status-menu")
+                ChoicePicker::new("usage-status-menu")
                     .small()
                     .ghost()
                     .label(status_label(self.log_status))
                     .debug_selector(|| "usage-status-menu".into())
-                    .icon(FullIconName::ChevronDown)
                     .tooltip(label("usage.status_filter_note"))
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .choices(move |mut menu, _, _| {
                         for status in [
                             None,
                             Some(ApiRequestOutcome::Succeeded),
@@ -550,8 +551,8 @@ impl UsagePanel {
                             Some(ApiRequestOutcome::Cancelled),
                         ] {
                             let owner = owner.clone();
-                            menu = menu.item(PopupMenuItem::new(status_label(status)).on_click(
-                                move |_, _, cx| {
+                            menu = menu.item(ChoiceItem::new(status_label(status)).on_select(
+                                move |_, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.log_status = status;
                                         this.page = 0;
@@ -689,25 +690,24 @@ impl UsagePanel {
                 .child(div().flex_1())
                 .child({
                     let owner = cx.entity().downgrade();
-                    Button::new("usage-page-size")
+                    ChoicePicker::new("usage-page-size")
                         .debug_selector(|| "usage-page-size".into())
                         .small()
                         .ghost()
-                        .icon(FullIconName::ChevronDown)
                         .label(message(
                             "usage.page_size",
                             &[("count", count(self.page_size))],
                         ))
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .choices(move |mut menu, _, _| {
                             for size in [20, 50, 100] {
                                 let owner = owner.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(message(
+                                    ChoiceItem::new(message(
                                         "usage.page_size",
                                         &[("count", count(size))],
                                     ))
-                                    .on_click(
-                                        move |_, _, cx| {
+                                    .on_select(
+                                        move |_, cx| {
                                             let _ = owner.update(cx, |this, cx| {
                                                 this.page_size = size;
                                                 this.page = 0;

@@ -131,7 +131,12 @@ impl ConduitApp {
             return;
         }
         match request {
-            ActionRequest::OpenView(_) => self.dispatch_navigation(request, cx),
+            ActionRequest::OpenView(_) => {
+                self.dispatch_navigation(request, cx);
+                if self.compact_workspace_rail(window) {
+                    self.close_right_view(window, cx);
+                }
+            }
             ActionRequest::Command(command) => {
                 self.dispatch_plugin_command(command, window, cx);
             }

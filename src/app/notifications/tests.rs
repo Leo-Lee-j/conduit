@@ -116,6 +116,7 @@ fn git_results_wait_for_toast_capacity_and_clear_progress(cx: &mut TestAppContex
                     message: message.into(),
                     error: error.map(str::to_owned),
                     worktree_created: None,
+                    parallel: None,
                 }))
                 .unwrap();
         }
@@ -279,6 +280,7 @@ fn git_progress_stop_keeps_interlock_until_completion(cx: &mut TestAppContext) {
                 error: (!succeeded_before_stop)
                     .then(|| conduit::i18n::text("git.operation_interrupted")),
                 worktree_created: None,
+                parallel: None,
             }))
             .unwrap();
         cx.update(|window, cx| {
@@ -396,6 +398,26 @@ fn empty_session_cleanup_records_one_notification_per_nonempty_cleanup(cx: &mut 
                 workspace.sessions[0].created_at = created_at;
             }
 
+            // The undo window owns the content even though the queue is empty.
+            for id in [1, 2] {
+                app.queued_messages.insert(
+                    id,
+                    crate::store::QueuedMessage {
+                        text: "keep until undo expires".into(),
+                        references: vec![],
+                        paused: None,
+                    },
+                );
+                app.remove_queued_message(id, cx);
+            }
+            app.cleanup_stale_empty_sessions(cx);
+            assert!(app.session(1).is_some() && app.session(2).is_some());
+            assert!(app.notifications.center.records().is_empty());
+            for id in [1, 2] {
+                app.undo_queue_removal(id, cx);
+                assert!(app.queued_messages[&id].paused.is_some());
+                app.queued_messages.remove(&id);
+            }
             app.cleanup_stale_empty_sessions(cx);
 
             assert!(

@@ -77,20 +77,9 @@ fn auto_archive_settings_are_searchable_and_allow_configuration_before_enabling(
     toggle_setting(cx, "session-auto-archive-keep-recent");
     cx.update(|_, cx| assert!(app.read(cx).store.ui.auto_archive.keep_recent));
     super::click(cx, "session-auto-archive-days");
-    let at = cx.update(|window, _| {
-        gpui_kit::base::test_support::snapshots(window)
-            .iter()
-            .find(|element| {
-                element.visible()
-                    && element.role() == Some(gpui_kit::Role::MenuItem)
-                    && element.label().is_some_and(|label| label.contains("30 天"))
-            })
-            .expect("30-day archive option")
-            .bounds()
-            .center()
-    });
-    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    cx.simulate_input("30");
+    draw(cx);
+    cx.simulate_keystrokes("down enter");
     draw(cx);
     cx.update(|_, cx| {
         let app = app.read(cx);

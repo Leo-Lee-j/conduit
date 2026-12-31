@@ -439,14 +439,17 @@ fn http(server: &Value, address: &str, cancel: &AtomicBool) -> Result<ToolReport
     }
     if let Some(values) = server["env_http_headers"].as_object() {
         for (key, name) in values {
-            let value = name
-                .as_str()
-                .and_then(|n| std::env::var(n).ok())
-                .ok_or_else(|| {
-                    anyhow::anyhow!(conduit::i18n::text(
-                        "extensions.connection.authentication_environment_variable_not_found"
-                    ))
-                })?;
+            let env_var_name = name.as_str().ok_or_else(|| {
+                anyhow::anyhow!(conduit::i18n::text(
+                    "extensions.connection.invalid_authentication_headers"
+                ))
+            })?;
+            let value = std::env::var(env_var_name).map_err(|_| {
+                anyhow::anyhow!(conduit::i18n::format(
+                    "extensions.connection.authentication_environment_variable_not_found_name",
+                    &[("name", env_var_name.to_string())]
+                ))
+            })?;
             headers.insert(key.clone(), value);
         }
     }
@@ -455,13 +458,16 @@ fn http(server: &Value, address: &str, cancel: &AtomicBool) -> Result<ToolReport
             "Authorization".into(),
             format!(
                 "Bearer {}",
-                std::env::var(name).map_err(|_| anyhow::anyhow!(conduit::i18n::text(
-                    "extensions.connection.bearer_token_environment_variable_not_found"
-                )))?
+                std::env::var(name).map_err(|_| {
+                    anyhow::anyhow!(conduit::i18n::format(
+                        "extensions.connection.bearer_token_environment_variable_not_found_name",
+                        &[("name", name.to_string())]
+                    ))
+                })?
             ),
         );
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = conduit::network::agent_config()
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(5)))
         .build()

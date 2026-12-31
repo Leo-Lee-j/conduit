@@ -263,6 +263,8 @@ mod tests {
                     workspaces: vec![Workspace {
                         path: std::env::temp_dir(),
                         sessions: vec![SessionRecord {
+                            handoff: Default::default(),
+                            command_observations: Default::default(),
                             task_list: None,
                             subagents: Default::default(),
                             is_subagent: false,

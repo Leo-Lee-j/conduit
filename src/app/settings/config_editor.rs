@@ -317,13 +317,22 @@ impl ConfigEditor {
             return;
         }
         let original = self.original.clone();
+        let new_skill = self.name.is_some();
         self.saving = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { edit::save(&path, original.as_deref(), &text) })
+                .spawn(async move {
+                    // A new skill owns its whole folder; an existing one (even a
+                    // disabled skill without SKILL.md) must not be merged into.
+                    anyhow::ensure!(
+                        !(new_skill && path.parent().is_some_and(std::path::Path::exists)),
+                        conduit::i18n::text("extensions.edit.a_skill_with_this_name_already_exists")
+                    );
+                    edit::save(&path, original.as_deref(), &text)
+                })
                 .await;
             let _ = this.update_in(cx, |editor, window, cx| {
                 editor.saving = false;
@@ -482,8 +491,7 @@ impl ConduitApp {
                 let original = match original {
                     Ok(original) => original,
                     Err(error) => {
-                        app.extensions_ui.feedback = Some(error.to_string());
-                        cx.notify();
+                        app.report_extension_error(error.to_string(), cx);
                         return;
                     }
                 };
@@ -554,8 +562,7 @@ impl ConduitApp {
                 let original = match original {
                     Ok(original) => original,
                     Err(error) => {
-                        app.extensions_ui.feedback = Some(error.to_string());
-                        cx.notify();
+                        app.report_extension_error(error.to_string(), cx);
                         return;
                     }
                 };

@@ -7,10 +7,16 @@ mod tests;
 
 pub(in crate::app) struct DockLayout {
     pub width: f32,
+    pub focus: Option<FocusHandle>,
+    return_focus: Option<FocusHandle>,
 }
 impl Default for DockLayout {
     fn default() -> Self {
-        Self { width: 340. }
+        Self {
+            width: 340.,
+            focus: None,
+            return_focus: None,
+        }
     }
 }
 
@@ -237,15 +243,23 @@ impl ConduitApp {
             && self.active_diff.is_none()
             && self.usage_ui.active.is_none()
             && self.github_ui.active.is_none()
+            && self.active_remote.is_none()
     }
 
-    pub(in crate::app) fn right_view_visible(&self) -> bool {
+    pub(in crate::app) fn right_view_visible(&self, window: &Window) -> bool {
         self.plugins.right_visible(false)
+            && (self.plugins.right_preference.is_some()
+                || self.plugins.right().as_str() != builtins::SESSION_DATA
+                || window.viewport_size().width >= px(shell::COMPACT_DOCK_BREAKPOINT))
             && (self.plugins.right().as_str() != builtins::SESSION_DATA
                 || self.session_data_available())
     }
 
-    pub(in crate::app) fn render_right_navigation(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_right_navigation(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.sync_plugin_context();
         let (notifications, mut choices): (Vec<_>, Vec<_>) = self
             .plugins
@@ -253,6 +267,10 @@ impl ConduitApp {
             .into_iter()
             .filter(|choice| {
                 choice.id.as_str() != builtins::SESSION_DATA || self.session_data_available()
+            })
+            .map(|mut choice| {
+                choice.selected &= self.right_view_visible(window);
+                choice
             })
             .partition(|choice| choice.id.as_str() == builtins::NOTIFICATIONS);
         choices.sort_by_key(|choice| match choice.id.as_str() {
@@ -400,7 +418,7 @@ impl ConduitApp {
         cx: &mut Context<Self>,
     ) -> bool {
         self.sync_plugin_context();
-        if self.plugins.right_open() && self.plugins.right_key() == Some(request.key()) {
+        if self.right_view_visible(window) && self.plugins.right_key() == Some(request.key()) {
             if self
                 .plugins
                 .registry
@@ -461,7 +479,8 @@ impl ConduitApp {
         else {
             return false;
         };
-        let changed = !self.plugins.right_open() || self.plugins.right_key() != Some(request.key());
+        let was_visible = self.right_view_visible(window);
+        let changed = !was_visible || self.plugins.right_key() != Some(request.key());
         if changed
             && self.plugins.right_open()
             && let Some(previous) = self.plugins.right_adapter()
@@ -477,18 +496,48 @@ impl ConduitApp {
             return false;
         }
         if changed {
+            if !was_visible || self.plugins.dock.return_focus.is_none() {
+                self.plugins.dock.return_focus = window.focused(cx);
+            }
             (adapter.activate)(self, window, cx);
+            if self.plugins.right().as_str() != builtins::NOTIFICATIONS
+                && window.viewport_size().width < px(shell::COMPACT_DOCK_BREAKPOINT)
+            {
+                let focus = self
+                    .plugins
+                    .dock
+                    .focus
+                    .get_or_insert_with(|| cx.focus_handle());
+                focus.focus(window, cx);
+            }
         }
+        self.plugins.right_preference = Some((self.plugins.right().clone(), true));
         self.plugins.reconcile_instance_visibility();
         cx.notify();
         true
     }
 
     pub(in crate::app) fn close_right_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins.right_preference = Some((self.plugins.right().clone(), false));
         if self.plugins.right_open()
             && let Some(adapter) = self.plugins.right_adapter()
         {
             (adapter.deactivate)(self, window, cx);
+        }
+        let dock_focused = self
+            .plugins
+            .dock
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx));
+        if let Some(previous) = self
+            .plugins
+            .dock
+            .return_focus
+            .take()
+            .filter(|_| dock_focused)
+        {
+            previous.focus(window, cx);
         }
         self.plugins.state.close_right();
         self.plugins.reconcile_instance_visibility();

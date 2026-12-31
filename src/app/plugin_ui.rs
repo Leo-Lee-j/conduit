@@ -41,6 +41,7 @@ pub(super) struct PluginUi {
     context: ContextTracker,
     snapshot: PluginContext,
     state: WorkbenchState,
+    right_preference: Option<(ViewId, bool)>,
     renderers: BTreeMap<String, NavigationAdapter>,
     right_renderers: BTreeMap<String, right::RightAdapter>,
     session_data: BTreeMap<SessionKey, Entity<session_data::Sections>>,
@@ -53,6 +54,8 @@ pub(super) struct PluginUi {
     instances: conduit::plugins::instances::InstanceCache<example::OverviewInstance, Task<()>>,
     pub(super) dock: right::DockLayout,
     reconciled_revision: Option<u64>,
+    /// Mirrors the card deck/feedback revision so the rail redraws its motion.
+    pub(super) cards_revision: u64,
 }
 /// Compared by SidebarView without walking chat bodies or rebuilding the navigation.
 #[derive(Clone, PartialEq, Eq)]
@@ -64,6 +67,7 @@ pub(super) struct NavigationRevision {
     collapsed: bool,
     running: bool,
     appearance: (u32, u32, u32, bool),
+    cards: u64,
 }
 impl PluginUi {
     fn from_registry(registry: Registry) -> Self {
@@ -113,6 +117,16 @@ impl PluginUi {
                 },
             ),
             (
+                builtins::CARDS,
+                NavigationAdapter {
+                    render: ConduitApp::render_cards_navigation,
+                    activate: |_, _| {},
+                    element_id: "nav-cards",
+                    task_badge: false,
+                    refresh_on_notify: false,
+                },
+            ),
+            (
                 builtins::BRANCHES,
                 NavigationAdapter {
                     render: ConduitApp::render_branch_navigation,
@@ -141,6 +155,7 @@ impl PluginUi {
             context,
             snapshot,
             state,
+            right_preference: None,
             renderers,
             right_renderers: right::core_renderers(),
             session_data: BTreeMap::new(),
@@ -153,6 +168,7 @@ impl PluginUi {
             instances: Default::default(),
             dock: right::DockLayout::default(),
             reconciled_revision: None,
+            cards_revision: 0,
         };
         commands::bind_core(&mut ui);
         status::bind_core(&mut ui);
@@ -238,16 +254,19 @@ impl PluginUi {
         self.state
             .reconcile(&self.registry, &self.snapshot)
             .expect("core fallbacks remain registered");
-        // Open the inspector once on entering a conversation. Streaming/context
-        // updates must respect a panel the user closed or selected manually.
-        if session_changed
-            && self.snapshot.input().session.is_some()
-            && let Ok(request) = self.registry.prepare_view(
-                &ViewId::new(builtins::SESSION_DATA).unwrap(),
-                &self.snapshot,
-            )
-        {
-            let _ = self.state.open(&self.registry, &request, &self.snapshot);
+        // Choose the inspector only on first entry. Retain the user's view and
+        // open/closed preference even when it is temporarily unavailable.
+        if session_changed && self.snapshot.input().session.is_some() {
+            let (view, open) = self
+                .right_preference
+                .clone()
+                .unwrap_or_else(|| (ViewId::new(builtins::SESSION_DATA).unwrap(), true));
+            if let Ok(request) = self.registry.prepare_view(&view, &self.snapshot) {
+                let _ = self.state.open(&self.registry, &request, &self.snapshot);
+                if !open {
+                    self.state.close_right();
+                }
+            }
         }
         self.commands
             .retain(|_, binding| self.registry.is_registered(&binding.registration));
@@ -275,6 +294,7 @@ impl PluginUi {
                 palette().text,
                 theme::background_visible(),
             ),
+            cards: self.cards_revision,
         }
     }
     fn adapter(&self, view: &ViewId) -> Option<NavigationAdapter> {
@@ -393,12 +413,64 @@ fn activity_icon(name: &str) -> Option<FullIconName> {
         "folder" => Some(FullIconName::Folder),
         "file" => Some(FullIconName::File),
         "git-fork" => Some(FullIconName::GitFork),
+        "gallery-vertical-end" => Some(FullIconName::GalleryVerticalEnd),
         "play" => Some(FullIconName::Play),
         "layout-dashboard" => Some(FullIconName::LayoutDashboard),
         _ => None,
     }
 }
 impl ConduitApp {
+    // The host polls even while idle. Compare borrowed values before building owned
+    // workspace/session keys. Still validate membership when a session was removed.
+    fn sync_plugin_input(&mut self) {
+        let selected = self
+            .selected_workspace
+            .and_then(|index| self.store.workspaces.get(index))
+            .filter(|w| w.path.is_absolute());
+        let session_id = self
+            .selected_session
+            .filter(|id| selected.is_some_and(|w| w.sessions.iter().any(|s| s.id == *id)));
+        let running = session_id.is_some_and(|id| self.session_control.runs.contains_key(&id));
+        let document = self
+            .active_file
+            .map(|id| ("file", id))
+            .or_else(|| self.active_diff.map(|id| ("diff", id)));
+        let input = self.plugins.snapshot.input();
+        let same_document = match (input.document.as_deref(), document) {
+            (None, None) => true,
+            (Some(old), Some((kind, id))) => old
+                .split_once(':')
+                .is_some_and(|(prefix, value)| prefix == kind && value.parse::<u64>() == Ok(id)),
+            _ => false,
+        };
+        if self.plugins.reconciled_revision == Some(self.plugins.registry.revision())
+            && input.workspace.as_ref().map(WorkspaceKey::path)
+                == selected.map(|w| w.path.as_path())
+            && input.session.as_ref().map(|key| key.id) == session_id
+            && input.session_running == running
+            && input.writable == self.writable
+            && input.closing == self.closing
+            && same_document
+        {
+            return;
+        }
+        let workspace = selected.and_then(|w| WorkspaceKey::from_host_path(w.path.clone()).ok());
+        let session = session_id
+            .zip(workspace.as_ref())
+            .map(|(id, key)| SessionKey {
+                workspace: key.clone(),
+                id,
+            });
+        self.plugins.update_context(ContextInput {
+            workspace,
+            session,
+            document: document.map(|(kind, id)| format!("{kind}:{id}")),
+            session_running: running,
+            writable: self.writable,
+            closing: self.closing,
+        });
+    }
+
     pub(super) fn sync_plugin_context(&mut self) {
         use conduit::plugins::context::ScopeKey;
         let removed =
@@ -413,37 +485,7 @@ impl ConduitApp {
                         w.path == workspace.path() && w.sessions.iter().any(|s| s.id == *id)
                     }),
                 });
-        let workspace = self
-            .selected_workspace
-            .and_then(|index| self.store.workspaces.get(index));
-        let key = workspace.and_then(|w| WorkspaceKey::from_host_path(w.path.clone()).ok());
-        let session = workspace
-            .and_then(|w| {
-                w.sessions
-                    .iter()
-                    .find(|s| Some(s.id) == self.selected_session)
-            })
-            .and_then(|s| {
-                key.clone().map(|workspace| SessionKey {
-                    workspace,
-                    id: s.id,
-                })
-            });
-        let session_running = session
-            .as_ref()
-            .is_some_and(|s| self.session_control.runs.contains_key(&s.id));
-        let document = self
-            .active_file
-            .map(|id| format!("file:{id}"))
-            .or_else(|| self.active_diff.map(|id| format!("diff:{id}")));
-        self.plugins.update_context(ContextInput {
-            workspace: key,
-            session,
-            document,
-            session_running,
-            writable: self.writable,
-            closing: self.closing,
-        });
+        self.sync_plugin_input();
         self.plugins.session_data.retain(|key, _| {
             self.store.workspaces.iter().any(|workspace| {
                 workspace.path == key.workspace.path()
@@ -458,6 +500,13 @@ impl ConduitApp {
                 .state
                 .reset_right(&self.plugins.registry, &self.plugins.snapshot)
                 .expect("core fallback remains registered");
+        }
+        #[cfg(conduit_shell_desktop)]
+        let has_shell = self.plugins.shell.is_some();
+        #[cfg(not(conduit_shell_desktop))]
+        let has_shell = false;
+        if !has_shell && self.plugins.instances.is_empty() {
+            return;
         }
         let visible = if self.startup.is_some() {
             vec![]
@@ -593,8 +642,16 @@ impl ConduitApp {
                     this.dispatch_activity(request, window, cx);
                 }
             }));
+        let is_cards =
+            matches!(&item.action, ActivityAction::OpenView(id) if id.as_str() == builtins::CARDS);
+        let (button, cards_badge) = if is_cards {
+            self.cards_rail_motion(button.into_any_element(), cx)
+        } else {
+            (button.into_any_element(), None)
+        };
         navigation_button_row()
             .child(button)
+            .when_some(cards_badge, |row, badge| row.child(badge))
             .when(badge && pending > 0, |row| {
                 row.child(
                     h_flex()
@@ -701,9 +758,8 @@ impl ConduitApp {
         if let Some(branch) = current_branch {
             button = button.child(
                 div()
-                    .max_w(px(120.))
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(ui_text_size(12.))
                     .child(branch),
             );
@@ -831,7 +887,14 @@ impl ConduitApp {
                 ),
             );
         }
-        let rail = rail.child(div().flex_1());
+        let rail = rail
+            .when_some(self.cards_flight_overlay(), |rail, flight| {
+                rail.child(flight)
+            })
+            .when_some(self.cards_confetti_overlay(), |rail, burst| {
+                rail.child(burst)
+            })
+            .child(div().flex_1());
         let rail = rail.child(
             navigation_button_row().child(
                 self.usage_button(cx, None)
@@ -841,6 +904,8 @@ impl ConduitApp {
                     .debug_selector(|| "navigation-usage".into()),
             ),
         );
+        let compact = self.compact_workspace_rail(window);
+        let rail_only = compact || self.plugins.collapsed();
         let rail = rail.child(
             Button::new("nav-collapse")
                 .debug_selector(|| "nav-collapse".into())
@@ -850,7 +915,7 @@ impl ConduitApp {
                 .w(px(RAIL_BUTTON_SIZE))
                 .h(px(RAIL_BUTTON_SIZE))
                 .flex_shrink_0()
-                .icon(if self.plugins.collapsed() {
+                .icon(if rail_only {
                     IconName::ChevronRight
                 } else {
                     IconName::ChevronLeft
@@ -859,14 +924,19 @@ impl ConduitApp {
                     "plugin_ui.expand_collapse_sidebar",
                 ))
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.plugins.set_collapsed(!this.plugins.collapsed());
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.compact_workspace_rail(window) {
+                        this.close_right_view(window, cx);
+                        this.plugins.set_collapsed(false);
+                    } else {
+                        this.plugins.set_collapsed(!this.plugins.collapsed());
+                    }
                     this.activate_git_navigation(cx);
                     cx.notify();
                 })),
         );
 
-        if self.plugins.collapsed() {
+        if rail_only {
             return rail.into_any_element();
         }
         let renderer = self

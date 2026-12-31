@@ -36,6 +36,7 @@ fn fixture<'a>(
             focus: cx.focus_handle(),
             document: true,
             details,
+            job_log: Default::default(),
             scrolls: Default::default(),
             snapshot: Some(pr),
             requested: None,

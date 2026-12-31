@@ -22,6 +22,21 @@ pub(in crate::app) struct SettingsResult {
 // targets open the section, including controls hidden behind disclosures.
 const ENTRIES: &[(usize, usize, &str, &str, &str)] = &[
     (
+        SettingsRoute::General.index(),
+        0,
+        "输入框跟随工作区颜色",
+        "输入框边框使用工作区颜色并向外渐隐，空闲时变浅，运行时呼吸。",
+        "输入框 边框 工作区 工作空间 颜色 呼吸 渐变 composer workspace color border glow breathe composer_workspace_color",
+    ),
+    #[cfg(feature = "remote")]
+    (
+        SettingsRoute::Network.index(),
+        1,
+        "远程连接",
+        "连接其他主机或允许设备访问本机",
+        "远程主机 Web 远控 手机 局域网 二维码 配对 remote hosts web control pairing LAN Tailscale",
+    ),
+    (
         10,
         1,
         "默认会话权限",

@@ -1,7 +1,8 @@
 mod live;
 mod overlay;
+mod sleep;
 mod surface;
-use surface::Surface;
+use surface::{Board, Surface};
 
 use super::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -18,6 +19,8 @@ use windows::{
 #[derive(Default)]
 struct State {
     closed: bool,
+    parent: Option<HWND>,
+    sleep: sleep::Sleep,
     controller: Option<ICoreWebView2Controller>,
     environment: Option<ICoreWebView2Environment>,
     bounds: RECT,
@@ -26,7 +29,8 @@ struct State {
     error: Option<String>,
     annotation: Option<String>,
     selecting: bool,
-    board_count: usize,
+    boards: Vec<Board>,
+    rebuild: bool,
     canvas_ready: bool,
     discovered: Vec<std::path::PathBuf>,
     board_request: Option<usize>,
@@ -85,6 +89,7 @@ impl Preview {
         dark: bool,
         window: &Window,
     ) -> std::result::Result<Self, String> {
+        project.ensure_supported()?;
         let surface = Surface::new(project, mobile, dark)?;
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
             .map_err(|e| e.to_string())?
@@ -94,10 +99,13 @@ impl Preview {
         };
         let parent = HWND(handle.hwnd.get() as *mut _);
         let preview = Self(Rc::new(RefCell::new(State::default())));
-        if let Surface::Canvas { boards, .. } = &surface {
+        {
             let mut state = preview.0.borrow_mut();
-            state.board_count = boards.len();
-            state.live = live::Live::open(boards);
+            state.parent = Some(parent);
+            state.boards = surface.boards.clone();
+            if !surface.snapshot {
+                state.live = live::Live::open(&surface.boards);
+            }
         }
         let weak = Rc::downgrade(&preview.0);
         let error_state = weak.clone();
@@ -185,16 +193,31 @@ impl Preview {
     pub fn close(&self) {
         self.0.borrow_mut().close();
     }
-    pub fn visible(&self, visible: bool) {
-        let mut state = self.0.borrow_mut();
-        let visible = visible && !state.closed && !state.overlay.painted;
-        if state.visible != visible {
-            state.visible = visible;
-            if let Some(controller) = &state.controller {
-                unsafe {
-                    let _ = controller.SetIsVisible(visible);
-                }
+    pub fn processes(&self) -> Option<Vec<(u32, crate::performance::WebProcess)>> {
+        use crate::performance::WebProcess;
+        let environment = self.0.borrow().environment.clone()?;
+        let environment = environment.cast::<ICoreWebView2Environment8>().ok()?;
+        // Read the active environment only. COM objects stay on their UI thread.
+        unsafe {
+            let list = environment.GetProcessInfos().ok()?;
+            let mut count = 0;
+            list.Count(&mut count).ok()?;
+            let mut processes = Vec::new();
+            for index in 0..count {
+                let info = list.GetValueAtIndex(index).ok()?;
+                let mut pid = 0;
+                let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+                info.ProcessId(&mut pid).ok()?;
+                info.Kind(&mut kind).ok()?;
+                let group = match kind {
+                    COREWEBVIEW2_PROCESS_KIND_BROWSER => WebProcess::Browser,
+                    COREWEBVIEW2_PROCESS_KIND_RENDERER => WebProcess::Renderer,
+                    COREWEBVIEW2_PROCESS_KIND_GPU => WebProcess::Gpu,
+                    _ => WebProcess::Other,
+                };
+                processes.push((u32::try_from(pid).ok()?, group));
             }
+            (!processes.is_empty()).then_some(processes)
         }
     }
     pub fn layout(&self, bounds: Bounds<Pixels>, scale: f32, visible: bool) {
@@ -228,19 +251,62 @@ impl Preview {
     }
     pub fn select_element(&self) {
         self.0.borrow_mut().selecting = true;
-        if self.0.borrow().board_count > 0 {
-            self.script("window.conduitBoards?.annotate()");
-        } else {
-            self.script(SELECT_ELEMENT);
-        }
+        self.script("window.conduitBoards?.annotate()");
     }
     pub fn cancel_selection(&self) {
-        let mut state = self.0.borrow_mut();
-        if state.selecting {
-            state.selecting = false;
-            if state.board_count > 0 {
-                self.script("window.conduitBoards?.cancelAnnotate()");
+        if std::mem::take(&mut self.0.borrow_mut().selecting) {
+            self.script("window.conduitBoards?.cancelAnnotate()");
+        }
+    }
+
+    // Wait for the shell before sending a delta. A rejected or stale delta needs a fresh preview.
+    pub fn sync_boards(&self, project: &crate::design::DesignProject) -> bool {
+        let state = self.0.borrow();
+        if state.rebuild {
+            return false;
+        }
+        if !state.canvas_ready
+            || state.closed
+            || state.sleep.paused()
+            || project.artboard_count() == state.boards.len()
+        {
+            return true;
+        }
+        let start = state.boards.len();
+        let Some(next) = Board::append(&state.boards, project.artboards()) else {
+            return false;
+        };
+        let Some(controller) = state.controller.clone() else {
+            return false;
+        };
+        drop(state);
+        let args = serde_json::json!([start, Board::specs(&next)]);
+        let script = HSTRING::from(format!("window.conduitBoards?.append(...{args})"));
+        let owner = Rc::downgrade(&self.0);
+        let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+            if (result.is_err() || value != "true")
+                && let Some(state) = owner.upgrade()
+            {
+                state.borrow_mut().rebuild = true;
             }
+            Ok(())
+        }));
+        unsafe {
+            let Ok(view) = controller.CoreWebView2() else {
+                return false;
+            };
+            let Ok(mapped) = view.cast::<ICoreWebView2_3>() else {
+                return false;
+            };
+            if Board::map(&next[start..], &mapped).is_err() {
+                return false;
+            }
+            {
+                let mut state = self.0.borrow_mut();
+                live::Live::extend(&mut state.live, &next, start);
+                state.boards = next;
+            }
+            view.ExecuteScript(&script, &callback).is_ok()
         }
     }
     pub fn discovered(&self) -> Vec<std::path::PathBuf> {
@@ -258,6 +324,7 @@ impl Preview {
         self.script(&format!("window.conduitBoards?.viewport({mobile})"));
     }
     fn script(&self, script: &str) {
+        self.wake_for_script();
         let controller = self.0.borrow().controller.clone();
         if let Some(controller) = controller {
             unsafe {
@@ -288,9 +355,9 @@ unsafe fn configure(
             settings3.SetAreBrowserAcceleratorKeysEnabled(false)?;
         }
         let mapped: ICoreWebView2_3 = view.cast()?;
-        surface.map(&mapped)?;
+        Board::map(&surface.boards, &mapped)?;
         let mut token = 0;
-        surface.restrict_navigation(&view, &mut token)?;
+        Surface::restrict_navigation(&state, &view, &mut token)?;
         view.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
                 if let Some(args) = args {
@@ -357,33 +424,31 @@ unsafe fn configure(
             &mut token,
         )?;
         let state_for_navigation = state.clone();
-        let canvas = matches!(surface, Surface::Canvas { .. });
         view.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 if let (Some(state), Some(args)) = (state.upgrade(), args) {
                     let mut source = PWSTR::null();
                     args.Source(&mut source)?;
                     let source = CoTaskMemPWSTR::from(source).to_string();
-                    if !surface::trusted_sender(canvas, &source) {
+                    if source != "about:blank" {
                         return Ok(());
                     }
                     let mut message = PWSTR::null();
                     if args.TryGetWebMessageAsString(&mut message).is_ok() {
                         let message = CoTaskMemPWSTR::from(message).to_string();
-                        if canvas && message == "conduit-canvas-ready" {
+                        if message == "conduit-canvas-ready" {
                             let mut state = state.borrow_mut();
                             if !state.closed {
                                 state.canvas_ready = true;
                                 state.changed = true;
                             }
                         }
-                        if canvas
-                            && let Some(index) = message
-                                .strip_prefix("conduit-board:")
-                                .and_then(|s| s.parse::<usize>().ok())
+                        if let Some(index) = message
+                            .strip_prefix("conduit-board:")
+                            .and_then(|s| s.parse::<usize>().ok())
                         {
                             let mut state = state.borrow_mut();
-                            if !state.closed && index < state.board_count {
+                            if !state.closed && index < state.boards.len() {
                                 state.selecting = false;
                                 state.annotation = None;
                                 state.board_request = Some(index);
@@ -411,18 +476,3 @@ unsafe fn configure(
         Ok(())
     }
 }
-
-const SELECT_ELEMENT: &str = r#"(() => {
- if (window.__conduitSelecting) return;
- window.__conduitSelecting = true;
- const previous = document.documentElement.style.cursor;
- document.documentElement.style.cursor = 'crosshair';
- const stop = () => { window.__conduitSelecting = false; document.documentElement.style.cursor = previous;
-   document.removeEventListener('click', pick, true); document.removeEventListener('keydown', cancel, true); };
- const cancel = e => { if (e.key === 'Escape') stop(); };
- const pick = e => { e.preventDefault(); e.stopImmediatePropagation();
-   const el = e.target; const name = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '');
-   const text = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 300);
-   stop(); window.chrome.webview.postMessage('conduit-select:' + name + ': ' + text); };
- document.addEventListener('click', pick, true); document.addEventListener('keydown', cancel, true);
-})()"#;

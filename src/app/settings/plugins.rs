@@ -22,9 +22,10 @@ fn pet_setting_row(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.))
-        .px_3()
-        .py_1()
+        .gap_4()
+        .min_h(ui_text_size(56.))
+        .px_4()
+        .py_3()
         .child(
             div()
                 .flex_1()
@@ -64,8 +65,7 @@ impl ConduitApp {
         let refresh_view = view.clone();
         let default_view = view.clone();
         let default_active = self.store.ui.plugins.file_icon_theme.is_none();
-        let mut content = settings_scroll_area("settings-plugins-list")
-            .gap_2()
+        let mut content = management_body("settings-plugins-list")
             .child(
                 h_flex()
                     .flex_wrap()
@@ -360,15 +360,17 @@ impl ConduitApp {
                     }),
             );
         }
-        content = content.child(resources);
         if state.entries.is_empty() && !state.busy {
-            content = content.child(
-                v_flex()
-                    .py_4()
-                    .gap_2()
-                    .child(div().text_size(ui_text_size(14.)).child(text("empty"))),
+            resources = resources.child(
+                resource_row().child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .text_color(rgb(palette().muted))
+                        .child(text("empty")),
+                ),
             );
         }
+        content = content.child(resources);
         if !state.errors.is_empty() {
             content = content.child(
                 v_flex()
@@ -381,30 +383,63 @@ impl ConduitApp {
                     .children(state.errors.iter().map(|error| caption(error.clone()))),
             );
         }
-        content
-            .child(self.settings_run_configs(view.clone()))
-            .child(self.settings_encourager_content(view))
-            .into_any_element()
+        // Built-in features that used to be navigation sub-items.
+        let pet_view = view.clone();
+        content = content.child(settings_block(
+            Some(text("features").into()),
+            None,
+            settings_list([
+                self.settings_run_configs_row(view),
+                settings_list_row()
+                    .id("plugins-open-encourager")
+                    .debug_selector(|| "plugins-open-encourager".into())
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(palette().surface_hover)))
+                    .child(settings_row_text(
+                        conduit::i18n::text_static("encourager.title"),
+                        None,
+                    ))
+                    .child(
+                        Icon::new(FullIconName::ChevronRight)
+                            .small()
+                            .text_color(rgb(palette().muted)),
+                    )
+                    .on_click(move |_, _, cx| {
+                        pet_view.update(cx, |app, cx| {
+                            app.settings_ui.group = Some(1);
+                            cx.notify();
+                        })
+                    })
+                    .into_any_element(),
+            ]),
+        ));
+        content.into_any_element()
     }
 
     fn settings_run_configs(&self, view: Entity<Self>) -> AnyElement {
+        settings_list([self.settings_run_configs_row(view)])
+            .id("run-configs-settings-card")
+            .debug_selector(|| "run-configs-settings-card".into())
+            .into_any_element()
+    }
+
+    fn settings_run_configs_row(&self, view: Entity<Self>) -> AnyElement {
         let title = conduit::i18n::text_static("run_configs.title");
-        h_flex()
-            .gap_2()
-            .py_2()
-            .items_center()
-            .child(Icon::new(FullIconName::Play).small())
-            .child(div().flex_1().font_medium().child(title))
-            .child(
+        settings_row(
+            title,
+            None,
+            Some(
                 Switch::new("run-configs-plugin-toggle")
+                    .small()
                     .checked(self.store.ui.run_configs_enabled)
                     .accessibility_label(title)
                     .disabled(!self.writable || self.closing)
                     .on_click(move |value, window, cx| {
                         view.update(cx, |app, cx| app.toggle_run_configs(*value, window, cx));
-                    }),
-            )
-            .into_any_element()
+                    })
+                    .into_any_element(),
+            ),
+        )
     }
 
     fn settings_encourager_content(&self, view: Entity<Self>) -> AnyElement {
@@ -454,20 +489,20 @@ impl ConduitApp {
             .unwrap_or_else(|| conduit::i18n::text("encourager.no_model"));
         let model_view = view.clone();
         let current_model = settings.model.clone();
-        let model_picker = settings_dropdown("encourager-model")
+        let model_picker = settings_choice("encourager-model")
             .debug_selector(|| "encourager-model".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.model"))
             .label(model_label)
             .disabled(disabled || model_choices.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for model in &model_choices {
                     let model = model.clone();
                     let view = model_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(model.clone())
+                        ChoiceItem::new(model.clone())
                             .checked(current_model.as_ref() == Some(&model))
-                            .on_click(move |_, _, cx| {
+                            .on_select(move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;
@@ -485,18 +520,18 @@ impl ConduitApp {
 
         let persona_label = conduit::i18n::text_static(settings.persona.label());
         let persona_view = view.clone();
-        let persona_picker = settings_dropdown("encourager-persona-setting")
+        let persona_picker = settings_choice("encourager-persona-setting")
             .debug_selector(|| "encourager-persona-setting".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.persona"))
             .label(persona_label)
             .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for persona in EncouragerPersona::ALL {
                     let view = persona_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(conduit::i18n::text_static(persona.label())).on_click(
-                            move |_, _, cx| {
+                        ChoiceItem::new(conduit::i18n::text_static(persona.label())).on_select(
+                            move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;
@@ -515,18 +550,18 @@ impl ConduitApp {
 
         let verbosity_label = conduit::i18n::text_static(settings.verbosity.label());
         let verbosity_view = view.clone();
-        let verbosity_picker = settings_dropdown("encourager-verbosity")
+        let verbosity_picker = settings_choice("encourager-verbosity")
             .debug_selector(|| "encourager-verbosity".into())
             .w_full()
             .accessibility_label(conduit::i18n::text_static("encourager.setting.verbosity"))
             .label(verbosity_label)
             .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
+            .choices(move |mut menu, _, _| {
                 for verbosity in EncouragerVerbosity::ALL {
                     let view = verbosity_view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(conduit::i18n::text_static(verbosity.label())).on_click(
-                            move |_, _, cx| {
+                        ChoiceItem::new(conduit::i18n::text_static(verbosity.label())).on_select(
+                            move |_, cx| {
                                 view.update(cx, |app, cx| {
                                     if !app.writable || app.closing {
                                         return;
@@ -565,9 +600,14 @@ impl ConduitApp {
             .id("programmer-encourager-settings")
             .debug_selector(|| "programmer-encourager-settings".into())
             .w_full()
+            .refine_style(&settings_group_style())
             .gap_2()
             .child(
                 h_flex()
+                    .w_full()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(settings_group_border())
                     .gap_2()
                     .child(Icon::new(FullIconName::Cat).small())
                     .child(
@@ -580,7 +620,6 @@ impl ConduitApp {
             .child(
                 v_flex()
                     .w_full()
-                    .refine_style(&settings_group_style())
                     .px_0()
                     .py_2()
                     .gap_1()

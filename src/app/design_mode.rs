@@ -11,11 +11,15 @@ mod conversations;
 mod external;
 mod external_entry;
 mod feedback;
+mod media;
 mod preview;
 mod startup;
 mod storage;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
+mod type_picker;
+#[cfg(all(test, feature = "ui-tests"))]
+mod type_tests;
 mod views;
 mod working_copy;
 
@@ -30,6 +34,7 @@ pub(crate) enum WorkMode {
 #[derive(Default)]
 pub(super) struct DesignUi {
     pub mode: WorkMode,
+    pub(in crate::app) lifecycle_focus: Option<FocusHandle>,
     home_reason: Option<&'static str>,
     preview: Option<preview::Preview>,
     // An explicit close or a failed open stays closed until the view changes or
@@ -47,6 +52,8 @@ pub(super) struct DesignUi {
     storage_attempt: Option<(u64, u64)>,
     discovery_pending: bool,
     discovery_at: Option<std::time::Instant>,
+    brief_panel_visible: bool,
+    media: media::Controller,
 }
 
 struct PendingSave {
@@ -56,10 +63,10 @@ struct PendingSave {
     created: Option<CreatedSession>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct NavigationTarget {
-    pub(super) workspace: PathBuf,
-    pub(super) session: Option<u64>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NavigationTarget {
+    pub(crate) workspace: PathBuf,
+    pub(crate) session: Option<u64>,
 }
 
 struct CreatedSession {
@@ -71,6 +78,20 @@ struct CreatedSession {
 }
 
 impl DesignUi {
+    pub(super) fn needs_fast_poll(&self) -> bool {
+        self.busy
+            || self.pending_save.is_some()
+            || self.preview.as_ref().is_some_and(|p| p.needs_fast_poll())
+    }
+
+    pub(super) fn web_memory(&self) -> Option<crate::performance::WebMemory> {
+        #[cfg(target_os = "windows")]
+        if let Some(preview) = &self.preview {
+            return crate::performance::WebMemory::sample(preview.processes()?);
+        }
+        None
+    }
+
     pub fn close_preview(&mut self) {
         self.discovery_at = None;
         self.preview_auto_open_blocked = false;
@@ -106,6 +127,22 @@ impl ConduitApp {
             workspace: self.selected_workspace_path()?,
             session: self.selected_session,
         })
+    }
+
+    pub(super) fn remember_coding_target(&mut self) {
+        if self.design_ui.mode != WorkMode::Coding {
+            return;
+        }
+        let Some(target) = self.design_navigation_target() else {
+            return;
+        };
+        if self.store.ui.last_coding_target.as_ref() != Some(&target)
+            || self.store.ui.last_work_mode != WorkMode::Coding
+        {
+            self.store.ui.last_coding_target = Some(target);
+            self.store.ui.last_work_mode = WorkMode::Coding;
+            self.dirty = true;
+        }
     }
 
     fn restore_design_navigation(
@@ -145,6 +182,9 @@ impl ConduitApp {
         // The ordinary exit recovery owns edited drafts. A crash immediately
         // after handoff can recover the initial draft from the durable binding.
         for project in &self.store.design.projects {
+            if project.ensure_supported().is_err() {
+                continue;
+            }
             for binding in project
                 .implementation
                 .iter()
@@ -366,6 +406,7 @@ impl ConduitApp {
     }
 
     pub(super) fn poll_design(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_media_tools(window, cx);
         if let Some(result) = self
             .design_ui
             .pending_save
@@ -415,13 +456,12 @@ impl ConduitApp {
                     .design_project()
                     .filter(|p| p.viewed_revision.is_none())
                     .map(|p| p.id)
-                && let Some(project) = self.store.design.project_mut(id)
             {
+                let previous = self.store.design.clone();
+                let project = self.store.design.project_mut(id).unwrap();
                 match project.append_artboards(&files) {
                     Ok(true) => {
-                        self.persist();
-                        // TODO: Incremental board updates instead of full preview rebuild.
-                        self.open_design_preview(window, cx);
+                        self.save_design(previous, None, None, window, cx);
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -429,6 +469,17 @@ impl ConduitApp {
                         cx.notify();
                     }
                 }
+            }
+            // Import and directory discovery use confirmed saves. Do not show a new
+            // board before the save succeeds, since failure restores the old list.
+            if !self.closing
+                && !self.design_ui.busy
+                && !self.design_save_pending()
+                && let Some(project) = self.design_project()
+                && project.viewed_revision.is_none()
+                && !preview.sync_boards(project)
+            {
+                self.open_design_preview(window, cx);
             }
         }
     }

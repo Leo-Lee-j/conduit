@@ -58,6 +58,7 @@ fn lock_contention_preserves_index_and_reports_recovery_in_linked_worktrees() {
         let result = operate(
             &workspace,
             Operation::Commit {
+                stage: Vec::new(),
                 files: Some(vec!["tracked.txt".into()]),
                 message: "must not commit".into(),
                 target: snapshot.target,
@@ -90,6 +91,7 @@ fn lock_contention_preserves_index_and_reports_recovery_in_linked_worktrees() {
         let result = operate(
             &workspace,
             Operation::Commit {
+                stage: Vec::new(),
                 files: Some(vec!["tracked.txt".into()]),
                 message: "retry after owner finished".into(),
                 target: commit_target(&repo.git, &workspace, &cancel).unwrap(),
@@ -217,6 +219,7 @@ fn stopping_selected_commit_waits_for_worker_and_releases_owned_lock() {
     let operation = OperationProbe::start(
         repo.path.clone(),
         Operation::Commit {
+            stage: Vec::new(),
             files: Some(vec!["tracked.txt".into()]),
             message: "cancel slow hook".into(),
             target: commit_target(&repo.git, &repo.path, &cancel).unwrap(),

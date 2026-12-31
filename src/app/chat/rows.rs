@@ -142,7 +142,6 @@ impl Rows {
                 empty: !visible,
                 activity: visible && visibility.tools && is_groupable_activity(item),
                 edit: visible
-                    && visibility.tools
                     && item.kind == ItemKind::Tool
                     && is_tool_edit(item)
                     && item.approval.as_ref().is_none_or(|approval| {
@@ -152,7 +151,7 @@ impl Rows {
                 failed: matches!(item.kind, ItemKind::Tool | ItemKind::Reasoning)
                     && tool_failed(item),
                 user: item.kind == ItemKind::User,
-                reply: item.kind == ItemKind::Assistant && !item.text.trim().is_empty(),
+                reply: visible && item.kind == ItemKind::Assistant,
             };
             // A replaced item may keep its shape but have a different stable key.
             rebuild |= self
@@ -557,6 +556,7 @@ mod tests {
             {"key":"legacy", "kind":"Reasoning", "text":"Legacy thinking"},
             {"key":"body", "kind":"Reasoning", "text":"Thinking body", "reasoning_summary":false},
             {"key":"empty", "kind":"Reasoning", "text":" ", "reasoning_summary":false},
+            {"key":"empty-reply", "kind":"Assistant", "text":"\u{200b}"},
             {"key":"reply", "kind":"Assistant", "text":"Answer"}
         ])).unwrap();
         let mut rows = super::Rows::default();
@@ -564,7 +564,7 @@ mod tests {
             session.provider = provider;
             rows.refresh(Some(&session), &Default::default(), Default::default());
             let visible: Vec<_> = rows.rows.iter().map(|row| row.message).collect();
-            assert_eq!(visible, vec![0, 1, 2, 4]);
+            assert_eq!(visible, vec![0, 1, 2, 5]);
         }
         session.provider = Provider::Codex;
         rows.refresh(Some(&session), &Default::default(), Default::default());
@@ -579,7 +579,7 @@ mod tests {
         rows.refresh(Some(&session), &Default::default(), Default::default());
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
-            vec![1, 2, 4]
+            vec![1, 2, 5]
         );
     }
 
@@ -602,15 +602,18 @@ mod tests {
                     "id":"q", "header":"Choice", "question":"Which?", "options":[],
                     "multiple":false, "secret":false, "selected":[], "answers":["A"]
                 }]
-            }}
+            }},
+            {"key":"failed-edit", "kind":"Tool", "text":"Edit", "status":"failed"},
+            {"key":"exit-error", "kind":"Tool", "text":"Bash", "detail":"{\"exitCode\":1}"},
+            {"key":"denied", "kind":"Tool", "text":"Write", "approval":{"request":"denied", "status":"已拒绝"}}
         ])).unwrap();
         let original = serde_json::to_value(&session.messages).unwrap();
         let cases: &[(bool, bool, &[usize])] = &[
-            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9]),
-            (false, true, &[0, 2, 5, 6, 7, 8, 9]),
-            (true, false, &[0, 1, 3, 6, 7, 8, 9]),
-            (false, false, &[0, 6, 7, 8, 9]),
-            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9]),
+            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]),
+            (false, true, &[0, 2, 3, 5, 6, 7, 9]),
+            (true, false, &[0, 1, 3, 6, 7, 8, 9, 10, 11, 12]),
+            (false, false, &[0, 3, 6, 7, 9]),
+            (true, true, &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]),
         ];
         let mut rows = super::Rows::default();
         for provider in Provider::ALL {
@@ -628,7 +631,11 @@ mod tests {
                 );
                 assert_eq!(serde_json::to_value(&session.messages).unwrap(), original);
                 if !tools {
-                    for index in [7, 8, 9] {
+                    assert!(
+                        rows.group(3).is_some_and(|group| group.edits),
+                        "edit cards stay visible when tool-call records are hidden"
+                    );
+                    for index in [7, 9] {
                         assert!(
                             rows.group(index).is_none(),
                             "required records stay separate"
@@ -643,18 +650,20 @@ mod tests {
         };
         rows.refresh(Some(&session), &Default::default(), hidden);
         session.messages[2].text.push_str(" streamed update");
-        session.messages.push(edit(10, "Write"));
+        session.messages.push(edit(13, "Write"));
         rows.refresh(Some(&session), &Default::default(), hidden);
         assert_eq!(
             rows.rows.iter().map(|row| row.message).collect::<Vec<_>>(),
-            [0, 6, 7, 8, 9],
-            "new and updated hidden records must not create rows",
+            [0, 3, 6, 7, 9, 13],
+            "tool and reasoning records stay hidden while edit cards remain visible",
         );
         let saved = serde_json::to_string(&session.messages).unwrap();
         session.messages = serde_json::from_str(&saved).unwrap();
         rows.refresh(Some(&session), &Default::default(), Default::default());
         assert!(rows.rows.iter().any(|row| row.message == 2));
-        assert!(rows.rows.iter().any(|row| row.message == 10));
+        for index in [8, 10, 11, 12, 13] {
+            assert!(rows.rows.iter().any(|row| row.message == index));
+        }
         assert_eq!(serde_json::to_string(&session.messages).unwrap(), saved);
     }
 

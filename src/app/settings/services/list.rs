@@ -1,287 +1,196 @@
 use super::*;
 
 pub(super) fn service_badge(label: &'static str) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py_0p5()
-        .rounded_md()
-        .text_size(ui_text_size(12.))
-        .font_medium()
-        .text_color(rgb(palette().activity_running))
-        .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x16))
-        .child(label)
-}
-
-pub(super) fn service_avatar(name: &str, selected: bool) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .size(ui_text_size(24.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .font_semibold()
-        .text_size(ui_text_size(14.))
-        .bg(rgb(palette().surface_strong))
-        .when(selected, |avatar| {
-            avatar
-                .text_color(rgb(palette().activity_running))
-                .bg(gpui_kit::rgba((palette().activity_running << 8) | 0x18))
-        })
-        .child(name.chars().next().unwrap_or('?').to_string())
+    management_badge(label, true)
 }
 
 impl ConduitApp {
-    pub(super) fn selected_service_channel(&self, engine: Provider) -> ModelChannel {
-        let valid = |channel: &ModelChannel| match channel {
-            ModelChannel::Cli => true,
-            ModelChannel::Ccs(_) => false,
+    pub(in crate::app::settings) fn selected_service_channel(
+        &self,
+        engine: Provider,
+    ) -> Option<&ModelChannel> {
+        let (selected_engine, channel) = self.connection_settings.service_selection.as_ref()?;
+        if !engine.descriptor().capabilities.model_services
+            || !self.connection_settings.service_detail_open
+            || *selected_engine != engine
+        {
+            return None;
+        }
+        match channel {
+            ModelChannel::Cli => Some(channel),
             ModelChannel::Provider(id) => self
                 .store
                 .providers
                 .iter()
-                .any(|p| p.engine == engine && p.id == *id),
-        };
-        if let Some((selected_engine, channel)) = &self.connection_settings.service_selection
-            && *selected_engine == engine
-            && valid(channel)
-        {
-            return channel.clone();
+                .any(|p| p.engine == engine && p.id == *id)
+                .then_some(channel),
+            ModelChannel::Ccs(_) => None,
         }
-        let defaults = self.default_selection(engine);
-        if matches!(defaults.channel, ModelChannel::Provider(_)) && valid(&defaults.channel) {
-            return defaults.channel;
-        }
-        self.store
-            .providers
-            .iter()
-            .find(|p| p.engine == engine)
-            .map(|p| ModelChannel::Provider(p.id.clone()))
-            .unwrap_or(ModelChannel::Cli)
     }
 
     pub(super) fn service_list(
         &self,
         engine: Provider,
-        selected: &ModelChannel,
+        width: f32,
         view: Entity<Self>,
     ) -> AnyElement {
-        let defaults = self.default_selection(engine);
-        let providers: Vec<_> = self
+        let defaults = self.displayed_service_defaults(engine);
+        let compact = width < 680. * (self.store.ui.ui_font_size / DEFAULT_UI_FONT_SIZE);
+        let mut rows = vec![];
+        let row = |id: SharedString,
+                   selector: String,
+                   title: String,
+                   endpoint: Option<String>,
+                   source: &'static str,
+                   model_count: usize,
+                   channel: ModelChannel| {
+            let open = view.clone();
+            let current = defaults.channel == channel;
+            let sessions = self.service_session_count(engine, &channel);
+            let counts = conduit::i18n::format(
+                "settings.services.list_counts",
+                &[
+                    ("models", model_count.to_string()),
+                    ("sessions", sessions.to_string()),
+                ],
+            );
+            let details = [
+                title.as_str(),
+                source,
+                counts.as_str(),
+                if current {
+                    service_text("settings.services.current_default")
+                } else {
+                    ""
+                },
+            ]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let title = div()
+                .min_w_0()
+                .truncate()
+                .text_size(ui_text_size(14.))
+                .font_semibold()
+                .child(title);
+            let endpoint = endpoint.map(|endpoint| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(palette().muted))
+                    .child(endpoint)
+            });
+            let metadata = h_flex()
+                .debug_selector({
+                    let selector = selector.clone();
+                    move || format!("{selector}-metadata")
+                })
+                .min_w_0()
+                .flex_wrap()
+                .gap_2()
+                .text_color(rgb(palette().muted))
+                .child(div().child(source))
+                .child(div().child(counts))
+                .when(current, |row| {
+                    row.child(service_badge(service_text(
+                        "settings.services.current_default",
+                    )))
+                });
+            let (inline, trailing) = if compact {
+                (Some(metadata), None)
+            } else {
+                (None, Some(metadata))
+            };
+            let content = h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .text_size(ui_text_size(12.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(title)
+                        .children(endpoint)
+                        .children(inline),
+                )
+                .children(trailing);
+            // Keep the same button across layouts so focus survives a resize.
+            Button::new(id)
+                .debug_selector(move || selector.clone())
+                .accessibility_label(details)
+                .ghost()
+                .small()
+                .w_full()
+                .h_auto()
+                .min_h(ui_text_size(56.))
+                .px_4()
+                .py_3()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .child(
+                    content.child(
+                        Icon::new(FullIconName::ChevronRight)
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(rgb(palette().muted)),
+                    ),
+                )
+                .on_click(move |_, window, cx| {
+                    open.update(cx, |app, cx| {
+                        app.open_service_details(
+                            engine,
+                            channel.clone(),
+                            DetailTab::Overview,
+                            window,
+                            cx,
+                        );
+                        app.settings_ui.focus.focus(window, cx);
+                    })
+                })
+                .into_any_element()
+        };
+        for (index, provider) in self
             .store
             .providers
             .iter()
             .filter(|p| p.engine == engine)
             .enumerate()
-            .collect();
-        let mut list = v_flex()
+        {
+            rows.push(row(
+                SharedString::from(format!("service-row-{}", provider.id)),
+                format!("service-row-{index}"),
+                provider.name.clone(),
+                Some(provider.base_url.clone()).filter(|url| !url.is_empty()),
+                if provider.source.is_local() {
+                    service_text("settings.services.local")
+                } else {
+                    "cc-switch"
+                },
+                provider.catalog().len(),
+                ModelChannel::Provider(provider.id.clone()),
+            ));
+        }
+        if rows.is_empty() {
+            rows.push(settings_list_note(service_text(
+                "settings.services.empty_custom",
+            )));
+        }
+        rows.push(row(
+            "service-native-row".into(),
+            "service-native-row".into(),
+            service_text("settings.defaults.native_cli_configuration").into(),
+            None,
+            service_text("settings.services.native_source"),
+            self.managed_native_models(engine, true).len(),
+            ModelChannel::Cli,
+        ));
+        settings_list(rows)
             .id("service-list")
             .test_support()
             .debug_selector(|| "service-list".into())
-            .w_full()
-            .min_w_0()
-            .refine_style(&settings_group_style().p_0().border_0())
-            .gap_0();
-        for imported in [true, false] {
-            let group: Vec<_> = providers
-                .iter()
-                .filter(|(_, p)| matches!(p.source, ProviderSource::Ccs { .. }) == imported)
-                .collect();
-            if group.is_empty() {
-                continue;
-            }
-            list =
-                list.child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .child(div().text_size(ui_text_size(12.)).font_medium().child(
-                            if imported {
-                                "cc-switch"
-                            } else {
-                                service_text("settings.services.local")
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().muted))
-                                .child(group.len().to_string()),
-                        ),
-                );
-            for (index, provider) in group {
-                let index = *index;
-                let channel = ModelChannel::Provider(provider.id.clone());
-                let active = selected == &channel;
-                let current = defaults.channel == channel;
-                let open = view.clone();
-                let sessions = self.service_session_count(engine, &channel);
-                let count = provider.catalog().len();
-                let endpoint = provider
-                    .base_url
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .trim_end_matches('/')
-                    .to_string();
-                list = list.child(
-                    Button::new(SharedString::from(format!("service-row-{}", provider.id)))
-                        .debug_selector(move || format!("service-row-{index}"))
-                        .accessibility_label(provider.name.clone())
-                        .tooltip(format!(
-                            "{} · {}",
-                            provider.base_url,
-                            conduit::i18n::format(
-                                "settings.services.sessions_count",
-                                &[("count", sessions.to_string())]
-                            )
-                        ))
-                        .ghost()
-                        .selected(active)
-                        .w_full()
-                        .min_w_0()
-                        .h_auto()
-                        .px_1()
-                        .py_2()
-                        .rounded_md()
-                        .border_b_1()
-                        .border_color(settings_group_border())
-                        .when(active, |row| {
-                            row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_2()
-                                .child(service_avatar(&provider.name, active))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(ui_text_size(14.))
-                                                        .font_semibold()
-                                                        .child(provider.name.clone()),
-                                                )
-                                                .when(current, |row| {
-                                                    row.child(service_badge(service_text(
-                                                        "settings.services.current_default",
-                                                    )))
-                                                }),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(ui_text_size(12.))
-                                                        .text_color(rgb(palette().muted))
-                                                        .child(endpoint),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_size(ui_text_size(12.))
-                                                        .text_color(rgb(palette().muted))
-                                                        .child(conduit::i18n::format(
-                                                            "settings.services.models_count",
-                                                            &[("count", count.to_string())],
-                                                        )),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .on_click(move |_, window, cx| {
-                            open.update(cx, |app, cx| {
-                                app.open_service_details(
-                                    engine,
-                                    channel.clone(),
-                                    DetailTab::Models,
-                                    window,
-                                    cx,
-                                );
-                            })
-                        }),
-                );
-            }
-        }
-        if providers.is_empty() {
-            list = list.child(
-                div()
-                    .p_3()
-                    .text_size(ui_text_size(12.))
-                    .text_color(rgb(palette().muted))
-                    .child(service_text(
-                        "settings.models.no_model_services_yet_add_endpoints_and",
-                    )),
-            );
-        }
-        let native = view;
-        list.child(
-            Button::new("service-native-row")
-                .accessibility_label(service_text("settings.defaults.native_cli_configuration"))
-                .debug_selector(|| "service-native-row".into())
-                .ghost()
-                .w_full()
-                .h_auto()
-                .min_w_0()
-                .min_h(ui_text_size(40.))
-                .px_2()
-                .py_2()
-                .rounded(px(4.))
-                .when(*selected == ModelChannel::Cli, |row| {
-                    row.bg(gpui_kit::rgba((palette().activity_running << 8) | 0x0c))
-                })
-                .selected(*selected == ModelChannel::Cli)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(ui_text_size(14.))
-                                .child(service_text("settings.defaults.native_cli_configuration")),
-                        )
-                        .when(defaults.channel == ModelChannel::Cli, |row| {
-                            row.child(service_badge(service_text(
-                                "settings.services.current_default",
-                            )))
-                        }),
-                )
-                .on_click(move |_, window, cx| {
-                    native.update(cx, |app, cx| {
-                        app.open_service_details(
-                            engine,
-                            ModelChannel::Cli,
-                            DetailTab::Models,
-                            window,
-                            cx,
-                        );
-                    })
-                }),
-        )
-        .into_any_element()
+            .into_any_element()
     }
 }

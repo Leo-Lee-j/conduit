@@ -320,61 +320,94 @@ fn apply(job_path: &Path, cache: &Path) -> Result<()> {
             )));
         }
     };
-    let backup = cache.join("backup");
-    let result = (|| {
-        snapshot(&install, &backup)?;
-        super::ensure_disk_space(&install, manifest.size.saturating_mul(3))?;
-        fs::copy(
-            job.data_dir.join("state.json"),
-            cache.join("state.before-update.json"),
-        )?;
-        fs::write(cache.join("installing"), &manifest.version)?;
+    let result = InstallTransaction {
+        job: &job,
+        cache,
+        install: &install,
+        manifest: &manifest,
+        previous: &previous,
+    }
+    .run(
         // NSIS requires the final /D= value to be unquoted, even with spaces.
-        let status = run_installer(&job.package, &install, cache)?;
-        ensure!(
-            status.success(),
-            conduit::i18n::format(
-                "update.install.installation_failed_with_exit_status",
-                &[("status", format!("{}", status))]
-            )
-        );
-        ensure!(
-            fs::read_to_string(install.join(INSTALL_MARKER))?.trim() == manifest.version,
-            conduit::i18n::text("update.install.installer_did_not_update_the_version")
-        );
-        fs::write(cache.join("completed"), &manifest.version)?;
-        write_json(
-            &job.data_dir.join("installed-release.json"),
-            &Release {
-                manifest: manifest.clone(),
-                raw: job.manifest.clone(),
-                signature: job.signature.clone(),
-            },
-        )?;
-        Ok(())
-    })();
+        || run_installer(&job.package, &install, cache),
+        restore_registry_version,
+    );
     if let Err(error) = result {
-        if backup.join("complete").exists() {
-            restore(&install, &backup).context(conduit::i18n::format(
-                "update.install.installation_failed_restoring_the_previous_version_failed",
-                &[
-                    ("error", format!("{:#}", error)),
-                    ("arg0", format!("{}", backup.display())),
-                ],
-            ))?;
-            restore_registry_version(&previous.to_string())?;
-        }
         drop(_running_lock);
         let _ = restart(&job);
-        return Err(error.context(conduit::i18n::text_static(
-            "update.install.update_failed_previous_version_preserved_or_restored",
-        )));
+        return Err(error);
     }
     drop(_running_lock);
     restart(&job).context(conduit::i18n::text_static(
         "update.install.installation_succeeded_but_automatic_restart_failed_open",
     ))?;
     Ok(())
+}
+
+struct InstallTransaction<'a> {
+    job: &'a Handoff,
+    cache: &'a Path,
+    install: &'a Path,
+    manifest: &'a super::manifest::Manifest,
+    previous: &'a semver::Version,
+}
+
+impl InstallTransaction<'_> {
+    fn run(
+        self,
+        install_package: impl FnOnce() -> Result<std::process::ExitStatus>,
+        restore_registry: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<()> {
+        let backup = self.cache.join("backup");
+        let result = (|| {
+            snapshot(self.install, &backup)?;
+            super::ensure_disk_space(self.install, self.manifest.size.saturating_mul(3))?;
+            fs::copy(
+                self.job.data_dir.join("state.json"),
+                self.cache.join("state.before-update.json"),
+            )?;
+            fs::write(self.cache.join("installing"), &self.manifest.version)?;
+            let status = install_package()?;
+            ensure!(
+                status.success(),
+                conduit::i18n::format(
+                    "update.install.installation_failed_with_exit_status",
+                    &[("status", format!("{}", status))]
+                )
+            );
+            ensure!(
+                fs::read_to_string(self.install.join(INSTALL_MARKER))?.trim()
+                    == self.manifest.version,
+                conduit::i18n::text("update.install.installer_did_not_update_the_version")
+            );
+            fs::write(self.cache.join("completed"), &self.manifest.version)?;
+            write_json(
+                &self.job.data_dir.join("installed-release.json"),
+                &Release {
+                    manifest: self.manifest.clone(),
+                    raw: self.job.manifest.clone(),
+                    signature: self.job.signature.clone(),
+                },
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if backup.join("complete").exists() {
+                restore(self.install, &backup).context(conduit::i18n::format(
+                    "update.install.installation_failed_restoring_the_previous_version_failed",
+                    &[
+                        ("error", format!("{:#}", error)),
+                        ("arg0", format!("{}", backup.display())),
+                    ],
+                ))?;
+                restore_registry(&self.previous.to_string())?;
+            }
+            return Err(error.context(conduit::i18n::text_static(
+                "update.install.update_failed_previous_version_preserved_or_restored",
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn managed_file(path: &Path) -> bool {
@@ -576,6 +609,100 @@ mod tests {
         assert!(!install.join("conduit-0.2.0.exe").exists());
         assert_eq!(fs::read(install.join("keep.txt")).unwrap(), b"data");
         assert!(!install.join("new.dll").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_install_transaction_restores_files_and_registered_version() {
+        use std::{cell::RefCell, os::windows::process::ExitStatusExt};
+
+        let _locale = crate::test_support::chinese();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "conduit-install-transaction-{}-{nonce}",
+            std::process::id()
+        ));
+        let install = root.join("安装目录 with spaces");
+        let data_dir = root.join("data");
+        let cache = data_dir.join("updates").join("handoff-test");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(data_dir.join("state.json"), b"state").unwrap();
+        fs::write(install.join(INSTALL_MARKER), "0.1.0").unwrap();
+        fs::write(install.join("conduit.exe"), b"old launcher").unwrap();
+        fs::write(install.join("conduit-0.1.0.exe"), b"old app").unwrap();
+        fs::write(install.join("keep.txt"), b"user data").unwrap();
+
+        let manifest = super::super::manifest::Manifest {
+            schema: 1,
+            version: "0.2.0".into(),
+            target: "x86_64-pc-windows-msvc".into(),
+            filename: "Conduit-0.2.0-windows-x64-setup.exe".into(),
+            url: format!(
+                "https://github.com/{}/releases/download/v0.2.0/Conduit-0.2.0-windows-x64-setup.exe",
+                super::super::REPOSITORY
+            ),
+            size: 1,
+            sha256: "0".repeat(64),
+            published_at: "2026-12-11".into(),
+            notes: String::new(),
+            min_updater_version: 1,
+        };
+        let job = Handoff {
+            language: crate::i18n::Locale::legacy(),
+            parent_pid: std::process::id(),
+            executable: install.join("conduit-0.1.0.exe"),
+            data_dir: data_dir.clone(),
+            package: root.join("package.exe"),
+            manifest: serde_json::to_vec(&manifest).unwrap(),
+            signature: String::new(),
+        };
+        let previous = semver::Version::parse("0.1.0").unwrap();
+        let restored_version = RefCell::new(None);
+        let result = InstallTransaction {
+            job: &job,
+            cache: &cache,
+            install: &install,
+            manifest: &manifest,
+            previous: &previous,
+        }
+        .run(
+            || {
+                fs::write(install.join(INSTALL_MARKER), "0.2.0")?;
+                fs::remove_file(install.join("conduit-0.1.0.exe"))?;
+                fs::write(install.join("conduit-0.2.0.exe"), b"partial app")?;
+                fs::write(install.join("new.dll"), b"partial dll")?;
+                Ok(std::process::ExitStatus::from_raw(1))
+            },
+            |version| {
+                *restored_version.borrow_mut() = Some(version.to_owned());
+                Ok(())
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(restored_version.borrow().as_deref(), Some("0.1.0"));
+        assert_eq!(fs::read(install.join(INSTALL_MARKER)).unwrap(), b"0.1.0");
+        assert_eq!(
+            fs::read(install.join("conduit.exe")).unwrap(),
+            b"old launcher"
+        );
+        assert_eq!(
+            fs::read(install.join("conduit-0.1.0.exe")).unwrap(),
+            b"old app"
+        );
+        assert_eq!(fs::read(install.join("keep.txt")).unwrap(), b"user data");
+        assert!(!install.join("conduit-0.2.0.exe").exists());
+        assert!(!install.join("new.dll").exists());
+        assert_eq!(
+            fs::read(cache.join("state.before-update.json")).unwrap(),
+            b"state"
+        );
+        assert!(!cache.join("completed").exists());
+        assert!(!data_dir.join("installed-release.json").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

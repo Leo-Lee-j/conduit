@@ -286,6 +286,19 @@ fn queue_message_ui_capacity_and_takeback_preserve_drafts(cx: &mut TestAppContex
                 "takeback cannot overwrite drafts"
             );
             assert!(this.queued_messages.contains_key(&1));
+            this.remove_queued_message(1, cx);
+            assert!(!this.queued_messages.contains_key(&1));
+            assert_eq!(
+                this.session_control.queue_removals[&1].message.references[0].path,
+                file.canonicalize().unwrap()
+            );
+            this.undo_queue_removal(2, cx);
+            assert!(!this.queued_messages.contains_key(&2));
+            this.undo_queue_removal(1, cx);
+            assert_eq!(this.queued_messages[&1].text, "第二条消息");
+            assert!(this.queued_messages[&1].paused.is_some());
+            assert_eq!(this.input.read(cx).value().as_ref(), "第三条草稿");
+            assert!(this.session_control.queue_removals.is_empty());
             this.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             this.take_back_queued_message(1, window, cx);

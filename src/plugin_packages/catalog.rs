@@ -218,7 +218,7 @@ struct Github {
 impl Github {
     fn new() -> Self {
         Self {
-            agent: ureq::Agent::config_builder()
+            agent: crate::network::agent_config()
                 .https_only(true)
                 .max_redirects(0)
                 .timeout_connect(Some(Duration::from_secs(8)))

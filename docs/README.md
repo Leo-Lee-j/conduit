@@ -18,13 +18,14 @@
 | [集成终端](terminal.md) | 工作区路由、输入、进程生命周期及资源限制 |
 | [通知中心](notifications.md) | 消息入口、历史、导航与审批操作 |
 | [CLI 任务列表](task-lists.md) | 各引擎计划与 Claude Tasks 的展示、同步和恢复 |
-| [Web 远控试用](remote.md) | 桌面开启、局域网或 Tailscale 配对、手机操作与限制 |
+| [远程连接](remote.md) | 连接其他主机、允许访问本机、局域网或 Tailscale 配对、手机操作与限制 |
 
 ## 开发与发布
 
 | 文档 | 内容 |
 | --- | --- |
 | [参与贡献](../CONTRIBUTING.zh-CN.md) | 开发环境、提交前检查和文档维护规则 |
+| [功能实施计划](roadmap.md) | 未完成模块、建议顺序及验收条件 |
 | [仓库维护](repository-maintenance.md) | 目录用途、清理边界、文档生命周期与本次整理记录 |
 | [架构](architecture.md) | 产品边界、模块职责与主要数据流 |
 | [会话与存储](sessions.md) | 并发、发送确认、正文加载、历史导入及恢复 |

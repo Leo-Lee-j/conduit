@@ -140,7 +140,7 @@
       "get": {
         "operationId": "getRemoteCatalog",
         "summary": "Read capability-filtered engine and model options.",
-        "description": "read is limited to engines/routes needed by granted workspaces; configure can read the full catalog. Required scope: read.",
+        "description": "read is limited to engines/routes needed by granted workspaces; configure can read the full catalog. Required scope: read. Session-specific model choices are available from GET /sessions/{session}/models.",
         "security": [
           {
             "RemoteCookie": []
@@ -1380,7 +1380,7 @@
       "post": {
         "operationId": "createProvider",
         "summary": "Create a local model service.",
-        "description": " Required scope: configure.",
+        "description": "Credential action must be set, use_env or clear when creating. Required scope: configure.",
         "security": [
           {
             "RemoteCookie": []
@@ -1484,7 +1484,7 @@
       "patch": {
         "operationId": "patchProvider",
         "summary": "Commit local model service changes.",
-        "description": "CCS/native sources are read-only. Credential action is explicit; never echo submitted values. Required scope: configure.",
+        "description": "CCS sources are read-only and the engine cannot be changed. Credential action is explicit; never echo submitted values. Required scope: configure.",
         "security": [
           {
             "RemoteCookie": []
@@ -2321,7 +2321,7 @@
               "provider_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               }
             },
             "required": [
@@ -2330,6 +2330,29 @@
             ]
           }
         ]
+      },
+      "DefaultModelChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        },
+        "required": ["id", "name"]
+      },
+      "DefaultChannelChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/components/schemas/Channel" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "models": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": { "$ref": "#/components/schemas/DefaultModelChoice" }
+          }
+        },
+        "required": ["id", "name", "models"]
       },
       "Permission": {
         "type": "string",
@@ -2348,7 +2371,7 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -2369,6 +2392,18 @@
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
+          }
+          ,"channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "minProperties": 1
@@ -2570,6 +2605,12 @@
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "required": [
@@ -3086,19 +3127,26 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "channels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/components/schemas/DefaultChannelChoice" }
           }
         },
         "required": [
           "version",
           "engine",
           "channel",
-          "model"
+          "model",
+          "channels"
         ]
       },
       "DefaultsPatch": {
@@ -3113,7 +3161,7 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -3263,6 +3311,7 @@
             "type": "string",
             "enum": [
               "local",
+              "local_import",
               "ccs",
               "native"
             ]
@@ -3530,7 +3579,8 @@
             "maxLength": 256
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The engine integration is included in this Conduit build; true does not imply its CLI is installed."
           },
           "model_services": {
             "type": "boolean"
@@ -3558,11 +3608,11 @@
                   "maxLength": 256
                 },
                 "efforts": {
+                  "description": "Known supported reasoning levels, unioned across routes containing this model. Use the session model endpoint for active-route choices.",
                   "type": "array",
                   "items": {
                     "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
+                    "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
                   },
                   "maxItems": 32
                 }
@@ -3585,11 +3635,11 @@
             "maxItems": 1000
           },
           "question_kinds": {
+            "description": "Structured user-input forms supported by this engine adapter.",
             "type": "array",
             "items": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "enum": ["user_input"]
             },
             "maxItems": 20
           }

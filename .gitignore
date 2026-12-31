@@ -19,3 +19,4 @@ __pycache__/
 !/docs/design/**/*.md
 !/docs/design/**/*.mmd
 !/docs/design/**/*.openapi.json
+.cargo

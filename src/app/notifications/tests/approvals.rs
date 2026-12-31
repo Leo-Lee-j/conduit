@@ -55,6 +55,52 @@ fn publish(
 }
 
 #[gpui_kit::test]
+fn approval_scope_updates_the_bound_session_without_republishing(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx) = fixture(cx, true);
+    let (running, id, cancelled) = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.selected_workspace = Some(0);
+            app.selected_session = Some(1);
+            let running = start(app, 1);
+            app.session_control
+                .runs
+                .get_mut(&1)
+                .unwrap()
+                .launch_directory = std::env::temp_dir();
+            let mut file = request("outside");
+            file.kind = ApprovalKind::ClaudeTool;
+            file.input = serde_json::json!({"file_path":"../other/file.txt"});
+            file.detail = serde_json::json!({"tool_name":"Edit","input":file.input}).to_string();
+            let id = publish(app, &running, file.clone(), window, cx);
+            file.id = "cancelled".into();
+            let cancelled = publish(app, &running, file, window, cx);
+            running
+                .events
+                .send(Event::ApprovalCancelled("cancelled".into()))
+                .unwrap();
+            app.poll_streams(window, cx);
+            (running, id, cancelled)
+        })
+    });
+    draw(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let approval = app.session_control.runs[&1].approvals.front().unwrap();
+            let (text, _, high) = app.approval_summary(1, approval);
+            assert!(high && text.contains("工作区外"), "{text}");
+            let record = app.notifications.center.get(id).unwrap();
+            assert!(record.message.contains(&text));
+            assert_eq!(record.occurrences, 1);
+            let cancelled = app.notifications.center.get(cancelled).unwrap();
+            assert_eq!(cancelled.approval_outcome, Some(ApprovalOutcome::Cancelled));
+            assert!(!cancelled.message.contains("工作区外"));
+            assert_eq!((running.decision)(), None);
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn background_actions_target_the_exact_ticket_and_wait_for_acknowledgement(
     cx: &mut TestAppContext,
 ) {

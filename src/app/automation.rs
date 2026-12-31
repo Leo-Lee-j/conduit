@@ -95,7 +95,13 @@ impl ConduitApp {
         if self.store.scheduler.finish(session, failed, cancelled) {
             self.persist();
         }
-        if automatic || failed || cancelled || !self.writable || self.closing {
+        if automatic
+            || self.automatic_review(session).is_some()
+            || failed
+            || cancelled
+            || !self.writable
+            || self.closing
+        {
             return;
         }
         let Some(workspace) = self
@@ -226,7 +232,8 @@ impl ConduitApp {
                 run.session = Some(id);
                 run.status = Status::Running;
             }
-            match self.start_turn(index, Some(id), preset.provider, preset.prompt, true, cx) {
+            let prompt = preset.composed_prompt(false);
+            match self.start_turn(index, Some(id), preset.provider, prompt, true, cx) {
                 Ok(_) => {
                     self.sidebar.invalidate_workspace(&preset.workspace);
                     Ok(())
@@ -314,6 +321,8 @@ mod tests {
                             effort: ReasoningEffort::Default,
                             acp_variant: None,
                             permission: PermissionLevel::FullAccess,
+                            skills: vec!["review-skill".into()],
+                            mcp_servers: vec!["docs-server".into()],
                             archived: false,
                         },
                         Some(3600),
@@ -325,6 +334,9 @@ mod tests {
                 let saved = snapshot.recv_timeout(Duration::from_secs(5)).unwrap();
                 let session = saved.scheduler.runs[0].session.unwrap();
                 assert_eq!(app.selected_session, Some(1));
+                let prompt = &app.session(session).unwrap().messages[0].text;
+                assert!(prompt.contains("review-skill"));
+                assert!(!prompt.contains("docs-server"));
                 assert_eq!(
                     app.session(session).unwrap().permission,
                     PermissionLevel::ReadOnly
@@ -416,6 +428,8 @@ mod tests {
                             effort: ReasoningEffort::Default,
                             acp_variant: None,
                             permission: PermissionLevel::ReadOnly,
+                            skills: vec![],
+                            mcp_servers: vec![],
                             archived: false,
                         },
                         Some(3600),
@@ -463,6 +477,8 @@ mod tests {
                             effort: ReasoningEffort::Default,
                             acp_variant: None,
                             permission: PermissionLevel::ReadOnly,
+                            skills: vec![],
+                            mcp_servers: vec![],
                             archived: false,
                         },
                         None,

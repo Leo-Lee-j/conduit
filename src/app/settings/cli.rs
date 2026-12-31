@@ -1,7 +1,6 @@
 //! Cli settings.
 
 use super::*;
-use gpui_kit::component::switch::Switch;
 
 const LATEST_FEEDBACK_DURATION: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -449,37 +448,14 @@ impl ConduitApp {
         }
     }
 
-    pub(super) fn settings_provider_group(
+    /// Launch path and version maintenance as two ordinary setting rows.
+    pub(super) fn settings_engine_maintenance_group(
         &self,
         provider: Provider,
         disabled: bool,
         view: Entity<Self>,
     ) -> SettingGroup {
-        SettingGroup::new()
-            .variant(GroupBoxVariant::Normal)
-            .content_style(&settings_group_style().p_0().border_0())
-            .item(SettingItem::render(move |_, _, cx| {
-                view.read(cx)
-                    .settings_provider_detail(provider, disabled, view.clone())
-            }))
-    }
-
-    pub(super) fn settings_provider_detail(
-        &self,
-        provider: Provider,
-        disabled: bool,
-        view: Entity<Self>,
-    ) -> AnyElement {
         let index = provider as usize;
-        let enabled = self.store.cli.enabled(provider);
-        let configured = self
-            .store
-            .cli
-            .path(provider)
-            .map(display_path)
-            .unwrap_or_else(|| {
-                conduit::i18n::text_static("settings.cli.automatically_locate_installed_cli").into()
-            });
         let has_path = self.store.cli.path(provider).is_some();
         let (effective, resolved_path) = match cli::resolve(provider, &self.store.cli) {
             Ok(cli) => (
@@ -506,362 +482,129 @@ impl ConduitApp {
             });
         let install_available = matches!(action, Some(CliUpdateAction::Available { .. }));
         let latest = matches!(action, Some(CliUpdateAction::Latest { until, .. }) if *until > Instant::now());
-        let installing = self
-            .probes
-            .get(&provider)
-            .is_some_and(|probe| probe.installing_update);
+        let probe = self.probes.get(&provider);
+        let installing = probe.is_some_and(|probe| probe.installing_update);
         let any_installing = self.cli_installing();
         let update_busy = self.cli_update_busy(provider);
         let disabled = disabled || any_installing;
-        let probing = self.probes.contains_key(&provider);
-        let checking_updates = self
-            .probes
-            .get(&provider)
-            .is_some_and(|probe| probe.checking_updates);
-        let cancelling = self
-            .probes
-            .get(&provider)
-            .is_some_and(VersionProbe::is_cancelled);
-        let diagnostic = self.diagnostics.get(&provider).cloned().unwrap_or_else(|| {
+        let probing = probe.is_some();
+        let checking_updates = probe.is_some_and(|probe| probe.checking_updates);
+        let cancelling = probe.is_some_and(VersionProbe::is_cancelled);
+        let mut diagnostic = self.diagnostics.get(&provider).cloned().unwrap_or_else(|| {
             conduit::i18n::text_static("settings.cli.check_for_updates_to_get_the_installed").into()
         });
+        if update_busy && install_available && !installing {
+            diagnostic = conduit::i18n::format(
+                "settings.cli.wait_for_running_cli_tasks_to_finish",
+                &[("engine", provider.label().to_string())],
+            );
+        }
         let self_writable = self.writable;
         let closing = self.closing;
-        let expanded = self.connection_settings.path_help;
-        let descriptor = provider.descriptor();
-        let toggle = view.clone();
+        let update_label = if cancelling {
+            if installing {
+                "settings.cli.stopping"
+            } else {
+                "settings.cli.cancelling"
+            }
+        } else if installing {
+            "settings.cli.stop_update"
+        } else if checking_updates {
+            "settings.cli.cancel_check"
+        } else if probing {
+            "settings.cli.detecting"
+        } else if install_available {
+            "settings.cli.update_now"
+        } else if latest {
+            "settings.cli.up_to_date"
+        } else {
+            "settings.cli.check_for_updates"
+        };
+        let update_disabled = closing
+            || cancelling
+            || latest
+            || (any_installing && !installing)
+            || (probing && !checking_updates && !installing)
+            || (!probing && (!available || (install_available && (!self_writable || update_busy))));
+        let emphasized = install_available || installing;
+
         let choose = view.clone();
         let clear = view.clone();
-        let update = view.clone();
-        let help = view.clone();
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .text_size(ui_text_size(14.))
-            .gap_2()
-            .child(
-                h_flex()
-                    .debug_selector(|| "engine-detail-heading".into())
-                    .w_full()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .size(ui_text_size(24.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(provider_icon(provider)),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .text_size(ui_text_size(14.))
-                                    .font_semibold()
-                                    .child(provider.label()),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .child(management_badge(
-                                        if available {
-                                            conduit::i18n::text_static("settings.cli.cli_found")
-                                        } else {
-                                            conduit::i18n::text_static("settings.cli.cli_not_found")
-                                        },
-                                        available,
-                                    ))
-                                    .child(management_badge(
-                                        descriptor.capabilities.protocol,
-                                        false,
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("engine-enabled-{index}"))
-                            .child(
-                                Switch::new(("engine-enabled", index))
-                                    .checked(enabled)
-                                    .label(conduit::i18n::text_static("settings.cli.enable_engine"))
-                                    .accessibility_label(format!(
-                                        "{} · {}",
-                                        provider.label(),
-                                        conduit::i18n::text_static("settings.cli.enable_engine")
-                                    ))
-                                    .disabled(disabled)
-                                    .on_click(move |value, _, cx| {
-                                        toggle.update(cx, |app, cx| {
-                                            app.set_engine_enabled(provider, *value, cx)
-                                        })
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .py_2()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(conduit::i18n::text_static("settings.cli.executable_path")),
-                    )
-                    .child(
-                        div()
-                            .id("engine-effective-path")
-                            .debug_selector(|| "engine-effective-path".into())
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_text_size(14.))
-                            .text_color(rgb(if available {
-                                palette().text
-                            } else {
-                                palette().danger_text
-                            }))
-                            .tooltip({
-                                let path = effective.clone();
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(path.clone())
-                                        .build(window, cx)
-                                }
-                            })
-                            .child(effective.clone()),
-                    ),
-            )
-            .when(!available, |body| {
-                body.child(
-                    h_flex().w_full().gap_3().flex_wrap().child(
-                        Button::new(("engine-setup", index))
-                            .primary()
+        let path_field = SettingField::render(move |_, _, _| {
+            let choose = choose.clone();
+            let clear = clear.clone();
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .justify_end()
+                .when(has_path, |row| {
+                    row.child(
+                        Button::new(("settings-clear", index))
                             .settings_control()
+                            .ghost()
                             .label(conduit::i18n::text_static(
-                                "settings.cli.installation_and_sign_in_instructions",
+                                "settings.cli.restore_automatic_detection",
                             ))
-                            .on_click(move |_, _, cx| cx.open_url(descriptor.guide)),
-                    ),
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                clear.update(cx, |app, cx| app.set_cli_path(provider, None, cx))
+                            }),
+                    )
+                })
+                .child(
+                    Button::new(("settings-choose", index))
+                        .settings_control()
+                        .outline()
+                        .label(conduit::i18n::text_static("settings.cli.choose_file"))
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            choose.update(cx, |app, cx| app.choose_cli(provider, window, cx))
+                        }),
                 )
-            })
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(palette().border))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(div().text_size(ui_text_size(14.)).font_semibold().child(
-                                conduit::i18n::text_static("settings.cli.version_and_updates"),
-                            ))
-                            .child(
-                                h_flex().gap_2().flex_wrap().child(
-                                    Button::new(("settings-check-updates", index))
-                                        .debug_selector(move || {
-                                            format!("settings-check-updates-{index}")
-                                        })
-                                        .settings_control()
-                                        .when(install_available || installing, |button| {
-                                            button.primary()
-                                        })
-                                        .when(!install_available && !installing, |button| {
-                                            button.outline()
-                                        })
-                                        .icon(if installing || install_available {
-                                            FullIconName::Download
-                                        } else if latest {
-                                            FullIconName::Check
-                                        } else {
-                                            FullIconName::RefreshCw
-                                        })
-                                        .label(if cancelling {
-                                            if installing {
-                                                conduit::i18n::text_static("settings.cli.stopping")
-                                            } else {
-                                                conduit::i18n::text_static(
-                                                    "settings.cli.cancelling",
-                                                )
-                                            }
-                                        } else if installing {
-                                            conduit::i18n::text_static("settings.cli.stop_update")
-                                        } else if checking_updates {
-                                            conduit::i18n::text_static("settings.cli.cancel_check")
-                                        } else if probing {
-                                            conduit::i18n::text_static("settings.cli.detecting")
-                                        } else if install_available {
-                                            conduit::i18n::text_static("settings.cli.update_now")
-                                        } else if latest {
-                                            conduit::i18n::text_static("settings.cli.up_to_date")
-                                        } else {
-                                            conduit::i18n::text_static(
-                                                "settings.cli.check_for_updates",
-                                            )
-                                        })
-                                        .disabled(
-                                            closing
-                                                || cancelling
-                                                || latest
-                                                || (any_installing && !installing)
-                                                || (probing && !checking_updates && !installing)
-                                                || (!probing
-                                                    && (!available
-                                                        || (install_available
-                                                            && (!self_writable || update_busy)))),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            update.update(cx, |app, cx| {
-                                                app.cli_update_action(provider, cx)
-                                            })
-                                        }),
-                                ),
-                            ),
-                    )
-                    .when(update_busy && install_available && !installing, |body| {
-                        body.child(
-                            div()
-                                .text_size(ui_text_size(12.))
-                                .text_color(rgb(palette().muted))
-                                .child(conduit::i18n::format(
-                                    "settings.cli.wait_for_running_cli_tasks_to_finish",
-                                    &[("engine", provider.label().to_string())],
-                                )),
-                        )
-                    })
-                    .child(
-                        div()
-                            .debug_selector(move || format!("settings-cli-diagnostic-{index}"))
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(diagnostic.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new(("settings-update-guide", index))
-                                    .settings_control()
-                                    .ghost()
-                                    .label(conduit::i18n::text_static(
-                                        "settings.cli.official_release_notes",
-                                    ))
-                                    .on_click(move |_, _, cx| {
-                                        cx.open_url(cli::updates::guide_url(provider))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_text_size(12.))
-                                    .text_color(rgb(palette().faint))
-                                    .child(conduit::i18n::format(
-                                        "settings.cli.verified_version",
-                                        &[("arg0", cli::tested_version(provider).to_string())],
-                                    )),
-                            ),
-                    ),
+        });
+        let update = view;
+        let version_field = SettingField::render(move |_, _, _| {
+            let update = update.clone();
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .justify_end()
+                .child(
+                    Button::new(("settings-update-guide", index))
+                        .settings_control()
+                        .ghost()
+                        .label(conduit::i18n::text_static(
+                            "settings.cli.official_release_notes",
+                        ))
+                        .on_click(move |_, _, cx| cx.open_url(cli::updates::guide_url(provider))),
+                )
+                .child(
+                    Button::new(("settings-check-updates", index))
+                        .debug_selector(move || format!("settings-check-updates-{index}"))
+                        .settings_control()
+                        .when(emphasized, |button| button.primary())
+                        .when(!emphasized, |button| button.outline())
+                        .label(conduit::i18n::text_static(update_label))
+                        .disabled(update_disabled)
+                        .on_click(move |_, _, cx| {
+                            update.update(cx, |app, cx| app.cli_update_action(provider, cx))
+                        }),
+                )
+        });
+        settings_section(conduit::i18n::text_static(
+            "settings.connections.engine_maintenance",
+        ))
+        .items(vec![
+            SettingItem::new(
+                conduit::i18n::text_static("settings.cli.executable_path"),
+                path_field,
             )
-            .child(settings_accordion(
-                "settings-path-help",
-                conduit::i18n::text_static("settings.cli.advanced_configuration"),
-                expanded,
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .pt_2()
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .font_semibold()
-                            .child(conduit::i18n::text_static("settings.cli.executable_path")),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .id("engine-configured-path")
-                            .truncate()
-                            .text_size(ui_text_size(12.))
-                            .tooltip({
-                                let path = configured.clone();
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(path.clone())
-                                        .build(window, cx)
-                                }
-                            })
-                            .child(configured.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new(("settings-choose", index))
-                                    .settings_control()
-                                    .outline()
-                                    .icon(FullIconName::FolderOpen)
-                                    .label(conduit::i18n::text_static("settings.cli.choose_file"))
-                                    .disabled(disabled)
-                                    .on_click(move |_, window, cx| {
-                                        choose.update(cx, |app, cx| {
-                                            app.choose_cli(provider, window, cx)
-                                        })
-                                    }),
-                            )
-                            .when(has_path, |row| {
-                                row.child(
-                                    Button::new(("settings-clear", index))
-                                        .settings_control()
-                                        .ghost()
-                                        .label(conduit::i18n::text_static(
-                                            "settings.cli.restore_automatic_detection",
-                                        ))
-                                        .disabled(disabled)
-                                        .on_click(move |_, _, cx| {
-                                            clear.update(cx, |app, cx| {
-                                                app.set_cli_path(provider, None, cx)
-                                            })
-                                        }),
-                                )
-                            })
-                            .child(
-                                Button::new(("engine-guide", index))
-                                    .settings_control()
-                                    .ghost()
-                                    .label(conduit::i18n::text_static(
-                                        "settings.cli.installation_and_sign_in_instructions",
-                                    ))
-                                    .on_click(move |_, _, cx| cx.open_url(descriptor.guide)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .text_color(rgb(palette().muted))
-                            .child(conduit::i18n::text_static(
-                                "settings.cli.lookup_order_environment_variable_app_specified_path",
-                            )),
-                    ),
-                move |open, _, cx| {
-                    help.update(cx, |app, cx| {
-                        app.connection_settings.path_help = open;
-                        cx.notify();
-                    })
-                },
-            ))
-            .into_any_element()
+            .description(settings_description(effective)),
+            SettingItem::new(
+                conduit::i18n::text_static("settings.cli.version_and_updates"),
+                version_field,
+            )
+            .description(settings_description(diagnostic)),
+        ])
     }
 }

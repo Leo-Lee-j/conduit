@@ -1,5 +1,8 @@
 use super::{RunState, Runtime, ShellProfile};
-use gpui_kit::{Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size,
+};
 use std::time::{Duration, Instant};
 
 fn draw(cx: &mut VisualTestContext) {
@@ -24,6 +27,328 @@ fn wait(runtime: &Runtime, active: bool) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn draw_dialog(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
+fn click_dialog(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    draw_dialog(cx);
+}
+
+#[gpui_kit::test]
+fn terminal_exit_dialog_groups_workspaces_cancels_and_force_closes(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, root) = crate::app::queue::tests::fixture(cx, "terminal-exit-dialog");
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    let runtimes = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for _ in 0..3 {
+                app.new_terminal(ShellProfile::Cmd, window, cx);
+            }
+            app.selected_workspace = Some(1);
+            app.selected_session = Some(2);
+            for _ in 0..2 {
+                app.new_terminal(ShellProfile::Cmd, window, cx);
+            }
+            app.terminals
+                .sessions
+                .iter()
+                .map(|s| s.runtime.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    for runtime in &runtimes {
+        wait(runtime, true);
+    }
+    runtimes[2].stop();
+    wait(&runtimes[2], false);
+    cx.simulate_resize(size(px(850.), px(500.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(!app.request_close(window, cx));
+            assert!(!app.request_close(window, cx));
+            assert!(!app.closing);
+        })
+    });
+    draw_dialog(cx);
+    assert!(
+        cx.debug_bounds("dialog-1").is_none(),
+        "repeated close must reuse the dialog"
+    );
+    let first = cx.debug_bounds("terminal-exit-workspace-1").unwrap();
+    let second = cx.debug_bounds("terminal-exit-workspace-4").unwrap();
+    assert!(first.bottom() <= second.top());
+    let list = cx.debug_bounds("terminal-exit-list").unwrap();
+    let row = cx.debug_bounds("terminal-exit-row-1").unwrap();
+    assert!(list.size.height >= px(28.), "terminal list must be visible");
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom());
+    for selector in [
+        "terminal-exit-row-1",
+        "terminal-exit-row-2",
+        "terminal-exit-row-4",
+        "terminal-exit-row-5",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(
+        cx.debug_bounds("terminal-exit-row-3").is_none(),
+        "stopped terminals do not block exit"
+    );
+    for selector in ["terminal-exit-cancel", "terminal-exit-confirm"] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(bounds.bottom() <= px(500.) && bounds.right() <= px(850.));
+        assert!(bounds.size.height > px(0.));
+        assert!(
+            bounds.top() >= list.bottom(),
+            "footer must stay outside the list"
+        );
+    }
+    cx.simulate_keystrokes("enter");
+    draw_dialog(cx);
+    cx.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(!app.read(cx).closing);
+    });
+    click_dialog(cx, "terminal-exit-cancel");
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(!app.read(cx).terminals.exit_dialog_open);
+        assert!(!app.read(cx).terminals.close_confirmed);
+        assert!(app.read(cx).terminal_focused(window, cx));
+    });
+    assert!(runtimes[0].active() && runtimes[3].active());
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(!app.request_close(window, cx));
+        })
+    });
+    draw_dialog(cx);
+    cx.simulate_keystrokes("escape");
+    draw_dialog(cx);
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(!app.read(cx).terminals.exit_dialog_open);
+    });
+    assert!(runtimes[0].active() && runtimes[3].active());
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.terminals.sessions[0].restart_requested = true;
+            assert!(!app.request_close(window, cx));
+        })
+    });
+    draw_dialog(cx);
+    click_dialog(cx, "terminal-exit-confirm");
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        let app = app.read(cx);
+        assert!(app.closing);
+        assert!(app.terminals.close_confirmed);
+        assert!(!app.terminals.exit_dialog_open);
+        assert!(app.terminals.sessions.iter().all(|s| !s.restart_requested));
+    });
+    for runtime in &runtimes {
+        wait(runtime, false);
+        assert_eq!(runtime.state(), RunState::Interrupted);
+    }
+}
+
+#[gpui_kit::test]
+fn terminal_exit_dialog_refreshes_when_process_finishes(cx: &mut TestAppContext) {
+    let _locale = crate::test_support::chinese();
+    let (app, cx, _) = crate::app::queue::tests::fixture(cx, "terminal-exit-finished");
+    let runtime = cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.new_terminal(ShellProfile::Cmd, window, cx);
+            app.terminals.sessions[0].runtime.clone()
+        })
+    });
+    wait(&runtime, true);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.poll_terminals(window, cx);
+            assert!(!app.request_close(window, cx));
+        })
+    });
+    draw_dialog(cx);
+    assert!(cx.debug_bounds("terminal-exit-row-1").is_some());
+    runtime.stop();
+    wait(&runtime, false);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.poll_terminals(window, cx);
+            assert!(!app.request_close(window, cx));
+            assert!(
+                !app.closing,
+                "an open confirmation still requires a decision"
+            );
+        })
+    });
+    draw_dialog(cx);
+    assert!(cx.debug_bounds("terminal-exit-row-1").is_none());
+    click_dialog(cx, "terminal-exit-cancel");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(!app.confirm_terminal_exit(window, cx));
+            assert!(!app.closing);
+        })
+    });
+}
+
+/// Real renderer evidence, separate from the simulated interaction regressions.
+#[test]
+#[ignore = "requires a real Windows desktop and GPU"]
+fn terminal_exit_dialog_native_snapshots() {
+    use crate::app::{ConduitApp, Store, Workspace};
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, point};
+    let _locale = crate::test_support::chinese();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            crate::app::install_theme_packs(cx);
+            cx.spawn(async move |cx| {
+                let root = std::env::temp_dir().join(format!(
+                    "conduit-terminal-exit-snapshots-{}",
+                    std::process::id()
+                ));
+                let workspaces = [root.join("工作空间 Alpha"), root.join("工作空间 Beta")];
+                for workspace in &workspaces {
+                    std::fs::create_dir_all(workspace).unwrap();
+                }
+                let mut previous = None;
+                for (width, height, dark) in [(850., 500., true), (1200., 800., false)] {
+                    let mut store = Store::default();
+                    store.ui.language = "zh-CN".to_owned().into();
+                    store.ui.appearance = if dark {
+                        crate::store::AppearanceMode::Dark
+                    } else {
+                        crate::store::AppearanceMode::Light
+                    };
+                    store.workspaces = workspaces
+                        .iter()
+                        .map(|path| Workspace {
+                            path: path.clone(),
+                            sessions: Vec::new(),
+                        })
+                        .collect();
+                    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let output = slot.clone();
+                    let handle = cx.update(|cx| {
+                        crate::app::apply_theme(
+                            if dark {
+                                gpui_kit::component::ThemeMode::Dark
+                            } else {
+                                gpui_kit::component::ThemeMode::Light
+                            },
+                            &store.ui.light_theme,
+                            &store.ui.dark_theme,
+                            cx,
+                        );
+                        cx.open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                    point(px(40.), px(40.)),
+                                    size(px(width), px(height)),
+                                ))),
+                                focus: false,
+                                ..Default::default()
+                            },
+                            |window, cx| {
+                                let app = cx.new(|cx| {
+                                    let mut app = ConduitApp::coding_fixture(
+                                        window,
+                                        cx,
+                                        Ok(store),
+                                        false,
+                                        false,
+                                    );
+                                    app.startup = None;
+                                    app.persistence =
+                                        crate::persistence::Persistence::with_writer(|_| Ok(()));
+                                    app
+                                });
+                                let root = cx.new(|cx| {
+                                    gpui_kit::component::Root::new(app.clone(), window, cx)
+                                });
+                                *output.borrow_mut() = Some(app);
+                                root
+                            },
+                        )
+                        .unwrap()
+                    });
+                    let app = slot.borrow().as_ref().unwrap().clone();
+                    let open = app.clone();
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                open.update(cx, |app, cx| {
+                                    for workspace in 0..2 {
+                                        app.selected_workspace = Some(workspace);
+                                        for _ in 0..4 {
+                                            app.new_terminal(ShellProfile::Cmd, window, cx);
+                                        }
+                                    }
+                                    app.confirm_terminal_exit(window, cx);
+                                });
+                            })
+                        })
+                        .unwrap();
+                    if let Some(old) = previous.replace(handle) {
+                        old.update(cx, |_, window, _| window.remove_window())
+                            .unwrap();
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                    let saved = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let completed = saved.clone();
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                window.refresh();
+                                window.draw(cx).clear(cx);
+                                let image = window.render_to_image().unwrap();
+                                std::fs::create_dir_all("target/terminal-exit-acceptance").unwrap();
+                                let path = format!(
+                                    "target/terminal-exit-acceptance/dialog-{width:.0}-{}.png",
+                                    if dark { "dark" } else { "light" }
+                                );
+                                image.save(&path).unwrap();
+                                println!("saved {path}");
+                                completed.set(true);
+                            })
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    assert!(saved.get());
+                    app.update(cx, |app, _| app.terminals.stop_all());
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while app.read_with(cx, |app, _| app.terminals.active()) {
+                        assert!(Instant::now() < deadline, "terminal cleanup timed out");
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                    }
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
 }
 
 #[gpui_kit::test]

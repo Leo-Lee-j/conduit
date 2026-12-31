@@ -222,6 +222,16 @@ test('about:blank canvas with isolated live boards', {skip: !chromium && 'Chromi
         assert.ok(Math.abs((await js(`rect('.surface').width`)) - oldWidth) < 1);
         assert.equal(await js(`events.filter(e=>e.observed==='loaded').length`), 4);
     });
+    await t.test('zooming out keeps board labels clear of the row above', async () => {
+        await resize(790);
+        await click('#fitAll');
+        const gap = "rect('.name',2).top - rect('.surface',0).bottom";
+        assert.ok(await js(gap) >= 7);
+        for (const action of ['minus','minus','minus','minus','minus','plus','plus']) {
+            await click('#' + action);
+            assert.ok(await js(gap) >= 7, 'leave a gap above the next label');
+        }
+    });
     await t.test('focus and zoom preserve responsive layout; manual resize preserves the camera center', async () => {
         await resize(1180);
         await wait('innerWidth === 1180');
@@ -243,6 +253,58 @@ test('about:blank canvas with isolated live boards', {skip: !chromium && 'Chromi
         assert.deepEqual(await js('framesHere().map(f=>f.offsetWidth)'), widths);
         assert.equal(await js(`events.filter(e=>e.observed==='loaded').length`), loads);
     });
+    await t.test('append preserves existing frames, selection and the manual camera', async () => {
+        const c = await fixture(t);
+        await js('conduitBoards.select(1); window.originalFrame = framesHere()[1]; window.originalWindow = originalFrame.contentWindow');
+        const before = await js(`rect('.surface',1)`);
+        const loads = await js(`events.filter(e=>e.observed==='loaded').length`);
+        const specs = [...config.boards, {name:'D',url:c}];
+        specs[1] = {...specs[1], name:'other/B'};
+        const append = start => js(`conduitBoards.append(${start},${JSON.stringify(specs)})`);
+        assert.equal(await append(2), false);
+        assert.equal(await append(3), true);
+        await wait(`${observed(c,'loaded')}.length===1`);
+        assert.equal(await append(3), false);
+        assert.equal(await js(`events.filter(e=>e.observed==='loaded').length`), loads + 1);
+        assert.deepEqual(await js(`[framesHere()[1] === originalFrame, framesHere()[1].contentWindow === originalWindow,
+            framesHere()[1].title, document.querySelectorAll('.name')[1].textContent,
+            document.querySelectorAll('.name')[1].getAttribute('aria-pressed')]`), [true,true,'other/B','other/B','true']);
+        const after = await js(`rect('.surface',1)`);
+        for (const key of ['x','y','width','height']) assert.ok(Math.abs(after[key] - before[key]) < 1, key);
+        await js('conduitBoards.select(3); conduitBoards.refresh([3])');
+        await wait(`${observed(c,'conduit-reload')}.length===1`);
+    });
+});
+
+test('snapshot canvas supports view controls and feedback without live updates',
+    {skip: !chromium && 'Chromium unavailable', timeout: 60000}, async t => {
+    const a = await fixture(t, 'preload');
+    const {send, js} = await browser(t);
+    await send('Page.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: frameRuntime});
+    await send('Emulation.setDeviceMetricsOverride', {width: 1180, height: 760, deviceScaleFactor: 1, mobile: false});
+    const boards = [{name:'Saved revision',url:a}];
+    const probe = `<script>window.messages=[]; window.events=[]; window.chrome ??= {};
+        chrome.webview={postMessage:value=>messages.push(value)};
+        addEventListener('message',e=>events.push(e.data));</script>`;
+    const {frameTree} = await send('Page.getFrameTree');
+    await send('Page.setDocumentContent', {frameId:frameTree.frame.id, html:template.replace('<head>', '<head>'+probe)
+        .replace(token, JSON.stringify({boards, snapshot:true}))});
+    await until(() => js(`events.some(e=>e.type==='conduit-frame-ready')`), 'snapshot ready');
+    assert.equal(await js(`conduitBoards.append(1,${JSON.stringify([...boards, ...boards])})`), false);
+    await js(`conduitBoards.refresh([0]); conduitBoards.viewport(true); document.querySelector('#fitAll').click()`);
+    assert.equal(await js(`document.querySelector('iframe').offsetWidth`), 390);
+    const width = await js(`document.querySelector('iframe').getBoundingClientRect().width`);
+    await js(`document.querySelector('#plus').click()`);
+    assert.ok(await js(`document.querySelector('iframe').getBoundingClientRect().width > ${width}`));
+    await js(`document.querySelector('#focusBoard').click(); conduitBoards.annotate()`);
+    const {x,y} = await js(`(() => {const r=document.querySelector('iframe').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    const point = {x,y,button:'left',clickCount:1};
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',...point});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point});
+    await until(() => js(`messages.includes('conduit-select:button: Prototype action')`), 'snapshot feedback');
+    assert.deepEqual(await js(`[document.querySelectorAll('iframe').length,
+        events.filter(e=>e.observed==='loaded').length, events.some(e=>e.type==='conduit-before-reload')]`), [1,1,false]);
 });
 
 test('preloaded frame refreshes saved HTML and paints real change cursors',

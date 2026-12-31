@@ -157,7 +157,13 @@ fn plugins(count: usize) -> PluginUi {
         extra,
     ];
     let mut catalog = HostCatalog::default();
-    for icon in ["folder", "file", "git-fork", "layout-dashboard"] {
+    for icon in [
+        "folder",
+        "file",
+        "git-fork",
+        "gallery-vertical-end",
+        "layout-dashboard",
+    ] {
         catalog.allow_icon(icon).unwrap();
     }
     for set in &sets {
@@ -277,6 +283,38 @@ fn selected(app: &Entity<ConduitApp>, cx: &mut VisualTestContext, id: &str) {
             "expected {id}, got {}",
             app.read(cx).plugins.selected()
         );
+    });
+}
+
+#[gpui_kit::test]
+fn idle_plugin_input_tracks_session_removal_and_document_kind(cx: &mut TestAppContext) {
+    let (app, cx) = fixture(cx, store(), plugins(1));
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.active_file = Some(7);
+            app.sync_plugin_context();
+            let version = app.plugins.snapshot.version();
+            assert_eq!(
+                app.plugins.snapshot.input().document.as_deref(),
+                Some("file:7")
+            );
+            assert!(app.plugins.snapshot.input().session.is_some());
+            app.sync_plugin_context();
+            assert_eq!(app.plugins.snapshot.version(), version);
+            app.active_file = None;
+            app.active_diff = Some(7);
+            app.sync_plugin_context();
+            assert_eq!(
+                app.plugins.snapshot.input().document.as_deref(),
+                Some("diff:7")
+            );
+            app.store.workspaces[0].sessions.clear();
+            app.sync_plugin_context();
+            assert!(app.plugins.snapshot.input().session.is_none());
+            app.writable = false;
+            app.sync_plugin_context();
+            assert!(!app.plugins.snapshot.input().writable);
+        })
     });
 }
 

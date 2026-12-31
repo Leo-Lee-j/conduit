@@ -50,6 +50,48 @@ fn viewport_top(scroll: &ListState) -> ListOffset {
 struct Pending {
     target: ListOffset,
     displayed: ListOffset,
+    glide: Glide,
+}
+
+/// Unspent mouse-wheel distance, separate from `target` which may already
+/// be partway through resolving an async Markdown row.
+#[derive(Default)]
+struct Glide {
+    remaining: Pixels,
+    last_frame: Option<Instant>,
+    time_left: Duration,
+}
+
+impl Glide {
+    fn push(&mut self, delta: Pixels) {
+        // Opposite packets before paint cancel. Once moving, brake immediately.
+        if self.last_frame.is_some() && (self.remaining < px(0.)) != (delta < px(0.)) {
+            *self = Self::default();
+        }
+        self.remaining += delta;
+        self.time_left = Duration::from_millis(110);
+    }
+
+    fn step(&mut self, now: Instant) -> Pixels {
+        // Start on the input frame, then sample a quadratic ease-out using
+        // actual frame time so high-refresh displays travel the same distance.
+        let elapsed = self
+            .last_frame
+            .replace(now)
+            .map_or(Duration::from_millis(10), |last| {
+                now.saturating_duration_since(last)
+            });
+        let next = self.time_left.saturating_sub(elapsed);
+        if next.is_zero() {
+            return std::mem::take(&mut self.remaining);
+        }
+        let ratio = next.as_secs_f32() / self.time_left.as_secs_f32();
+        self.time_left = next;
+        let remaining = self.remaining * (ratio * ratio);
+        let step = self.remaining - remaining;
+        self.remaining = remaining;
+        step
+    }
 }
 
 #[derive(Default)]
@@ -99,7 +141,13 @@ impl Wheel {
     }
 
     /// Return whether a downward packet leaves an already-settled bottom alone.
-    pub(super) fn apply(&mut self, scroll: &ListState, origin: ListOffset, delta: Pixels) -> bool {
+    pub(super) fn apply(
+        &mut self,
+        scroll: &ListState,
+        origin: ListOffset,
+        delta: Pixels,
+        smooth: bool,
+    ) -> bool {
         self.toward_bottom = delta < px(0.);
         let pending = self.pending.take().filter(|p| same(p.displayed, origin));
         // The built-in handler has already changed the list. Test the captured
@@ -119,16 +167,22 @@ impl Wheel {
         } else {
             origin
         };
-        let mut top = pending.map_or(displayed, |p| p.target);
-        top.offset_in_item -= delta;
-        if top.item_ix == 0 {
-            top.offset_in_item = top.offset_in_item.max(px(0.));
+        let mut pending = pending.unwrap_or_else(|| Pending {
+            target: displayed,
+            displayed,
+            glide: Glide::default(),
+        });
+        if smooth {
+            pending.glide.push(delta);
+        } else {
+            pending.glide = Glide::default();
+            pending.target.offset_in_item -= delta;
+            if pending.target.item_ix == 0 {
+                pending.target.offset_in_item = pending.target.offset_in_item.max(px(0.));
+            }
         }
         scroll.scroll_to(displayed);
-        self.pending = Some(Pending {
-            target: top,
-            displayed,
-        });
+        self.pending = Some(pending);
         false
     }
 
@@ -153,14 +207,22 @@ impl Wheel {
                 app.update(cx, |app, cx| source.scrolled(scroll, true, app, cx));
             }
         }
-        let Some(pending) = self.pending.take() else {
+        let Some(mut pending) = self.pending.take() else {
             return;
         };
         if !same(pending.displayed, scroll.logical_scroll_top()) {
             return;
         }
         let mut top = pending.target;
+        if pending.glide.remaining != px(0.) {
+            top.offset_in_item -= if cx.reduce_motion() {
+                std::mem::take(&mut pending.glide.remaining)
+            } else {
+                pending.glide.step(cx.background_executor().now())
+            };
+        }
         let mut waiting = false;
+        let moving_up = top.offset_in_item < px(0.);
         while top.offset_in_item < px(0.) && top.item_ix > 0 {
             let Some(height) = measure(app, rows, top.item_ix - 1, bounds.size.width, window, cx)
             else {
@@ -173,7 +235,17 @@ impl Wheel {
         if top.item_ix == 0 {
             top.offset_in_item = top.offset_in_item.max(px(0.));
         }
-        while !waiting && top.item_ix < scroll.item_count() && top.offset_in_item > px(0.) {
+        // An upward crossing already measured its landing row. Within the
+        // visible anchor, let the list do the only layout for this frame.
+        while !moving_up && top.item_ix < scroll.item_count() && top.offset_in_item > px(0.) {
+            if top.item_ix == pending.displayed.item_ix
+                && scroll.viewport_bounds().size.width == bounds.size.width
+                && scroll
+                    .bounds_for_item(top.item_ix)
+                    .is_some_and(|row| top.offset_in_item < row.size.height)
+            {
+                break;
+            }
             let Some(height) = measure(app, rows, top.item_ix, bounds.size.width, window, cx)
             else {
                 waiting = true;
@@ -191,14 +263,21 @@ impl Wheel {
             // Retain the painted viewport until every crossed row is ready.
             // Showing the partially resolved target would jump to an empty
             // Markdown row and then jump again when its parser finishes.
-            let displayed = pending.displayed;
-            self.pending = Some(Pending {
-                target: top,
-                displayed,
-            });
-            scroll.scroll_to(displayed);
+            scroll.scroll_to(pending.displayed);
+            pending.target = top;
+            self.pending = Some(pending);
         } else {
             scroll.scroll_to(top);
+            let remaining = pending.glide.remaining;
+            if remaining != px(0.)
+                && !(remaining > px(0.) && same(top, start()))
+                && !(remaining < px(0.) && at_end(scroll))
+            {
+                pending.target = top;
+                pending.displayed = top;
+                self.pending = Some(pending);
+                window.request_animation_frame();
+            }
         }
         // Row crossings now happen during layout, after the wheel listener.
         // Each source owns its marker and follow intent. Reference timelines

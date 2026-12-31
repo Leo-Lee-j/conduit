@@ -1543,6 +1543,7 @@ mod tests {
     };
     use crate::domain::Provider;
     use std::path::PathBuf;
+
     fn turn(
         key: &str,
         input: Option<u64>,

@@ -281,8 +281,10 @@ impl<T: Styled> StyleSized<T> for T {
     fn input_h(self, size: Size) -> Self {
         match size {
             Size::Large => self.h_11(),
-            Size::Medium => self.h_8(),
-            Size::Small => self.h_6(),
+            // Form controls keep a 32px hit area at the small text size too.
+            // The previous 24px height made inputs in dialogs look compressed
+            // and made adjacent buttons use inconsistent control geometry.
+            Size::Medium | Size::Small => self.h_8(),
             Size::XSmall => self.h_5(),
             _ => self.h_6(),
         }

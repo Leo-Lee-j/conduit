@@ -218,10 +218,7 @@ pub fn prepare(
     id: u64,
     now: u64,
 ) -> Result<SessionRecord, String> {
-    let point = point_at(source, through)?.clone();
-    if fingerprint(source, through).as_deref() != Some(&point.fingerprint) {
-        return Err(error("branching.changed"));
-    }
+    let point = verified_point_at(source, through)?.clone();
     let mut session = source.clone();
     session.subagents.clear();
     session.id = id;
@@ -236,6 +233,7 @@ pub fn prepare(
     session.messages.truncate(through);
     // The latest task snapshot may include operations after the fork point.
     session.task_list = None;
+    session.handoff = Default::default();
     session.transcript = Default::default();
     session.branching = Branching {
         points: vec![],
@@ -245,6 +243,15 @@ pub fn prepare(
         }),
     };
     Ok(session)
+}
+
+/// Provenance consumers must verify content, not only the stored boundary's message key.
+pub(crate) fn verified_point_at(source: &SessionRecord, through: usize) -> Result<&Point, String> {
+    let point = point_at(source, through)?;
+    if fingerprint(source, through).as_deref() != Some(&point.fingerprint) {
+        return Err(error("branching.changed"));
+    }
+    Ok(point)
 }
 
 pub fn pending(session: &SessionRecord) -> bool {

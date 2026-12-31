@@ -285,6 +285,8 @@ mod tests {
             effort: ReasoningEffort::Default,
             acp_variant: None,
             permission: PermissionLevel::ReadOnly,
+            skills: vec![],
+            mcp_servers: vec![],
             archived: false,
         }
     }

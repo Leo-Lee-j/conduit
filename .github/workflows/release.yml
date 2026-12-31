@@ -10,6 +10,8 @@ on:
         type: string
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
@@ -80,13 +82,21 @@ jobs:
         if: steps.ci.outputs.reused == 'false'
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           rustup override set 1.99.1
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      # Manual dispatch can build an old tag without the new cache action.
+      # Load tooling from the immutable workflow commit, not the release tag.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.ci.outputs.reused == 'false'
         with:
-          shared-key: windows-msvc
-          cache-on-failure: true
+          ref: ${{ github.workflow_sha }}
+          path: .ci-workflow
+          persist-credentials: false
+      - uses: ./.ci-workflow/.github/actions/rust-cache
+        if: steps.ci.outputs.reused == 'false'
+        with:
+          kind: verify
       - name: Core verification
         if: steps.ci.outputs.reused == 'false'
         shell: pwsh
@@ -132,12 +142,17 @@ jobs:
       - name: Rust toolchain
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install 1.99.1 --profile minimal
           rustup override set 1.99.1
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          shared-key: windows-msvc
-          cache-on-failure: true
+          ref: ${{ github.workflow_sha }}
+          path: .ci-workflow
+          persist-credentials: false
+      - uses: ./.ci-workflow/.github/actions/rust-cache
+        with:
+          kind: release
       - name: Install NSIS
         shell: pwsh
         run: |

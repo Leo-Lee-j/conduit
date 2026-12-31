@@ -848,7 +848,7 @@ impl Render for FilePreview {
                 .flex_shrink_0()
                 .p(px(10.))
                 .when(reserve_outline, |content| {
-                    content.pr(px(outline::WIDTH + 32.))
+                    content.pl(px(outline::WIDTH + 32.))
                 })
                 .child(
                     super::typography::styled_markdown_view(

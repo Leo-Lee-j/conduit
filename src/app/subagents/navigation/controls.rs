@@ -258,7 +258,7 @@ impl ConduitApp {
                     .child(
                         div()
                             .text_sm()
-                            .child(notifications::approval_message(&approval)),
+                            .child(self.approval_message(owner, &approval)),
                     )
                     .child(
                         h_flex()

@@ -237,7 +237,38 @@ impl ConduitApp {
         }) else {
             return;
         };
+        self.jump_to_source_index(session, index, cx);
+    }
+
+    pub(super) fn jump_to_source_index(
+        &mut self,
+        session: u64,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_session != Some(session) {
+            return;
+        }
+        let Some(key) = self
+            .session(session)
+            .and_then(|s| s.messages.get(index))
+            .map(|m| m.key.clone())
+        else {
+            return;
+        };
         self.sync_chat_rows();
+        if let Some(group) = self.chat_rows.group(index)
+            && index < group.end
+            && !group.edits
+            && !group.expanded
+            && let Some(first) = self
+                .session(session)
+                .and_then(|s| s.messages.get(group.start))
+        {
+            self.tool_group_expansion
+                .insert((session, first.key.clone()), true);
+            self.sync_chat_rows();
+        }
         let Some(row) = self.chat_rows.row(index) else {
             return;
         };
@@ -248,7 +279,7 @@ impl ConduitApp {
         self.at_bottom = false;
         self.restore_reading_position = false;
         self.pending_message_jump = Some(index);
-        self.message_focus = Some((session, key.into(), Instant::now()));
+        self.message_focus = Some((session, key, Instant::now()));
         cx.notify();
     }
 

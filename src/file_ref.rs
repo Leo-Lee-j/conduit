@@ -244,7 +244,74 @@ pub fn merge_references(existing: &mut Vec<FileReference>, incoming: Vec<FileRef
     existing.len() - before
 }
 
-/// Keep the user's prose separate from references until the send boundary.
+/// Preview paths live only for this CLI turn. Never overwrite the user's
+/// source or replace the original edit target in the saved transcript.
+#[derive(Default)]
+pub(crate) struct ImagePreviews(Vec<PathBuf>);
+
+impl Drop for ImagePreviews {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl ImagePreviews {
+    /// Called by the CLI worker after the save gate, not by the UI thread.
+    pub fn prepare(&mut self, prompt: &mut String, paths: &[PathBuf]) -> anyhow::Result<()> {
+        use conduit::image_limit::{ASTRA_LIMIT, fit_png};
+        use std::io::Write;
+        for path in paths {
+            let file = File::open(path)?;
+            let meta = file.metadata()?;
+            anyhow::ensure!(meta.is_file() && meta.len() <= MAX_REFERENCED_BYTES);
+            if meta.len() <= ASTRA_LIMIT as u64 {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_REFERENCED_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(bytes.len() as u64 <= MAX_REFERENCED_BYTES);
+            let png = fit_png(&bytes, ASTRA_LIMIT)?;
+            let dir = crate::store::Store::path().with_file_name("attachments");
+            std::fs::create_dir_all(&dir)?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let preview = dir.join(format!("view-{}-{stamp}.png", std::process::id()));
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(&preview)?;
+            self.0.push(preview.clone());
+            file.write_all(&png)?;
+            // These are still local file references; do not upload image bytes.
+            prompt.push_str(&format!(
+                "
+For view_image only, use {} instead of {} (1 MiB limit). Keep the original for edits.
+",
+                display_path(&preview),
+                display_path(path)
+            ));
+            anyhow::ensure!(prompt.len() <= crate::commands::MAX_INPUT_BYTES);
+        }
+        Ok(())
+    }
+}
+
+pub fn turn_input(text: &str, references: &[FileReference]) -> crate::commands::TurnInput {
+    crate::commands::TurnInput {
+        text: compose_prompt(text, references),
+        images: references
+            .iter()
+            .filter(|file| crate::workspace_files::is_image(&file.path))
+            .map(|file| file.path.clone())
+            .collect(),
+        ..Default::default()
+    }
+}
+
 pub fn compose_prompt(text: &str, references: &[FileReference]) -> String {
     if references.is_empty() {
         return text.to_string();
@@ -347,6 +414,26 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, contents).unwrap();
         path
+    }
+
+    #[test]
+    fn image_limit_preview_is_temporary_and_preserves_the_original() {
+        let mut bytes = include_bytes!("../assets/app-icons/Square44x44Logo.png").to_vec();
+        bytes.resize(conduit::image_limit::ASTRA_LIMIT + 1, 0);
+        let path = write("image-limit/source.png", &bytes);
+        let (files, _) = resolve(std::slice::from_ref(&path), &workspace_root());
+        let input = turn_input("inspect", &files);
+        assert_eq!(input.images.len(), 1);
+        let mut prompt = input.text.clone();
+        let mut previews = ImagePreviews::default();
+        previews.prepare(&mut prompt, &input.images).unwrap();
+        let preview = previews.0[0].clone();
+        assert!(preview.metadata().unwrap().len() <= conduit::image_limit::ASTRA_LIMIT as u64);
+        assert!(prompt.contains(&display_path(&preview)));
+        assert!(!input.text.contains(&display_path(&preview)));
+        drop(previews);
+        assert!(!preview.exists());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]

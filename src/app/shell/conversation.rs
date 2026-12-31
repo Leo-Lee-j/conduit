@@ -22,7 +22,10 @@ impl ConduitApp {
         if coding {
             source.refresh_outline(self);
         }
-        timeline.update(cx, |timeline, cx| timeline.sync(self, layout, cx));
+        let new_content = timeline.update(cx, |timeline, cx| {
+            timeline.sync(self, layout, cx);
+            timeline.latest.observe(self, &source)
+        });
         let selected = source
             .id(self)
             .and_then(|id| self.session(id))
@@ -31,7 +34,11 @@ impl ConduitApp {
             .as_ref()
             .and_then(|s| self.session_control.locate(&self.store.workspaces, s.id))
             .map(|(w, _)| w)
-            .or(self.selected_workspace);
+            // Remote mirrors have no local workspace; never borrow the
+            // selected one's name for their empty-state hint.
+            .or(self
+                .selected_workspace
+                .filter(|_| selected.as_ref().is_none_or(|s| s.id < REMOTE_MIRROR_BASE)));
         let has_workspace = workspace.is_some();
         let directory = workspace
             .map(|i| self.store.workspaces[i].name())
@@ -162,14 +169,40 @@ impl ConduitApp {
                     .track_focus(&focus)
                     .on_mouse_up(MouseButton::Left, {
                         let focus = focus.clone();
-                        move |_, window, cx| {
+                        let session = source.id(self);
+                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                             // The composer holds keyboard focus, so a finished chat
                             // selection would never see Ctrl+C. Move focus onto the
                             // conversation, inside the window root's key context.
-                            if !TextSelection::selected_text(window, cx).trim().is_empty() {
+                            if this.open_selection_menu(session, event.position, window, cx) {
                                 focus.focus(window, cx);
                             }
+                        })
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_selection_menu(cx)),
+                    )
+                    .on_mouse_down(MouseButton::Right, {
+                        let focus = focus.clone();
+                        let session = source.id(self);
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // Right-click offers the same actions for an existing selection.
+                            if this.open_selection_menu(session, event.position, window, cx) {
+                                focus.focus(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_selection_menu(cx)))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" && this.cards_selection_open() {
+                            this.close_selection_menu(cx);
+                            cx.stop_propagation();
                         }
+                    }))
+                    .when_some(self.selection_menu_overlay(cx), |messages, menu| {
+                        messages.child(menu)
                     })
                     .child(
                         timeline
@@ -182,7 +215,11 @@ impl ConduitApp {
                                 .absolute()
                                 .bottom(px(12.))
                                 .right(px(layout.gutter()))
-                                .child(self.timeline_latest_button(source.clone(), cx)),
+                                .child(self.timeline_latest_button(
+                                    source.clone(),
+                                    new_content,
+                                    cx,
+                                )),
                         )
                     });
             }
@@ -234,7 +271,7 @@ impl ConduitApp {
                     ),
             );
         } else {
-            messages = messages.child(self.session_heatmap(13, cx));
+            messages = messages.child(self.workspace_welcome(cx));
         }
         // Both columns use the same rail, outside the scrolling transcript and
         // balanced on the other side so it stays aligned with the composer.
@@ -263,19 +300,23 @@ impl ConduitApp {
     fn timeline_latest_button(
         &self,
         source: TimelineSource,
+        new_content: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let label = conduit::i18n::text_static(if new_content {
+            "composer.new_content_jump_to_latest"
+        } else {
+            "composer.jump_to_latest_message"
+        });
         Button::new("scroll-to-latest")
             .debug_selector(|| "scroll-to-latest".into())
             .ghost()
-            .tooltip(conduit::i18n::text_static(
-                "composer.jump_to_latest_message",
-            ))
-            .accessibility_label(conduit::i18n::text_static(
-                "composer.jump_to_latest_message",
-            ))
-            .size(px(28.))
-            .p_0()
+            .focus_ring(true)
+            .tooltip(label)
+            .accessibility_label(label)
+            .h(px(28.))
+            .when(new_content, |button| button.px_2())
+            .when(!new_content, |button| button.w(px(28.)).p_0())
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(palette().border))
@@ -283,9 +324,13 @@ impl ConduitApp {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| source.jump_to_end(this, cx)))
             .child(
-                Icon::new(IconName::ArrowDown)
-                    .size(px(14.))
-                    .text_color(rgb(palette().muted)),
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(IconName::ArrowDown).size(px(14.)))
+                    .when(new_content, |row| {
+                        row.child(div().text_size(ui_text_size(12.)).child(label))
+                    }),
             )
     }
 }

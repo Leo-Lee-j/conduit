@@ -3,6 +3,8 @@
 use super::*;
 use chat::ChatLayout;
 
+mod accent;
+pub(in crate::app) use accent::workspace_accent;
 mod binding;
 pub(in crate::app) use binding::{ComposerBinding, EditorState};
 
@@ -111,8 +113,10 @@ impl ConduitApp {
     /// A deduplicated image can be shared by drafts and sent messages across
     /// workspaces. Rebuild reachability only when attachments are discarded.
     pub(super) fn cleanup_attachments(&mut self, cx: &mut Context<Self>) {
-        if !self.writable
-            || self.persistence.busy()
+        if !self.writable {
+            return;
+        }
+        if self.persistence.busy()
             || self.persistence.error.is_some()
             || self.dirty
             || self
@@ -126,14 +130,30 @@ impl ConduitApp {
                 .exists()
             || Store::path().with_file_name("draft-recovery.json").exists()
         {
+            // Startup can dirty navigation or enqueue a save before collection.
+            // Retry after persistence completes instead of losing this request.
+            self.attachments_cleanup_pending = true;
             return;
         }
+        self.attachments_cleanup_pending = false;
         let mut referenced = self
             .composer_files
             .values()
             .flat_map(|files| files.references.iter().map(|file| file.path.clone()))
             .collect::<Vec<_>>();
         referenced.extend(self.child_attachment_paths());
+        referenced.extend(
+            self.session_control
+                .queue_removals
+                .values()
+                .flat_map(|removal| {
+                    removal
+                        .message
+                        .references
+                        .iter()
+                        .map(|file| file.path.clone())
+                }),
+        );
         referenced.extend(
             self.queued_messages
                 .values()
@@ -444,13 +464,14 @@ impl ConduitApp {
                 .enumerate()
                 .map(|(index, reference)| {
                     let path = reference.path.clone();
+                    let remove_path = path.clone();
                     let full_path = display_path(&path);
                     let name = path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    h_flex()
+                    let chip = h_flex()
                         .id(("composer-file", index))
                         .debug_selector(|| format!("composer-file-{index}"))
                         .max_w(px(220.))
@@ -501,10 +522,15 @@ impl ConduitApp {
                                     cx,
                                     move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.remove_file(&path, window, cx);
+                                        this.remove_file(&remove_path, window, cx);
                                     },
                                 )),
-                        )
+                        );
+                    chat::image_attachment_hover_card(
+                        SharedString::from(format!("composer-file-preview-{index}")),
+                        path,
+                        chip,
+                    )
                 });
             tray = tray.child(
                 h_flex()
@@ -681,8 +707,10 @@ impl ConduitApp {
         let selected_run = self
             .composer_session()
             .and_then(|id| self.session_control.runs.get(&id));
+        let running = selected_run.is_some();
         let show_stop = selected_run.is_some() && !host_command_ready;
         let stopping = selected_run.is_some_and(|run| run.runtime.is_cancelled());
+        let workspace_color = self.workspace_composer_color(self.composer_workspace());
         let model_picker = self.composer_model_picker(cx.entity(), session_id, !can_edit);
         // One composer for every state: an active session, a workspace without
         // a session (the first send creates one with the last engine), and no
@@ -899,6 +927,20 @@ impl ConduitApp {
                                 })),
                         )
                     })
+                    .when(coding && main && self.selected_workspace.is_some(), |row| {
+                        row.child(
+                            Button::new("chat-brainstorm")
+                                .debug_selector(|| "chat-brainstorm".into())
+                                .ghost()
+                                .small()
+                                .compact()
+                                .h(px(28.))
+                                .label(conduit::i18n::text_static("brainstorm.title"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_brainstorm(window, cx);
+                                })),
+                        )
+                    })
                     .when(has_session, |row| {
                         row.child(self.permission_picker(app_entity.clone()))
                     })
@@ -918,6 +960,14 @@ impl ConduitApp {
                                     "composer.attach_files_or_type_drag_files_or",
                                 ),
                             )
+                            .debug_selector(move || {
+                                if main {
+                                    "attach-file"
+                                } else {
+                                    "reference-attach-file"
+                                }
+                                .into()
+                            })
                             .on_click(self.composer_listener(cx, Self::pick_files)),
                         )
                     })
@@ -989,7 +1039,7 @@ impl ConduitApp {
         if !self.store.ui.full_width_content {
             composer = composer.max_w(px(chat::CHAT_CONTENT_MAX_WIDTH)).mx_auto();
         }
-        let composer: AnyElement = composer.into_any_element();
+        let composer = workspace_accent(composer, workspace_color, running, cx.reduce_motion());
         // Branch status and step/file tags reserve their own status row.
         // The latest-message control floats over the transcript, so showing it
         // never changes the viewport during a wheel gesture.
@@ -1000,7 +1050,18 @@ impl ConduitApp {
             .composer_session()
             .filter(|_| coding && branch_status.is_none())
             .and_then(|id| self.turn_stats_tags(id, cx));
-        let has_status_row = branch_status.is_some() || turn_stats.is_some();
+        let recovery = self
+            .composer_session()
+            .filter(|_| coding && branch_status.is_none())
+            .and_then(|id| self.recovery_button(id, cx));
+        let evidence = self
+            .composer_session()
+            .filter(|_| coding && branch_status.is_none())
+            .and_then(|id| self.turn_evidence_button(id, cx));
+        let has_status_row = branch_status.is_some()
+            || turn_stats.is_some()
+            || recovery.is_some()
+            || evidence.is_some();
         // Status, queued prompts, and the composer share the transcript column.
         let status_row = div().w_full().px(px(layout.gutter())).child(
             h_flex()
@@ -1017,6 +1078,8 @@ impl ConduitApp {
                 .pb(px(8.))
                 .flex_wrap()
                 .when_some(branch_status, |row, status| row.child(status))
+                .when_some(recovery, |row, button| row.child(button))
+                .when_some(evidence, |row, button| row.child(button))
                 .when_some(turn_stats, |row, tags| row.child(tags)),
         );
         let area = div()

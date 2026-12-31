@@ -69,6 +69,12 @@ impl Preview {
         false
     }
     pub fn poll_live(&self) {}
+    pub fn needs_fast_poll(&self) -> bool {
+        false
+    }
+    pub fn sync_boards(&self, _: &crate::design::DesignProject) -> bool {
+        true
+    }
     pub fn changed(&self) -> bool {
         false
     }

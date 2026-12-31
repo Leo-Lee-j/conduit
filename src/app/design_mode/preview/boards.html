@@ -26,7 +26,7 @@ button:disabled { opacity: .4; cursor: default; }
 #canvas { position: fixed; inset: 0; overflow: clip; outline: none; touch-action: none; user-select: none; }
 #canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
 #world { position: absolute; top: 0; left: 0; --zoom: 1; }
-.board { position: absolute; left: calc(var(--x) * var(--zoom)); top: calc(var(--y) * var(--zoom));
+.board { position: absolute; left: calc(var(--x) * var(--zoom)); top: calc(var(--y) * var(--zoom) + var(--gaps));
     width: calc(var(--width) * var(--zoom)); height: calc(var(--height) * var(--zoom)); }
 .name { position: absolute; left: -4px; bottom: 100%; max-width: calc(100% + 4px); height: 28px;
     padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
@@ -107,11 +107,11 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
     let scale = 1, fitScale = 1, offsetX = 0, offsetY = 0;
     let viewportWidth = innerWidth, viewportHeight = innerHeight;
     let picking = null, nextPick = 0;
-    const height = 844;
+    const height = 844, rowGap = 36;
     world.style.setProperty('--height', `${height}px`);
     const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
     const host = message => window.chrome?.webview?.postMessage(message);
-    const boards = (config.boards ?? []).map((spec, index) => {
+    function createBoard(spec, index) {
         const board = document.createElement('section');
         board.className = 'board';
         const label = document.createElement('button');
@@ -149,8 +149,9 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         board.append(label, surface);
         world.append(board);
         return { board, label, frame, origin: url?.origin, baseline: null, ready: false, pending: undefined,
-            width: spec.width, x: 0, y: 0, w: 0 };
-    });
+            width: spec.width, x: 0, row: 0, w: 0 };
+    }
+    const boards = (config.boards ?? []).map(createBoard);
     const valid = index => Number.isInteger(index) && index >= 0 && index < boards.length;
 
     // Board sizes are layout CSS pixels. Camera transforms never resize or remount an iframe.
@@ -202,7 +203,6 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         });
         // Try column counts against the available rectangle. Gutters and labels stay in screen pixels.
         const gap = Math.min(area.pad, area.width / (2 * visible.length));
-        const rowGap = 36;
         let best = null;
         for (let cols = 1; cols <= visible.length; cols++) {
             const widths = Array(cols).fill(0);
@@ -217,9 +217,10 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         for (const width of best.widths) lefts.push(lefts.at(-1) + width + gap / scale);
         visible.forEach((entry, i) => {
             entry.x = lefts[i % best.cols];
-            entry.y = Math.floor(i / best.cols) * (height + rowGap / scale);
+            entry.row = Math.floor(i / best.cols);
             entry.board.style.setProperty('--x', `${entry.x}px`);
-            entry.board.style.setProperty('--y', `${entry.y}px`);
+            entry.board.style.setProperty('--y', entry.row * height + 'px');
+            entry.board.style.setProperty('--gaps', entry.row * rowGap + 'px');
         });
         offsetX = (innerWidth - best.sum * scale - gap * (best.cols - 1)) / 2;
         offsetY = area.top + (area.height - best.rows * height * scale - rowGap * (best.rows - 1)) / 2;
@@ -231,20 +232,24 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         $('focusBoard').setAttribute('aria-pressed', String(focus));
         layout();
     }
+    function rowTop(entry) { return entry.row * (height * scale + rowGap); }
     function reveal(index) {
         const entry = boards[index];
         if (!entry || entry.board.hidden || !entry.w) return;
         const rect = entry.label.getBoundingClientRect(), area = available();
         if (rect.right > 0 && rect.left < innerWidth && rect.bottom > 0 && rect.top < area.top + area.height) return;
         offsetX = innerWidth / 2 - (entry.x + entry.w / 2) * scale;
-        offsetY = area.top + Math.max(0, (area.height - height * scale) / 2) - entry.y * scale;
+        offsetY = area.top + Math.max(0, (area.height - height * scale) / 2) - rowTop(entry);
         autoFit = false;
         paint();
     }
     function zoom(to, x = innerWidth / 2, y = innerHeight / 2) {
         const next = clamp(to, Math.min(.1, fitScale), 3), ratio = next / scale;
         offsetX = x - (x - offsetX) * ratio;
-        offsetY = y - (y - offsetY) * ratio;
+        // Label gutters stay in screen pixels. Anchor the row under the pointer.
+        const row = clamp(Math.floor((y - offsetY + rowGap / 2) / (height * scale + rowGap)),
+            0, focused ? 0 : (boards.at(-1)?.row ?? 0));
+        offsetY = y - (y - offsetY) * ratio + row * rowGap * (ratio - 1);
         scale = next;
         autoFit = false;
         paint();
@@ -378,6 +383,7 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
             if (entry === boards[selected] && picking?.id === data.id) picking = null;
             break;
         case 'conduit-before-reload':
+            if (config.snapshot) break;
             if (entry === boards[picking?.index]) cancelAnnotation();
             entry.ready = false;
             entry.baseline = boundedBaseline(data.baseline);
@@ -399,6 +405,28 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
         }
     });
     window.conduitBoards = Object.freeze({
+        append(start, specs) {
+            if (config.snapshot || !Array.isArray(specs) || start !== boards.length || start === 0 || specs.length <= start) return false;
+            const anchor = boards[selected];
+            const view = autoFit ? null : {scale, x: offsetX + anchor.x * scale, y: offsetY + rowTop(anchor)};
+            // New siblings can disambiguate existing names. Never reassign an existing iframe's src.
+            boards.forEach(({label, frame}, i) => {
+                label.textContent = label.title = specs[i].name;
+                if (frame) frame.title = label.textContent;
+            });
+            for (let i = start; i < specs.length; i++) boards.push(createBoard(specs[i], i));
+            syncInteraction();
+            // The first board starts in focus mode. Show newly discovered alternatives in the overview.
+            setView(focused && (start > 1 || !!view));
+            if (view) {
+                scale = view.scale;
+                offsetX = view.x - anchor.x * scale;
+                offsetY = view.y - rowTop(anchor);
+                autoFit = false;
+                paint();
+            }
+            return true;
+        },
         select: index => select(index),
         viewport(value) {
             if (mobile !== !!value) { cancelAnnotation(); mobile = !!value; layout(); }
@@ -417,7 +445,7 @@ footer { position: fixed; inset: auto 16px max(14px, env(safe-area-inset-bottom)
             cancelAnnotation();
         },
         refresh(indices, paths = null) {
-            if (!Array.isArray(indices) || (paths !== null && !Array.isArray(paths))) return;
+            if (config.snapshot || !Array.isArray(indices) || (paths !== null && !Array.isArray(paths))) return;
             for (const index of new Set(indices)) {
                 if (valid(index)) refreshBoard(boards[index], paths);
             }

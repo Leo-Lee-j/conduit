@@ -35,15 +35,16 @@ const MAX_THUMB: usize = 1024 * 1024;
 const CACHE_FILES: usize = 4;
 static DECODER: Mutex<()> = Mutex::new(());
 static RATE: LazyLock<Mutex<Rate>> = LazyLock::new(|| Mutex::new(Rate::default()));
-static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
+/// Built per request so proxy changes apply without restarting.
+fn http() -> ureq::Agent {
+    conduit::network::agent_config()
         .https_only(true)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_global(Some(Duration::from_secs(25)))
         .build()
         .into()
-});
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -503,7 +504,7 @@ fn response(
             .unwrap_or_else(|e| e.into_inner())
             .take(Instant::now())?;
     }
-    let response = HTTP
+    let response = http()
         .get(url)
         .config()
         .timeout_global(Some(Duration::from_secs(if limit == MAX_THUMB {

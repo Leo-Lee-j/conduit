@@ -21,6 +21,7 @@ pub(crate) enum Level {
 pub(crate) enum Source {
     App,
     Session,
+    Remote,
     Git,
     Update,
     Settings,
@@ -32,6 +33,7 @@ impl Source {
         match self {
             Self::App => conduit::i18n::text_static("settings.appearance.application"),
             Self::Session => conduit::i18n::text_static("notifications.session"),
+            Self::Remote => conduit::i18n::text_static("remote_desktop.remote_session"),
             Self::Git => "Git",
             Self::Update => conduit::i18n::text_static("settings.general.application_updates"),
             Self::Settings => conduit::i18n::text_static("files.settings"),
@@ -42,6 +44,12 @@ impl Source {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Target {
+    RemoteSession {
+        host: String,
+        session: String,
+        epoch: String,
+        created_at: u64,
+    },
     Session {
         workspace: PathBuf,
         session: u64,
@@ -68,6 +76,40 @@ pub(crate) enum Presentation {
     Banner,
 }
 
+/// Coarse, protocol-derived request family for local approval statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ApprovalCategory {
+    Command,
+    NetworkAccess,
+    FileChange,
+    PermissionExpansion,
+    Tool,
+}
+
+impl ApprovalCategory {
+    pub(crate) fn label(self) -> &'static str {
+        conduit::i18n::text_static(match self {
+            Self::Command => "notifications.approvals.category_command",
+            Self::NetworkAccess => "notifications.approvals.category_network_access",
+            Self::FileChange => "notifications.approvals.category_file_change",
+            Self::PermissionExpansion => "notifications.approvals.category_permission_expansion",
+            Self::Tool => "notifications.approvals.category_tool",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ApprovalStats {
+    pub allowed: u32,
+    pub denied: u32,
+}
+
+impl ApprovalStats {
+    pub(crate) fn total(self) -> u32 {
+        self.allowed.saturating_add(self.denied)
+    }
+}
+
 /// The only input business workflows need. Targets describe navigation, never commands.
 #[derive(Clone, Debug)]
 pub(crate) struct Notice {
@@ -81,6 +123,7 @@ pub(crate) struct Notice {
     pub event: Option<String>,
     pub active: bool,
     pub presentation: Presentation,
+    pub approval_category: Option<ApprovalCategory>,
 }
 
 impl Notice {
@@ -101,6 +144,7 @@ impl Notice {
             event: None,
             active: false,
             presentation: Presentation::Toast,
+            approval_category: None,
         }
     }
     pub(crate) fn localized_message(mut self, message: conduit::i18n::Message) -> Self {
@@ -123,6 +167,10 @@ impl Notice {
     }
     pub(crate) fn presentation(mut self, value: Presentation) -> Self {
         self.presentation = value;
+        self
+    }
+    pub(crate) fn approval_category(mut self, value: ApprovalCategory) -> Self {
+        self.approval_category = Some(value);
         self
     }
 }
@@ -163,6 +211,8 @@ pub(crate) struct Record {
     pub lifecycle: Lifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_outcome: Option<ApprovalOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_category: Option<ApprovalCategory>,
     pub occurrences: u32,
     pub key: Option<String>,
     pub seen_events: Vec<String>,
@@ -300,6 +350,27 @@ impl Center {
             .count()
     }
 
+    pub(crate) fn approval_stats(
+        &self,
+        target: &Target,
+        category: ApprovalCategory,
+        since: u64,
+    ) -> ApprovalStats {
+        let mut stats = ApprovalStats::default();
+        for record in self.records().iter().filter(|record| {
+            record.target.as_ref() == Some(target)
+                && record.approval_category == Some(category)
+                && record.created_at >= since
+        }) {
+            match record.approval_outcome {
+                Some(ApprovalOutcome::Allowed) => stats.allowed = stats.allowed.saturating_add(1),
+                Some(ApprovalOutcome::Denied) => stats.denied = stats.denied.saturating_add(1),
+                Some(ApprovalOutcome::Cancelled | ApprovalOutcome::Expired) | None => {}
+            }
+        }
+        stats
+    }
+
     pub(crate) fn publish(&mut self, mut request: Notice, now: u64) -> Published {
         truncate(&mut request.title, 256);
         truncate(&mut request.message, MAX_TEXT_BYTES - request.title.len());
@@ -359,6 +430,7 @@ impl Center {
             Record {
                 id,
                 approval_outcome: None,
+                approval_category: request.approval_category,
                 source: request.source,
                 level: request.level,
                 title: String::new(),
@@ -381,6 +453,7 @@ impl Center {
         record.message_i18n = request.message_i18n;
         record.title = request.title;
         record.message = request.message;
+        record.approval_category = request.approval_category;
         record.updated_at = now;
         record.read_at = None;
         record.lifecycle = if request.active {
@@ -425,19 +498,30 @@ impl Center {
             }
         }
     }
+    fn can_remove_read(record: &Record) -> bool {
+        record.read_at.is_some() && record.lifecycle != Lifecycle::Active
+    }
+
+    pub(crate) fn has_clearable_read(&self) -> bool {
+        self.snapshot.records.iter().any(Self::can_remove_read)
+    }
+
     pub(crate) fn clear_read(&mut self) {
         let before = self.snapshot.records.len();
         self.snapshot
             .records
-            .retain(|record| record.read_at.is_none() || record.lifecycle == Lifecycle::Active);
+            .retain(|record| !Self::can_remove_read(record));
         if self.snapshot.records.len() != before {
             self.revision += 1;
         }
     }
     pub(crate) fn remove_read(&mut self, id: u64) {
-        if let Some(index) = self.snapshot.records.iter().position(|record| {
-            record.id == id && record.read_at.is_some() && record.lifecycle != Lifecycle::Active
-        }) {
+        if let Some(index) = self
+            .snapshot
+            .records
+            .iter()
+            .position(|record| record.id == id && Self::can_remove_read(record))
+        {
             self.snapshot.records.remove(index);
             self.revision += 1;
         }
@@ -461,6 +545,21 @@ impl Center {
             self.resolve(&key, now);
         }
     }
+    /// Enrich the live record without generating a second toast or resetting read state.
+    pub(crate) fn update_approval_message(&mut self, id: u64, mut message: String) {
+        if let Some(record) = self.snapshot.records.iter_mut().find(|record| {
+            record.id == id
+                && record.lifecycle == Lifecycle::Active
+                && record.approval_category.is_some()
+        }) {
+            truncate(&mut message, MAX_TEXT_BYTES - record.title.len());
+            record.message = message;
+            record.message_i18n = None;
+            self.revision += 1;
+            record.revision = self.revision;
+        }
+    }
+
     /// Updates the original record only after a live approval ends; never republishes it.
     pub(crate) fn resolve_approval(&mut self, id: u64, outcome: ApprovalOutcome, now: u64) {
         if let Some(record) = self
@@ -545,9 +644,11 @@ mod tests {
         let mut center = Center::default();
         let first = center.publish(notice("failed").active(), 100);
         center.mark_all_read(101);
+        assert!(!center.has_clearable_read());
         center.clear_read();
         assert_eq!(center.get(first.id).unwrap().lifecycle, Lifecycle::Active);
         center.resolve("operation-1", 102);
+        assert!(center.has_clearable_read());
         center.clear_read();
         assert!(center.records().is_empty());
         assert!(center.publish(notice("failed").active(), 103).changed);
@@ -634,12 +735,96 @@ mod tests {
     }
 
     #[test]
+    fn approval_stats_are_scoped_by_session_category_period_and_explicit_decisions() {
+        let _locale = crate::test_support::chinese();
+        let workspace = std::env::temp_dir().join("approval-stats-repo");
+        let target = Target::Session {
+            workspace: workspace.clone(),
+            session: 7,
+            created_at: 1,
+            native_id: Some("session-7".into()),
+        };
+        let mut center = Center::default();
+        for (key, session, category, outcome, created_at) in [
+            (
+                "allowed",
+                7,
+                ApprovalCategory::Command,
+                ApprovalOutcome::Allowed,
+                100,
+            ),
+            (
+                "denied",
+                7,
+                ApprovalCategory::Command,
+                ApprovalOutcome::Denied,
+                110,
+            ),
+            (
+                "expired",
+                7,
+                ApprovalCategory::Command,
+                ApprovalOutcome::Expired,
+                120,
+            ),
+            (
+                "other-session",
+                8,
+                ApprovalCategory::Command,
+                ApprovalOutcome::Allowed,
+                125,
+            ),
+            (
+                "other-category",
+                7,
+                ApprovalCategory::Tool,
+                ApprovalOutcome::Allowed,
+                130,
+            ),
+        ] {
+            let target = Target::Session {
+                workspace: workspace.clone(),
+                session,
+                created_at: 1,
+                native_id: Some(format!("session-{session}")),
+            };
+            let id = center
+                .publish(
+                    Notice::new(Source::Session, Level::Warning, "审批", "请求")
+                        .target(target)
+                        .key(format!("approval-{key}"), "waiting")
+                        .approval_category(category)
+                        .active(),
+                    created_at,
+                )
+                .id;
+            center.resolve_approval(id, outcome, created_at + 1);
+        }
+
+        assert_eq!(
+            center.approval_stats(&target, ApprovalCategory::Command, 100),
+            ApprovalStats {
+                allowed: 1,
+                denied: 1
+            }
+        );
+        assert_eq!(
+            center.approval_stats(&target, ApprovalCategory::Command, 105),
+            ApprovalStats {
+                allowed: 0,
+                denied: 1
+            }
+        );
+    }
+
+    #[test]
     fn expired_approvals_remain_unread_and_old_history_needs_no_outcome_field() {
         let _locale = crate::test_support::chinese();
         let mut center = Center::default();
         let id = center.publish(notice("waiting").active(), 100).id;
         let legacy = serde_json::to_value(center.snapshot()).unwrap();
         assert!(legacy["records"][0].get("approval_outcome").is_none());
+        assert!(legacy["records"][0].get("approval_category").is_none());
         let restored = Center::restore(serde_json::from_value(legacy).unwrap(), 101).unwrap();
         assert_eq!(restored.get(id).unwrap().lifecycle, Lifecycle::Resolved);
         center.resolve_approval(id, ApprovalOutcome::Expired, 101);

@@ -204,7 +204,7 @@ mod tests {
             target: String::new(),
         };
         let mut other = entry.clone();
-        other.scope = "插件".into();
+        other.scope = SCOPE_PLUGIN_CACHE.into();
         other.disabled = true;
         let catalog = Catalog {
             entries: vec![entry.clone(), other.clone()],

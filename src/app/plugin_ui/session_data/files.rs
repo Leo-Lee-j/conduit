@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-mod command_writes;
+use crate::app::command_writes;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -26,6 +26,7 @@ struct FileChange {
     latest: Option<Arc<EditFileDiff>>,
     command_key: Option<String>,
     incomplete: bool,
+    uncertain: bool,
 }
 
 #[derive(Default)]
@@ -44,19 +45,29 @@ impl Changes {
             .ok()
             .map(|path| path.to_string_lossy().into_owned());
         for item in messages {
-            if item.kind != ItemKind::Tool || !tool_succeeded(item) || tool_failed(item) {
+            if item.kind != ItemKind::Tool {
                 continue;
             }
             // Every listed file can open its preview, including files beyond the
             // eight inline previews retained by an ordinary tool card.
-            let diffs = edit_tool_diffs_with_limit(item, usize::MAX).unwrap_or_default();
+            let diffs = if tool_succeeded(item) && !tool_failed(item) {
+                edit_tool_diffs_with_limit(item, usize::MAX).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             if diffs.is_empty() {
-                for path in command_writes::paths(item, root) {
+                let evidence = command_writes::evidence(item, root).unwrap_or_default();
+                for path in evidence.paths {
                     let mut path = workspace_relative_path(&path, Some(root));
                     if std::path::Path::new(&path).is_absolute()
                         && let Some(root) = canonical_root.as_deref()
                     {
                         path = workspace_relative_path(&path, Some(root));
+                    }
+                    // A failed script can leave partial writes, but candidate
+                    // targets must never displace a previously recorded diff.
+                    if evidence.uncertain && changes.files.contains_key(&path) {
+                        continue;
                     }
                     let file = changes.files.entry(path).or_insert_with(|| FileChange {
                         status: EditFileStatus::Modified,
@@ -65,6 +76,7 @@ impl Changes {
                         latest: None,
                         command_key: None,
                         incomplete: true,
+                        uncertain: evidence.uncertain,
                     });
                     // A later command supersedes the old preview. Keep the known
                     // totals, but never invent a diff or a zero-line change.
@@ -74,6 +86,7 @@ impl Changes {
                     file.latest = None;
                     file.command_key = Some(item.key.clone());
                     file.incomplete = true;
+                    file.uncertain = evidence.uncertain;
                 }
             }
             for diff in diffs {
@@ -93,6 +106,7 @@ impl Changes {
                     latest: Some(diff.clone()),
                     command_key: None,
                     incomplete: false,
+                    uncertain: false,
                 });
                 // A file created in this conversation remains new after later edits.
                 if file.status != EditFileStatus::Added || diff.status != EditFileStatus::Modified {
@@ -102,6 +116,7 @@ impl Changes {
                 file.removed += diff.removed;
                 file.latest = Some(diff);
                 file.command_key = None;
+                file.uncertain = false;
             }
         }
         // Query the recorded paths in a batch: walking the current tree would
@@ -138,7 +153,7 @@ pub(super) fn refresh(
     // cold transcripts leave memory without being retained by this panel.
     let tools: Vec<_> = messages
         .iter()
-        .filter(|m| m.kind == ItemKind::Tool && tool_succeeded(m))
+        .filter(|m| m.kind == ItemKind::Tool)
         .cloned()
         .collect();
     let locale = conduit::i18n::locale();
@@ -237,19 +252,27 @@ pub(super) fn render(
             rows = rows.child(caption(text("session_data.files_empty")));
         }
         for (index, (path, change)) in changes.files.iter().enumerate() {
-            let (label, description, color) = match change.status {
-                EditFileStatus::Added => ("N", "new", palette().diff_add_text),
-                EditFileStatus::Modified => ("C", "change", palette().highlight_text),
-                EditFileStatus::Deleted => ("D", "delete", palette().diff_remove_text),
+            let (label, description, color) = if change.uncertain {
+                ("?", "unconfirmed", palette().faint)
+            } else {
+                match change.status {
+                    EditFileStatus::Added => ("N", "new", palette().diff_add_text),
+                    EditFileStatus::Modified => ("C", "change", palette().highlight_text),
+                    EditFileStatus::Deleted => ("D", "delete", palette().diff_remove_text),
+                }
             };
             let diff = change.latest.clone();
             let command_key = change.command_key.clone();
-            let hint = text(if diff.is_some() {
+            let hint = text(if change.uncertain {
+                "session_data.files_open_uncertain_command"
+            } else if diff.is_some() {
                 "session_data.files_open_diff"
             } else {
                 "session_data.files_open_command"
             });
-            let counts = if change.incomplete {
+            let counts = if change.uncertain {
+                text("session_data.files_write_unconfirmed").to_string()
+            } else if change.incomplete {
                 text("session_data.files_counts_unknown").to_string()
             } else {
                 format!("+{} -{}", change.added, change.removed)
@@ -318,7 +341,7 @@ pub(super) fn render(
                             )
                             .when(change.incomplete, |row| {
                                 row.child(
-                                    caption(text("session_data.files_counts_unknown"))
+                                    caption(counts.clone())
                                         .text_color(rgb(palette().muted))
                                         .flex_shrink_0(),
                                 )

@@ -204,6 +204,7 @@ pub struct Diff {
     state: Entity<DiffState>,
     style: StyleRefinement,
     line_number: bool,
+    compact_unified: bool,
     syntax_highlight: bool,
     header_visible: bool,
     hover_highlight: DiffHoverHighlight,
@@ -233,6 +234,7 @@ impl Diff {
             state: state.clone(),
             style: StyleRefinement::default(),
             line_number: true,
+            compact_unified: false,
             syntax_highlight: true,
             header_visible: true,
             hover_highlight: DiffHoverHighlight::default(),
@@ -251,6 +253,12 @@ impl Diff {
     /// Shows the original and modified line-number lanes. Default is true.
     pub fn line_number(mut self, value: bool) -> Self {
         self.line_number = value;
+        self
+    }
+    /// Compact, wrapped inline previews use one gutter and a leading change bar.
+    /// Split and horizontally scrolling views retain their normal layout.
+    pub fn compact_unified(mut self, value: bool) -> Self {
+        self.compact_unified = value;
         self
     }
     /// Emphasizes syntax once the state has prepared it. Default is true.
@@ -513,6 +521,7 @@ fn render_diff(
         rem,
         expansion_lines: state.expansion_lines(),
         line_number: props.line_number,
+        compact_unified: props.compact_unified && soft_wrap && mode == DiffMode::Unified,
         syntax_highlight: props.syntax_highlight,
         header_visible: props.header_visible,
         hover_highlight: props.hover_highlight,
@@ -536,12 +545,21 @@ fn render_diff(
     let scrollbar = state.list().clone();
     let horizontal = state.horizontal_scroll().clone();
     let has_rows = !rows.is_empty();
+    let compact = code.compact_unified;
     let label = match state.files() {
         [file] => t!("Diff.Viewer", name = file.path().as_str()).to_string(),
         files => t!("Diff.ViewerFiles", count = files.len()).to_string(),
     };
     let body = div()
         .id("diff-body")
+        .when(compact, |body| {
+            let list = scrollbar.clone();
+            body.on_scroll_wheel(move |_, _, cx| {
+                if list.max_offset_for_scrollbar().y > px(1.) {
+                    cx.stop_propagation();
+                }
+            })
+        })
         .relative()
         .min_h_0()
         .min_w_0()
@@ -751,6 +769,7 @@ struct CodePresentation {
     rem: Pixels,
     expansion_lines: usize,
     line_number: bool,
+    compact_unified: bool,
     syntax_highlight: bool,
     header_visible: bool,
     hover_highlight: DiffHoverHighlight,
@@ -932,6 +951,9 @@ fn render_hunk_separator(
     cx: &App,
 ) -> AnyElement {
     let hunks = code.files[file].hunks();
+    if code.compact_unified && hunk == 0 {
+        return div().into_any_element();
+    }
     let row = h_flex()
         .w_full()
         .px_3()
@@ -1423,7 +1445,10 @@ fn render_unified_cell(
             cx,
         ));
     }
-    let gutters = if single_column {
+    let gutters = if code.compact_unified {
+        // Deletions use the original position. Context and additions use the new one.
+        [Some((side, Some(ix))), None]
+    } else if single_column {
         [Some((DiffSide::Modified, modified)), None]
     } else {
         [
@@ -1654,6 +1679,7 @@ fn code_line(
                 (true, DiffSide::Original) => "−",
                 (true, DiffSide::Modified) => "+",
             }),
+        DiffChangeIndicator::Bars if code.compact_unified => div().w_2().flex_shrink_0(),
         DiffChangeIndicator::Bars => div().w_4().h_full().flex_shrink_0().when(changed, |this| {
             this.child(div().w(px(3.)).h_full().bg(status))
         }),
@@ -1685,6 +1711,33 @@ fn code_line(
         .line_height(code.row_height)
         .when(changed && code.change_background, |this| {
             this.bg(status.opacity(0.2))
+        })
+        .when(code.compact_unified && changed, |this| {
+            this.when(code.line_number && !selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(gutters_width + code.rem / 2.)
+                        .bg(cx.theme().background),
+                )
+            })
+            .when(
+                matches!(code.change_indicator, DiffChangeIndicator::Bars),
+                |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(4.))
+                            .bg(status),
+                    )
+                },
+            )
         })
         .when(selected, |this| this.bg(cx.theme().selection))
         .when(hover_line && !selected, |this| {

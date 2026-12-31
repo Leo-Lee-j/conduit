@@ -100,6 +100,7 @@ pub(super) struct TurnFileStats {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct FileStat {
+    pub(super) deleted: bool,
     pub(super) added: usize,
     pub(super) removed: usize,
 }
@@ -201,6 +202,7 @@ pub(super) fn turn_file_stats(session: &SessionRecord) -> TurnFileStats {
 
 pub(super) struct ActiveRun {
     pub(super) usage_key: String,
+    pub(super) context_compacted: bool,
     pub(super) usage_service: String,
     pub(super) usage_input_baseline: Option<u64>,
     pub(super) usage_cached_baseline: Option<u64>,
@@ -210,10 +212,15 @@ pub(super) struct ActiveRun {
     pub(super) command_draft: Option<super::runtime::saves::SentComposer>,
     pub(super) command_executable: Option<(Provider, PathBuf)>,
     pub(super) runtime: ChatRuntime,
+    /// Captured at launch; changing the next-turn preference cannot change the sandbox.
+    pub(super) launch_permission: PermissionLevel,
+    pub(super) full_access_requested: bool,
     pub(super) pending_save: Option<super::runtime::PendingTurn>,
     pub(super) cleanup_error: Option<String>,
     /// Git worktree shared by this turn's files and index.
     pub(super) worktree: PathBuf,
+    /// Exact CLI launch directory, which can be narrower than the Git worktree.
+    pub(super) launch_directory: PathBuf,
     /// Branch associated with this turn, retained if external Git changes HEAD.
     pub(super) branch: Option<String>,
     pub(super) approvals: ApprovalQueue,
@@ -280,6 +287,8 @@ impl ActiveRun {
         usage.turn_elapsed_ms = None;
         Self {
             runtime,
+            launch_permission: PermissionLevel::default(),
+            full_access_requested: false,
             usage_key: format!(
                 "{}-{}-{}",
                 NEXT_USAGE.fetch_add(1, Ordering::Relaxed),
@@ -290,6 +299,7 @@ impl ActiveRun {
                     .as_nanos()
             ),
             usage_service: "cli".into(),
+            context_compacted: false,
             usage_input_baseline: completed_usage
                 .input_tokens_known
                 .then_some(completed_usage.input_tokens),
@@ -304,6 +314,7 @@ impl ActiveRun {
             pending_save: None,
             cleanup_error: None,
             branch: git::worktree_branch(&worktree),
+            launch_directory: worktree.clone(),
             worktree,
             approvals: ApprovalQueue::default(),
             expanded_approvals: HashSet::new(),
