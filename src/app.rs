@@ -62,6 +62,7 @@ use std::{
 
 mod automation;
 mod background;
+mod brainstorm;
 mod cards;
 mod chat;
 mod choice_picker;
@@ -345,6 +346,7 @@ pub struct ConduitApp {
     tool_diffs: DiffCache,
     tool_analysis: tool_analysis::Cache,
     encourager: encourager::State,
+    brainstorm_ui: brainstorm::State,
     encourager_pet_window: Option<AnyWindowHandle>,
     message_focus: Option<(u64, String, Instant)>,
     pending_message_jump: Option<usize>,
@@ -1095,6 +1097,7 @@ impl ConduitApp {
             tool_diffs: DiffCache::default(),
             tool_analysis: Default::default(),
             encourager: Default::default(),
+            brainstorm_ui: Default::default(),
             encourager_pet_window: None,
             message_focus: None,
             pending_message_jump: None,
@@ -1168,6 +1171,7 @@ impl ConduitApp {
         }
         self.closing = true;
         self.design_ui.close_preview();
+        self.stop_discussions_for_close();
         self.encourager.cancel_request();
         let pet_position_changed = self.close_encourager_pet_window(cx);
         #[cfg(feature = "remote")]
@@ -1180,7 +1184,8 @@ impl ConduitApp {
         }
         self.git.probe = None;
         self.git.branch_probe = None;
-        if !self.session_control.runs.is_empty()
+        if self.brainstorm_ui.busy()
+            || !self.session_control.runs.is_empty()
             || !self.probes.is_empty()
             || !self.opencode_model_probes.is_empty()
             || self.git.operation.is_some()

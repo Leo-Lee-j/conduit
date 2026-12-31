@@ -540,6 +540,9 @@ impl ConduitApp {
         if let Some(reason) = target.and_then(|id| self.child_resume_blocked(id)) {
             return Err(reason);
         }
+        if let Some(id) = target {
+            self.check_brainstorm_handoff(id)?;
+        }
         if self.media_saving()
             && target.is_some_and(|id| self.store.design.conversation_owner(id).is_some())
         {
@@ -1058,6 +1061,7 @@ impl ConduitApp {
             self.cleanup_stale_empty_sessions(cx);
         }
         self.poll_pending_sends(window, cx);
+        self.poll_brainstorms(cx);
         if self.closing
             && let Some(error) = self
                 .session_control
@@ -1181,6 +1185,7 @@ impl ConduitApp {
         self.poll_remote(window, cx);
         if self.closing
             && !self.updater.preparing()
+            && !self.brainstorm_ui.busy()
             && !self.terminals.active()
             && self.session_control.runs.is_empty()
             && self.session_control.queue_saves.is_empty()

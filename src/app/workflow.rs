@@ -4,6 +4,7 @@ use super::*;
 use crate::workflow::{self, Criterion, Preset, TaskStatus, WorkItem};
 use conduit::plugins::{builtins, ids::ViewId, state::ViewInstanceKey};
 use gpui_kit::component::tag::Tag;
+mod brainstorm;
 mod branching;
 mod lessons;
 mod presets;
@@ -50,6 +51,7 @@ enum Page {
     Presets,
     Handoff,
     Lessons,
+    Brainstorm,
 }
 
 pub(super) struct SessionDraft<'a> {
@@ -85,6 +87,7 @@ pub(super) struct WorkflowPanel {
     preset_prompt: Entity<TextareaState>,
     preset_extensions: presets::Fields,
     lessons: lessons::Fields,
+    brainstorm: brainstorm::Fields,
     through: Entity<InputState>,
     notes: Entity<TextareaState>,
     context: Entity<TextareaState>,
@@ -246,6 +249,7 @@ impl ConduitApp {
                         preset_prompt,
                         preset_extensions: presets::Fields::new(window, cx),
                         lessons: lessons::Fields::new(window, cx),
+                        brainstorm: brainstorm::Fields::new(window, cx),
                         through,
                         notes,
                         context,
@@ -1114,6 +1118,16 @@ impl WorkflowPanel {
                             })),
                     )
                     .child(
+                        Button::new(("task-brainstorm", id))
+                            .small()
+                            .ghost()
+                            .label(label("brainstorm.title"))
+                            .disabled(!writable || task.archived)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.brainstorm_from_task(id, window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new(("task-link", id))
                             .small()
                             .ghost()
@@ -1575,11 +1589,13 @@ impl Render for WorkflowPanel {
             ("presets", Page::Presets, "workflow.presets"),
             ("handoff", Page::Handoff, "workflow.handoff"),
             ("lessons", Page::Lessons, "workflow.lesson_tab"),
+            ("brainstorm", Page::Brainstorm, "brainstorm.title"),
         ] {
             tabs = tabs.child(
                 Button::new(id)
                     .small()
                     .ghost()
+                    .flex_shrink_0()
                     .label(label(key))
                     .selected(self.page == page)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1624,6 +1640,8 @@ impl Render for WorkflowPanel {
                     .child(error.clone()),
             );
         }
+        let show_brainstorm_start =
+            self.page == Page::Brainstorm && self.brainstorm.setup_visible();
         v_flex()
             .id("project-workflow-panel")
             .debug_selector(|| "project-workflow-panel".into())
@@ -1638,6 +1656,25 @@ impl Render for WorkflowPanel {
                 Page::Presets => self.preset_page(writable, cx),
                 Page::Handoff => self.handoff_page(writable, cx),
                 Page::Lessons => self.lessons_page(writable, cx),
+                Page::Brainstorm => self.brainstorm_page(writable, cx),
             }))
+            .when(show_brainstorm_start, |panel| {
+                panel.child(
+                    v_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .p_3()
+                        .border_t_1()
+                        .border_color(rgb(palette().border))
+                        .child(
+                            Button::new("brainstorm-start")
+                                .primary()
+                                .w_full()
+                                .label(label("brainstorm.start"))
+                                .disabled(!writable || !self.brainstorm.has_selected_models())
+                                .on_click(cx.listener(|this, _, _, cx| this.start_brainstorm(cx))),
+                        ),
+                )
+            })
     }
 }

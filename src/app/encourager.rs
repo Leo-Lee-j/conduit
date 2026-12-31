@@ -742,12 +742,12 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
 
 // Resolve credentials at request time, including imported cc-switch services.
 // The imported catalog intentionally contains no credentials.
-struct ApiService {
-    endpoint: url::Url,
-    headers: std::collections::BTreeMap<String, String>,
+pub(super) struct ApiService {
+    pub(super) endpoint: url::Url,
+    pub(super) headers: std::collections::BTreeMap<String, String>,
 }
 
-fn api_service(provider: &ModelProvider, database: &Path) -> Result<ApiService, String> {
+pub(super) fn api_service(provider: &ModelProvider, database: &Path) -> Result<ApiService, String> {
     let route = provider
         .runtime_route(database)
         .map_err(|_| conduit::i18n::text("encourager.error.credentials"))?;

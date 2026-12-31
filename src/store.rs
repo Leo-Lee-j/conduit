@@ -574,6 +574,8 @@ pub struct QueuedMessage {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub brainstorms: HashMap<u64, conduit::brainstorm::Discussion>,
     #[serde(default)]
     pub design: crate::design::DesignState,
     #[serde(default)]
@@ -826,6 +828,7 @@ impl Store {
     pub(crate) fn load_from(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self {
+                brainstorms: Default::default(),
                 child_bindings: Default::default(),
                 child_commands: Default::default(),
                 version: 2,
@@ -865,6 +868,9 @@ impl Store {
         let legacy = state.version == 1;
         state.design.validate().map_err(anyhow::Error::msg)?;
         state.media.recover();
+        for discussion in state.brainstorms.values_mut() {
+            discussion.recover();
+        }
         let mut paths = HashSet::new();
         let mut usage_path_aliases = HashMap::new();
         let mut sessions = HashSet::new();
@@ -1550,6 +1556,7 @@ mod tests {
         ));
         let path = directory.join("state.json");
         let mut store = Store {
+            brainstorms: Default::default(),
             design: Default::default(),
             media: Default::default(),
             child_bindings: Default::default(),

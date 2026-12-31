@@ -927,6 +927,18 @@ impl ConduitApp {
                                 })),
                         )
                     })
+                    .when(coding && main && self.selected_workspace.is_some(), |row| {
+                        row.child(
+                            Button::new("chat-brainstorm")
+                                .ghost()
+                                .small()
+                                .compact()
+                                .label(conduit::i18n::text_static("brainstorm.title"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_brainstorm(window, cx);
+                                })),
+                        )
+                    })
                     .when(has_session, |row| {
                         row.child(self.permission_picker(app_entity.clone()))
                     })
